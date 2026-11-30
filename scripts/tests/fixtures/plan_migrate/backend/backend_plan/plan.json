@@ -1,0 +1,160 @@
+{
+  "version": "0.4.0",
+  "project": "fixture",
+  "epics": [
+    {
+      "id": "epic-1",
+      "title": "Foundation",
+      "owner": "Developer",
+      "goal": "Lay the base.",
+      "priority": "P0",
+      "status": "Done",
+      "color": "blue",
+      "stories": [
+        {
+          "id": "story-1-1",
+          "title": "Set up the database",
+          "type": "infra",
+          "status": "Done",
+          "priority": "P0",
+          "owner": "Developer",
+          "storyPoints": "S",
+          "dependencies": [],
+          "filesLikelyTouched": [
+            "app/db.py"
+          ],
+          "description": "Create and configure the database for shared state.",
+          "file": "stories/story-1-1-set-up-database.md"
+        },
+        {
+          "id": "story-1-2",
+          "title": "Wire the API to the database",
+          "status": "Planned",
+          "priority": "Removed",
+          "effortEstimate": "~2-3 hours",
+          "dependsOn": [
+            "story-1-1",
+            "story-50-2 (frontend)"
+          ],
+          "description": "Wire the API to the database so that every request persists its session row.",
+          "file": "stories/story-1-2-wire-api.md"
+        }
+      ]
+    },
+    {
+      "id": "epic-2",
+      "title": "Scoring Engine",
+      "status": "To Do",
+      "description": "Score spoken answers on four criteria.",
+      "dependencies": [
+        "epic-1"
+      ],
+      "stories": [
+        {
+          "id": "story-2-1",
+          "title": "Score fluency",
+          "type": "feature",
+          "status": "In Progress",
+          "priority": "P1",
+          "effort": "S-M",
+          "dependencies": [
+            "story-1-2",
+            "story-9-9"
+          ],
+          "notes": "The operator asked for a feature flag before launch.",
+          "file": "stories/story-2-1-score-fluency.md"
+        }
+      ]
+    },
+    {
+      "id": "epic-3",
+      "title": "Root Chores",
+      "stories": [
+        {
+          "id": "story-3-1",
+          "title": "Root chore",
+          "status": "Done",
+          "priority": "P3",
+          "storyPoints": "XS",
+          "file": "stories/story-3-1-root-chore.md"
+        }
+      ]
+    },
+    {
+      "id": "epic-4",
+      "title": "Half Shipped",
+      "priority": "P2",
+      "stories": [
+        {
+          "id": "story-4-1",
+          "title": "Shipped part",
+          "status": "Done",
+          "priority": "P2",
+          "storyPoints": "S",
+          "description": "The shipped half has no md file at all.",
+          "file": "stories/story-4-1-shipped-part.md"
+        },
+        {
+          "id": "story-4-2",
+          "title": "Unshipped part",
+          "status": "Draft",
+          "priority": "P2",
+          "storyPoints": "M",
+          "dependencies": [],
+          "description": "Plan.json prose that the empty Context section does not carry.",
+          "file": "stories/story-4-2-unshipped-part.md"
+        }
+      ]
+    },
+    {
+      "id": "epic-5",
+      "title": "Nothing yet",
+      "status": "Planned",
+      "priority": "P3"
+    }
+  ],
+  "bugs": [
+    {
+      "id": "bug-012",
+      "title": "Webhook drops events",
+      "type": "bug",
+      "status": "Done",
+      "priority": "P1",
+      "effortEstimate": "~45 min",
+      "severity": "high",
+      "lane": "api",
+      "file": "bugs/bug-012-webhook-drops-events.md"
+    },
+    {
+      "id": "bug-40",
+      "title": "Reverted fix came back",
+      "status": "Reverted",
+      "priority": "P2",
+      "storyPoints": "XL",
+      "component": "frontend",
+      "created": "2026-01-05",
+      "notes": "Reverted in PR #5 after a regression in the results page.",
+      "file": "bugs/bug-40-reverted-fix.md"
+    },
+    {
+      "id": "bug-41",
+      "title": "Nobody sized this one",
+      "status": "Open",
+      "priority": "P3",
+      "component": null,
+      "filesLikelyTouched": [
+        "app/routes/score.py"
+      ],
+      "file": "bugs/bug-41-no-size.md"
+    },
+    {
+      "id": "bug-42",
+      "title": "Broken header block",
+      "status": "Open",
+      "priority": "P1",
+      "effort": "S",
+      "file": "bugs/bug-42-broken-header.md"
+    }
+  ],
+  "lastUpdated": "2026-11-12"
+}

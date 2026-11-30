@@ -54,6 +54,16 @@ touch "$R/.claude/.approval-story-99-2"   # the worktree's branch is story-99-2;
 expect_edit allow "Edit a plugin file from a worktree WITH the main checkout's approval for its story" Edit "$HOOKS/on-stop.sh" a b "$W"
 rm -f "$R/.claude/.approval-story-99-2"
 
+echo "## GUARD_EXTRA_APPROVAL_PATHS_ERE (IELTS bug-646): deploy-time test files"
+mkdir -p "$R/frontend/app/tests/e2e" "$R/frontend/app/tests/e2e-old"
+expect_edit deny  "Edit tests/e2e/bypass.ts"            Edit  "$R/frontend/app/tests/e2e/bypass.ts"
+expect_edit deny  "Write playwright.config.mjs"         Write "$R/frontend/app/playwright.config.mjs"
+expect_edit allow "Edit a lookalike tests/e2e-old file" Edit  "$R/frontend/app/tests/e2e-old/x.ts"
+expect_edit allow "Edit playwright.config.ts.bak"       Edit  "$R/frontend/app/playwright.config.ts.bak"
+approve "$R"
+expect_edit allow "Edit tests/e2e/bypass.ts WITH approval" Edit "$R/frontend/app/tests/e2e/bypass.ts"
+rm -f "$R/.claude/.approval-story-99-1"
+
 echo "## markers are never agent-writable (approval does not unlock them)"
 approve "$R"
 expect_edit deny  "Write .claude/.approval-*"   Write "$R/.claude/.approval-story-99-2"

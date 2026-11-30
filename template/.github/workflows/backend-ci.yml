@@ -1,0 +1,443 @@
+name: Backend CI
+
+# Shipped by the dev-brain plugin (template/.github/workflows/backend-ci.yml)
+# and refreshed by scripts/ci/sync-brain.sh. Everything between a
+# `# sync-brain:keep <name>` and its `# sync-brain:end <name>` is this
+# project's own and survives a refresh; the rest is the template. Branch names
+# here are the conventional ones (`main` default, `staging` integration); the
+# project's are GUARD_DEFAULT_BRANCH and GUARD_INTEGRATION_BRANCH in
+# .claude/guard.conf, and the `pr-branches` block below must say the same.
+
+on:
+  # story-58-3 / bug-624: a merge to main re-runs the backend gates on the
+  # merged tree (story-55-7's deploy marker needs this trigger too) and runs
+  # the post-deploy readiness job. Same list as BACKEND_RE in the `changes`
+  # job below, mirroring ci.yml's push filter; the `changes` job treats a push
+  # as in scope.
+  push:
+    # sync-brain:keep push-trigger
+    # The default branch, and the same path list as BACKEND_RE below. The
+    # project renames its backend directory here and in BACKEND_RE together.
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'CHANGELOG.md'
+      - 'scripts/release/**'
+      - '.github/workflows/backend-ci.yml'
+      - '.github/workflows/semgrep.yml'
+      - '.github/scripts/detect-changes.sh'
+      - '.github/scripts/test-detect-changes.sh'
+      - '.github/requirements-ci.txt'
+      - '.semgrepignore'
+      - '.github/dependabot.yml'
+    # sync-brain:end push-trigger
+  # story-58-9: NO `paths:` filter any more (see the same note in ci.yml and
+  # docs.github.com "Handling skipped but required checks", read 2026-11-08).
+  # The old list (bug-534: workflow and Dependabot-config files count too)
+  # lives in the `changes` job as BACKEND_RE; a gate that does not apply is a
+  # SKIPPED job, which a required check reads as success.
+  pull_request:
+    # sync-brain:keep pr-branches
+    # The default and the integration branch of this project.
+    branches: [main, staging]
+    # sync-brain:end pr-branches
+
+# bug-589: least privilege for the repo token. This workflow only reads the
+# tree and runs local tools; it never writes to the GitHub API.
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # sync-brain:keep working-directory
+    # The backend component's directory (GUARD_STOP_backend_DIR).
+    working-directory: backend/apps/python-api
+    # sync-brain:end working-directory
+
+jobs:
+  # story-58-9: decides whether the gates apply. Every gate runs unless this
+  # job SUCCEEDED and said "not applicable" (a broken diff runs the gates).
+  changes:
+    name: Detect changes (backend)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.diff.outputs.backend }}
+    steps:
+      - name: Checkout repository
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The three-dot diff below needs origin/<base>.
+          fetch-depth: 0
+          # bug-589: nothing here talks to the remote after checkout.
+          persist-credentials: false
+
+      # Wave 1 batch review W2 (same step as ci.yml; SEEN_RED unset, so only
+      # the deterministic cases run): a failure fails this job, so every gate runs.
+      - name: Self-test detect-changes.sh
+        if: ${{ github.event_name == 'pull_request' }}
+        working-directory: .
+        run: bash .github/scripts/test-detect-changes.sh
+
+      - name: Diff against the base branch
+        id: diff
+        working-directory: .
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -uo pipefail
+          # bug-624: a push to main keeps its own `paths:` filter above, so a
+          # push that started this workflow is always in scope (as in ci.yml).
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # sync-brain:keep backend-re
+          # The paths that make the backend gates apply: the backend tree, the
+          # release scripts (their self-test is a gate below) and the files
+          # this workflow runs from. Mirror of the push `paths:` list above.
+          BACKEND_RE='^backend/|^\.github/workflows/(backend-ci|semgrep)\.yml$|^\.github/scripts/(test-)?detect-changes\.sh$|^\.github/requirements-ci\.txt$|^\.semgrepignore$|^\.github/dependabot\.yml$|^CHANGELOG\.md$|^scripts/release/'
+          # sync-brain:end backend-re
+          # Diff and match live in detect-changes.sh (see ci.yml); exit 2
+          # there = this job fails = every gate runs.
+          if ! RESULT=$(bash .github/scripts/detect-changes.sh "$BACKEND_RE" "$BASE_REF"); then
+            exit 1
+          fi
+          echo "backend=$RESULT" >> "$GITHUB_OUTPUT"
+          if [ "$RESULT" = "false" ]; then
+            echo "No backend path changed: Quality Gate (backend) and Semgrep (backend) are skipped (success)."
+          fi
+
+  quality:
+    name: Quality Gate (backend)
+    needs: changes
+    # !cancelled(), not always(): run when `changes` failed, skip only on its
+    # explicit "backend=false".
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.backend == 'true') }}
+    runs-on: ubuntu-latest
+    # story-51-9: raised from 10. Installing uv.lock pulls the real wheel set
+    # (what production runs) instead of a fresh resolve, and the suite now
+    # actually executes. Observed ~6 min warm on a project with a large ML
+    # closure; 20 leaves headroom for a cold uv cache without letting a hung
+    # job burn a runner.
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # bug-589: actions/checkout defaults to persist-credentials: true,
+          # which leaves GITHUB_TOKEN in .git/config for every later step in
+          # the job. Nothing here needs it, so do not hand it to them.
+          persist-credentials: false
+
+      # bug-533: CI pinned 3.12 while the hosting build ran production on
+      # 3.13, so the `python_full_version >= '3.13'` packages in the closure
+      # were never installed, imported or audited here. `.python-version` is
+      # now the single file CI and uv both read, so the two cannot drift again.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # sync-brain:keep python-version-file
+          # The backend component's .python-version.
+          python-version-file: backend/apps/python-api/.python-version
+          # sync-brain:end python-version-file
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          # sync-brain:keep uv-lock
+          # The backend component's lockfile.
+          cache-dependency-glob: backend/apps/python-api/uv.lock
+          # sync-brain:end uv-lock
+
+      # bug-533: this was `uv pip install --system -e ".[dev]"`, a FRESH resolve
+      # from the `>=` floors in pyproject.toml, so a green suite proved nothing
+      # about the stack that ships. Production runs `uv sync --locked --no-dev`;
+      # CI now runs the same sync with the dev extra, so install, audit and
+      # production share ONE closure.
+      - name: Install locked dependencies
+        id: install
+        run: uv sync --locked --extra dev
+
+      # sync-brain:keep spacy-model
+      # Assets the component installs outside the lockfile (the IELTS default:
+      # a pinned spaCy model). A project without such assets deletes this
+      # whole step. bug-054: a uv-created venv has no `pip`, so
+      # `python -m spacy download` (which shells out to `sys.executable -m pip
+      # install`) cannot work here; `uv pip install` of the pinned model
+      # artifact leaves the locked closure untouched.
+      - name: Install spaCy model
+        run: uv pip install "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0.tar.gz"
+      # sync-brain:end spacy-model
+
+      # ── Gates ──────────────────────────────────────────────────────────────
+      # bug-580: `Mypy type check` used to sit in front of `Pytest (SQLite)` and
+      # exit 1 on a known 16-error baseline, so GitHub marked pytest `skipped` on
+      # every run the workflow had ever had — the backend had no automated test
+      # evidence at all. Every gate below therefore runs with `if: always()` and
+      # reports its own status line; the final `Gate` step is what fails the job.
+      # A gate placed behind a known-failing step is not a gate.
+      #
+      # Each gate uses `uv run --no-sync`: the environment is already exactly the
+      # locked closure plus any assets installed above, and `--no-sync` stops
+      # `uv run` from re-syncing and pruning those assets back out.
+
+      # pip-audit cannot read uv.lock, and a bare `uvx pip-audit` would audit
+      # pip-audit's own ephemeral venv and pass forever. Export the locked
+      # runtime closure first. --no-emit-project drops the `-e .` self-reference
+      # (pip refuses an editable requirement in a hash-pinned file).
+      # bug-533: `--frozen` emitted uv.lock as-is without checking it against
+      # pyproject.toml, so a PR that added a dependency and forgot `uv lock` was
+      # audited against the stale closure and passed, while the hosting build's
+      # `uv sync --locked` rejected the identical drift. `--locked` fails CI on
+      # that drift instead. (`uv sync --locked` above already asserts the same
+      # thing; keeping it here means the audit input is self-evidently the lock
+      # even if the install step is ever changed.)
+      - name: Export locked dependencies for audit
+        id: export
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        run: uv export --no-dev --locked --no-emit-project --format requirements-txt -o /tmp/req.txt
+
+      # sync-brain:keep strip-local-version-step
+      # Rewrites of the exported closure before the audit (the IELTS default:
+      # bug-592, torch resolves from the pytorch-cpu index, so `uv export`
+      # emits `torch==X.Y.Z+cpu`; PyPI has no such release and pip-audit
+      # --strict refuses it outright. Stripping the local version segment is
+      # exact, not a dodge: advisories are keyed on the upstream version.
+      # Do NOT "fix" this by switching the audit to `-s osv`: OSV accepts
+      # `+cpu` but returns a different finding set). A project with no local
+      # version tags deletes this whole step AND its Gate line below
+      # (`strip-local-version-gate`).
+      - name: Strip local version tag from the exported closure (bug-592)
+        id: strip_local_version
+        if: ${{ always() && steps.export.outcome == 'success' }}
+        run: sed -i -E 's/^(torch==[0-9.]+)\+cpu/\1/' /tmp/req.txt
+      # sync-brain:end strip-local-version-step
+
+      # Gated on the export, not on the strip step above, so that step stays
+      # deletable; a failed strip is still its own red line in the Gate table
+      # (and the unstripped file fails the audit anyway).
+      - name: Dependency vulnerability audit (pip-audit)
+        id: audit
+        if: ${{ always() && steps.export.outcome == 'success' }}
+        run: |
+          # Accepted advisories; the gate blocks on anything NEW. NOTHING
+          # currently triggers a review of this list (no release step, no cron,
+          # no /dev-brain:save hook) - that gap is bug-535. What remains needs a
+          # MAJOR bump or has no fix; each block names the bug that owns it.
+          # Note that Dependabot is NOT limited to in-range updates: the
+          # `minor-and-patch` group only GROUPS those two types, it does not
+          # restrict the updater. SO: WHOEVER MERGES A BUMP FOR A PACKAGE
+          # LISTED HERE MUST DELETE ITS BLOCK IN THE SAME PR. --ignore-vuln
+          # matches by exact advisory id, with no package or version scoping
+          # and no unused-ignore report, so a stale block keeps masking after
+          # its fix lands; bug-533 owns the automated guard. Every entry must
+          # keep its package + fix-version note.
+          # sync-brain:keep pip-audit-ignores
+          # This project's accepted advisories (the IELTS list ships as the
+          # default; an empty array `IGNORES=()` is valid).
+          IGNORES=(
+            # One advisory per comment line, `pkg X.Y -> fixed in Z` or `-> no fix`,
+            # so bug-533's stale-ignore check can parse these mechanically.
+            # torch 2.10.0 -> fixed in 2.13.0 (major, CUDA wheel set changes) — owner: bug-578
+            --ignore-vuln PYSEC-2025-194
+            # torch 2.10.0 -> no fix in any version (re-check monthly) — owner: bug-578
+            --ignore-vuln PYSEC-2026-139
+            # transformers 5.2.0 -> fixed in 5.10.0 (major; the speech adapter must be re-verified) — owner: bug-578
+            --ignore-vuln PYSEC-2026-2289
+            --ignore-vuln PYSEC-2026-2290
+            --ignore-vuln PYSEC-2026-3929
+            # transformers 5.2.0 -> no fix in any version (affects <= 5.8.1) — owner: bug-578
+            # bug-599: load_custom_generate() caches a remote module BEFORE the
+            # trust_remote_code consent check, so declining still writes
+            # attacker-controlled Python into ~/.cache/huggingface/modules.
+            # NOT REACHABLE here: `grep -rn load_custom_generate app/` is empty
+            # and app/ has no direct transformers import at all (it arrives
+            # transitively). Accepted rather than bumped because no patched
+            # release exists. DELETE THIS when one ships.
+            --ignore-vuln PYSEC-2026-4174
+          )
+          # sync-brain:end pip-audit-ignores
+          # --no-deps --disable-pip: the exported file is already uv.lock's complete
+          # pinned transitive closure, so there is nothing to resolve. The job
+          # builds on the component's own .python-version (matching production),
+          # so every `python_full_version` marker in the closure is honoured and
+          # audited; on a runner pinned to an older Python pip-audit's --no-deps
+          # path dropped such requirements with a bare `continue` and --strict
+          # never saw them (bug-533 symptom 3). Left to itself pip-audit shells
+          # out to `pip install --dry-run`, which downloads every wheel in the
+          # closure and blew up the runner twice on a large ML closure (an
+          # interrupted 915 MB download, then ENOSPC). --disable-pip is the
+          # supported way to skip that (legal because --no-deps is set and the
+          # file is fully pinned). Verified when the gate was introduced:
+          # identical finding set to the pip-resolving mode, seconds instead of
+          # minutes, no network beyond the advisory feeds.
+          uvx pip-audit@2.10.1 -r /tmp/req.txt --strict --no-deps --disable-pip --desc on "${IGNORES[@]}"
+
+      - name: Ruff lint
+        id: ruff_lint
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        run: uv run --no-sync ruff check app/
+
+      - name: Ruff format check
+        id: ruff_format
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        run: uv run --no-sync ruff format --check app/
+
+      - name: Mypy type check
+        id: mypy
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        run: uv run --no-sync mypy app/
+
+      # bug-591: a marker expression deselects the tests that deliberately call
+      # a public third-party API (investigation evidence that must keep
+      # watching the real service). CI has no local instance of it, so those
+      # tests went out over shared GitHub egress, got rate-limited mid-run, and
+      # the client's fail-open empty result became an assertion failure on PRs
+      # that changed nothing (a docs-only PR). Everything else has the live
+      # endpoints pointed at an unroutable host by an autouse fixture in
+      # tests/conftest.py. To run the live set on purpose, from the component
+      # directory: uv run --no-sync pytest -q -m network
+      - name: Pytest (SQLite)
+        id: pytest
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        # sync-brain:keep pytest
+        # The marker expression and the environment the suite needs. A value
+        # exported here WINS over a conftest `os.environ.setdefault`, so list
+        # only what conftest does NOT set (bug-580: AUTH_SECRET and
+        # INTERNAL_API_KEY were exported here, the admin header never matched
+        # conftest's literal, nine cases failed 401-vs-422).
+        run: uv run --no-sync pytest -q -m "not network"
+        env:
+          DATABASE_URL: 'sqlite+aiosqlite:///test.db'
+          CALIBRATION_API_KEY: ci-placeholder-cal-key-at-least-32-characters-long
+          WEBAPP_API_KEY: ci-placeholder-web-key-at-least-32-characters-long
+        # sync-brain:end pytest
+
+      # sync-brain:keep release-scripts-step
+      # story-58-5 B3: scripts/release/ gates every promotion and tag
+      # (/dev-brain:save Step 12); its stdlib unittest suite runs here because
+      # BACKEND_RE lists scripts/release/, so a change to it is always tested.
+      # A project without release scripts deletes this whole step AND its Gate
+      # line below (`release-scripts-gate`).
+      - name: Release scripts self-test
+        id: release_scripts
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        working-directory: .
+        run: python3 -m unittest discover scripts/release/tests
+      # sync-brain:end release-scripts-step
+
+      # bug-580: one explicit verdict, so no gate can hide behind another and the
+      # log names every gate that was red rather than stopping at the first.
+      - name: Gate
+        if: ${{ always() && steps.install.outcome == 'success' }}
+        run: |
+          failed=0
+          check() {
+            printf '%-24s %s\n' "$1" "$2"
+            if [ "$2" != "success" ]; then failed=1; fi
+          }
+          check "Export (uv --locked)" "${{ steps.export.outcome }}"
+          # sync-brain:keep strip-local-version-gate
+          # bug-592: the +cpu strip has its own line (bug-580's "no gate hides
+          # behind another" rule). Delete it with the step.
+          check "Strip +cpu tag"       "${{ steps.strip_local_version.outcome }}"
+          # sync-brain:end strip-local-version-gate
+          check "pip-audit"            "${{ steps.audit.outcome }}"
+          check "Ruff lint"            "${{ steps.ruff_lint.outcome }}"
+          check "Ruff format"          "${{ steps.ruff_format.outcome }}"
+          check "Mypy"                 "${{ steps.mypy.outcome }}"
+          check "Pytest"               "${{ steps.pytest.outcome }}"
+          # sync-brain:keep release-scripts-gate
+          # Delete it with the release scripts step.
+          check "Release scripts"      "${{ steps.release_scripts.outcome }}"
+          # sync-brain:end release-scripts-gate
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::One or more backend quality gates failed (see the table above)."
+            exit 1
+          fi
+          echo "All backend quality gates passed."
+
+  # story-58-3: after a merge to main the hosting console deploys the backend;
+  # this job asks the live API whether it is ready. The host emits no GitHub
+  # deployment event, so the job waits, then polls. LIMIT: the readiness route
+  # does not report the running commit, so a green run proves "the API is
+  # ready a few minutes after the merge", not "the merged commit is serving"
+  # (story-55-7's release marker is where that gets closed). Not a required
+  # row; PR runs skip it.
+  readiness:
+    name: Backend readiness (after deploy)
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: .
+    env:
+      # Operator-set repo variable: the API origin, https://<host> with no
+      # path and no credentials. Not a secret.
+      API_BASE_URL: ${{ vars.BACKEND_API_BASE_URL }}
+      # sync-brain:keep readiness-health
+      # The API's readiness route and the `checks` keys it may report
+      # (check-health-ready.sh rejects any other key, so the body can never
+      # carry a hostname or a connection string).
+      HEALTH_PATH: /health/ready
+      HEALTH_CHECK_KEYS: database,scoring_enabled,dead_scoring_jobs
+      # sync-brain:end readiness-health
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Self-test check-health-ready.sh
+        run: bash .github/scripts/tests/test-check-health-ready.sh
+
+      - name: Wait for the deploy, then check the readiness route
+        run: |
+          set -uo pipefail
+          if [ -z "$API_BASE_URL" ]; then
+            echo "::warning::BACKEND_API_BASE_URL is not set: the operator adds it as a repo variable (story-58-3 Operator steps). Readiness not checked."
+            exit 0
+          fi
+          if ! [[ "$API_BASE_URL" =~ ^https://[a-z0-9.-]+$ ]]; then
+            echo "::error::BACKEND_API_BASE_URL must be https://<host> with no path, port or credentials."
+            exit 1
+          fi
+          # Give the host time to roll out the merged commit before polling.
+          sleep 300
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            CODE=$(curl -sS --max-time 15 -o /tmp/ready.json -w '%{http_code}' "$API_BASE_URL$HEALTH_PATH" || true)
+            if bash .github/scripts/check-health-ready.sh "${CODE:-000}" /tmp/ready.json; then
+              exit 0
+            fi
+            echo "Attempt $attempt/10 not ready; retrying in 30 s."
+            sleep 30
+          done
+          echo "::error::Backend did not report ready within the polling window."
+          exit 1
+
+  # Semgrep CE SAST (story-52-7), defined once in semgrep.yml. BLOCKING on
+  # ERROR since 2026-11-01 (advisory soak 2026-10-17..11-01 ended with 0 ERROR
+  # findings on both targets); same setting in ci.yml.
+  #
+  # story-58-9: named `Semgrep (backend)` so its row is distinct from the
+  # frontend caller's, and always called with `enabled` (a skipped caller
+  # never reports the `<caller> / Semgrep` row; see ci.yml).
+  semgrep:
+    name: Semgrep (backend)
+    needs: changes
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/semgrep.yml
+    with:
+      enabled: ${{ needs.changes.result != 'success' || needs.changes.outputs.backend == 'true' }}
+      # sync-brain:keep semgrep-target
+      # The backend component's directory and the registry packs for its language.
+      target: backend/apps/python-api
+      packs: "p/default p/python"
+      # sync-brain:end semgrep-target
+      advisory: false

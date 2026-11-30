@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Self-test for .github/scripts/detect-changes.sh and the Locked Core diff
+# (story-58-9 security review on PR #1829). Runs locally, no network:
+#   bash .github/scripts/test-detect-changes.sh
+# Every case prints `PASS` or `FAIL`; the script exits 1 on any FAIL.
+# "OLD" cases replay the first story-58-9 snippet and must show the defect
+# (seen red); "NEW" cases run the shipped code and must be correct.
+#
+# SEEN_RED=1 also runs the OLD cases. They are opt-in because the SIGPIPE one
+# is a race by nature, so CI (ci.yml / backend-ci.yml Detect jobs) runs the
+# deterministic NEW cases only and never sets the flag:
+#   SEEN_RED=1 bash .github/scripts/test-detect-changes.sh   # old + new
+#   bash .github/scripts/test-detect-changes.sh              # new only (CI)
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+DETECT="$HERE/detect-changes.sh"
+BACKEND_RE='^backend/'
+fails=0
+SEEN_RED="${SEEN_RED:-0}"
+
+check() { # name expected actual
+  if [ "$2" = "$3" ]; then
+    printf 'PASS  %-58s expected=%s got=%s\n' "$1" "$2" "$3"
+  else
+    printf 'FAIL  %-58s expected=%s got=%s\n' "$1" "$2" "$3"
+    fails=1
+  fi
+}
+
+# The first story-58-9 detection, verbatim apart from taking the list as $1.
+old_detect() {
+  local CHANGED="$1" RE="$2"
+  set -o pipefail
+  if printf '%s\n' "$CHANGED" | grep -qE "$RE"; then echo true; else echo false; fi
+}
+
+# ---- 1. SIGPIPE: >100 KB list, the only match on line 1 -------------------
+filler=$(for i in $(seq 1 20000); do printf 'plan_sync/archive/some-long-docs-path-%06d.md\n' "$i"; done)
+big_match="backend/app/main.py
+$filler"
+big_nomatch="$filler"
+printf 'list size: %s bytes\n' "$(printf '%s' "$big_match" | wc -c | tr -d ' ')"
+
+# The OLD result is racy by nature (it depends on grep exiting before the
+# writer finishes); with ~1 MB it loses every time we have measured. It is
+# reported, and the case FAILS only if the old code unexpectedly gets it right
+# 5 times out of 5, because then this test no longer demonstrates the bug.
+if [ "$SEEN_RED" = 1 ]; then
+  old_hits=0
+  for _ in 1 2 3 4 5; do
+    [ "$(old_detect "$big_match" "$BACKEND_RE")" = "true" ] && old_hits=$((old_hits + 1))
+  done
+  printf 'OLD   large list, match on line 1: %s/5 runs saw the match (defect = fewer than 5)\n' "$old_hits"
+  check "OLD large list, match on line 1 (seen red: misses)" "lt5" "$([ "$old_hits" -lt 5 ] && echo lt5 || echo 5of5)"
+fi
+check "NEW large list, match on line 1" "true" "$(printf '%s\n' "$big_match" | bash "$DETECT" "$BACKEND_RE")"
+check "NEW large list, no match" "false" "$(printf '%s\n' "$big_nomatch" | bash "$DETECT" "$BACKEND_RE")"
+check "NEW empty list" "false" "$(printf '' | bash "$DETECT" "$BACKEND_RE")"
+bash "$DETECT" '([' </dev/null >/dev/null 2>&1
+check "NEW bad regex exits 2 (gates run)" "2" "$?"
+
+# ---- 2/3. Renames and non-ASCII paths, in a throwaway repo -----------------
+TMP="$(mktemp -d)"
+trap 'python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TMP"' EXIT
+g() { git -C "$TMP" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
+g init -q -b base
+mkdir -p "$TMP/backend/app" "$TMP/backend/apps/python-api/app/models" "$TMP/docs"
+printf 'x = 1\n' >"$TMP/backend/app/moved.py"
+printf 'class User: ...\n' >"$TMP/backend/apps/python-api/app/models/user.py"
+printf 'readme\n' >"$TMP/docs/README.md"
+g add -A && g commit -q -m base
+g update-ref refs/remotes/origin/base HEAD
+
+# Old diff form = what the first story-58-9 commit ran.
+old_list() { git -C "$TMP" diff --name-only "origin/base...HEAD"; }
+new_detect() { (cd "$TMP" && bash "$DETECT" "$1" base); }
+
+g checkout -q -b rename-out
+g mv backend/app/moved.py docs/moved.py && g commit -q -m mv
+[ "$SEEN_RED" = 1 ] && check "OLD rename out of backend/ (seen red: missed)" "false" "$(old_detect "$(old_list)" "$BACKEND_RE")"
+check "NEW rename out of backend/" "true" "$(new_detect "$BACKEND_RE")"
+
+g checkout -q base && g checkout -q -b non-ascii
+printf 'y = 2\n' >"$TMP/backend/é.py"
+g add -A && g commit -q -m accent
+[ "$SEEN_RED" = 1 ] && check "OLD non-ASCII backend/é.py (seen red: missed)" "false" "$(old_detect "$(old_list)" "$BACKEND_RE")"
+check "NEW non-ASCII backend/é.py" "true" "$(new_detect "$BACKEND_RE")"
+
+g checkout -q base && g checkout -q -b docs-only
+printf 'more\n' >>"$TMP/docs/README.md"
+g commit -q -am docs
+check "NEW docs-only change stays false" "false" "$(new_detect "$BACKEND_RE")"
+
+# ---- Locked Core: git mv of a models file out of models/ -------------------
+LC="$REPO/.github/workflows/locked-core.yml"
+grep -q 'git -c core.quotepath=off diff --no-renames --name-only' "$LC"
+check "locked-core.yml diff carries --no-renames + quotepath=off" "0" "$?"
+LOCKED_RE=$(sed -n "s/^ *LOCKED_RE='\(.*\)'$/\1/p" "$LC")
+rc=1; [ -n "$LOCKED_RE" ] && rc=0
+check "LOCKED_RE read from locked-core.yml" "0" "$rc"
+g checkout -q base && g checkout -q -b model-out
+g mv backend/apps/python-api/app/models/user.py backend/apps/python-api/app/user.py && g commit -q -m mv-model
+old_locked=$(old_list | grep -E "$LOCKED_RE" || true)
+new_locked=$(git -C "$TMP" -c core.quotepath=off diff --no-renames --name-only "origin/base...HEAD" | grep -E "$LOCKED_RE" || true)
+[ "$SEEN_RED" = 1 ] && check "OLD Locked Core on models/ move (seen red: empty)" "empty" "$([ -n "$old_locked" ] && echo hit || echo empty)"
+check "NEW Locked Core on models/ move" "hit" "$([ -n "$new_locked" ] && echo hit || echo empty)"
+
+# ---- Locked Core: the paths a required check runs from (story-58-2 part B2) --
+# pull_request workflows run the PR branch's own workflow files and scripts, so
+# a PR editing them can change what a check enforces; each needs the user's
+# security-reviewed label. One case per path class, plus neighbours that stay
+# unlocked (the label must not be asked for on ordinary PRs). The guard hooks
+# themselves live in the dev-brain plugin: what the consumer locks is their
+# configuration (.claude/guard.conf) and the plugin pin (.claude/settings.json).
+lc_hit() { M=$(grep -E "$LOCKED_RE" <<< "$1" || true); [ -n "$M" ] && echo hit || echo empty; }
+for p in .github/workflows/ci.yml .github/workflows/locked-core.yml .github/scripts/pr-body-check.py \
+         .github/scripts/test-detect-changes.sh .github/scripts/plan-lint-ci.sh .github/requirements-ci.txt \
+         .semgrepignore scripts/ci/tests/own-pins.sh .claude/guard.conf .claude/settings.json .gitleaks.toml \
+         .secretlintrc.json .secretlintignore plan_sync/docs-impact.json; do
+  check "B2 locked: $p" "hit" "$(lc_hit "$p")"
+done
+for p in .github/dependabot.yml .github/CODEOWNERS .claude/commands/save.md .claude/rules/merge-gates.md \
+         scripts/other.sh docs/.semgrepignore x/.github/workflows/ci.yml backend/scripts/ci/x.sh \
+         .claude/settings.local.json .claude/guard.conf.bak plan_sync/docs-impact.json.bak \
+         frontend/app/lib/other.ts README.md; do
+  check "B2 not locked: $p" "empty" "$(lc_hit "$p")"
+done
+
+# ---- Locked Core: the board config and the agent definitions (batch-2026-11-21 FU-1) ----
+# The board config names the private board URL and the title deny-list (the board and
+# doc generators themselves live in the dev-brain plugin); .claude/agents/ defines the
+# project's own agents; api-auth-pins.json is the pinned expected-auth list (FU-2, #1958).
+for p in plan_sync/board.config.json .claude/agents/autopilot-task.md .claude/agents/security-reviewer.md \
+         plan_sync/api-auth-pins.json; do
+  check "FU-1 locked: $p" "hit" "$(lc_hit "$p")"
+done
+for p in plan_sync/board.config.json.bak plan_sync/BOARD.md .claude/agentsx/a.md x/.claude/agents/a.md \
+         plan_sync/api-auth-pins.json.bak; do
+  check "FU-1 not locked: $p" "empty" "$(lc_hit "$p")"
+done
+
+# ---- Locked Core: the preview-smoke files that send the Vercel bypass secret (release-1966 F1) ----
+for p in frontend/app/tests/e2e/bypass.ts frontend/app/tests/e2e/fixtures.ts frontend/app/tests/e2e/results.smoke.ts \
+         frontend/app/playwright.config.ts; do
+  check "F1 locked: $p" "hit" "$(lc_hit "$p")"
+done
+for p in frontend/app/tests/unit/x.test.ts frontend/app/tests/e2ex/a.ts x/frontend/app/tests/e2e/a.ts \
+         frontend/app/playwright.config.ts.bak frontend/app/vitest.config.ts; do
+  check "F1 not locked: $p" "empty" "$(lc_hit "$p")"
+done
+
+# ---- Plan lint trigger covers the plans, plan_sync/ and the schema source (batch-2026-11-21 A2) ----
+PLAN_TRIGGER_RE=$(sed -n "s/^ *PLAN=\$(grep -E '\(.*\)' <<< \"\$CHANGED\" || true)$/\1/p" "$LC")
+[ -n "$PLAN_TRIGGER_RE" ]
+check "Plan lint trigger read from locked-core.yml" "0" "$?"
+pt_hit() { M=$(grep -E "$PLAN_TRIGGER_RE" <<< "$1" || true); [ -n "$M" ] && echo hit || echo empty; }
+for p in plan_sync/board.config.json backend/backend_plan/plan.json frontend/frontend_plan/stories/story-1-1-x.md \
+         plan_sync/DATABASE.md frontend/app/prisma/schema.prisma; do
+  check "A2 plan lint runs for: $p" "hit" "$(pt_hit "$p")"
+done
+for p in plan_syncx/BOARD.md x/plan_sync/BOARD.md README.md frontend/app/prisma/schema.prisma.bak backend/app/main.py; do
+  check "A2 plan lint skips: $p" "empty" "$(pt_hit "$p")"
+done
+
+if [ "$fails" -ne 0 ]; then
+  echo "detect-changes self-test: FAILED"
+  exit 1
+fi
+echo "detect-changes self-test: all cases passed"

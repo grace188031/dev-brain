@@ -1,0 +1,27 @@
+{
+  "_comment": "Test consumer for the dev-brain Python tools: two plans, no release tags, no artifact.",
+  "plans": [
+    {
+      "component": "backend",
+      "path": "backend/backend_plan/plan.json"
+    },
+    {
+      "component": "frontend",
+      "path": "frontend/frontend_plan/plan.json"
+    }
+  ],
+  "wipLimit": 3,
+  "titleDenyList": "breach|secret|token|credential|leak",
+  "releaseTagPatterns": [],
+  "outputHtml": "plan_sync/BOARD.html",
+  "outputMd": "plan_sync/BOARD.md",
+  "ghTimeoutSeconds": 8,
+  "artifactUrl": "",
+  "generators": {
+    "schema": "db/schema.prisma",
+    "databaseDoc": "plan_sync/DATABASE.md",
+    "apiDir": "api",
+    "apiContractDoc": "plan_sync/API_CONTRACT.md",
+    "authPins": "plan_sync/api-auth-pins.json"
+  }
+}

@@ -1,0 +1,136 @@
+# Dependabot version updates (story-51-1, epic-51 security tooling).
+#
+# Shipped by the dev-brain plugin (template/.github/dependabot.yml) and
+# refreshed by scripts/ci/sync-brain.sh. Everything between a
+# `# sync-brain:keep <name>` and its `# sync-brain:end <name>` is this
+# project's own and survives a refresh. Branch names here are the conventional
+# ones; the project's integration branch is GUARD_INTEGRATION_BRANCH in
+# .claude/guard.conf.
+#
+# Branch policy (bug-531): every block targets `staging`, never `main`, so
+# Dependabot PRs go through the same feature -> staging -> main flow as
+# everything else. Security-update PRs ignore `target-branch` and always open
+# against the default branch (main). The old ruling (retarget each one with
+# `gh pr edit <n> --base staging`) does not hold: Dependabot's next rebase
+# moves the PR back to main (#1804, #1779, 2026-11-09). Close it when staging
+# already carries that version, else redo it as a lockfile-only bump on a
+# chore branch into staging and close it with that PR's link (.claude/rules/merge-gates.md).
+#
+# Majors (2026-11-09 Dependabot policy, .claude/rules/merge-gates.md): the uv, npm and
+# pip blocks ignore `version-update:semver-major` (github-actions does not; see
+# its block). A major is a migration, not a bump,
+# and becomes a story when there is a reason. `update-types` filters version
+# updates only, so a security update that needs a major still opens; it is
+# closed with a pointer to the bug or story that owns the migration
+# (IELTS: zod 4 was bug-619, vitest 4 was story-51-10). Dependabot reads this
+# file from `main` only, so a change here takes effect after the next release.
+#
+# The `npm` block covers the frontend component's own lockfile; advisories the
+# root toolchain patches (#1625/#1626) are carried into that lockfile through
+# pnpm.overrides, so the frontend never sits on versions the root already fixed.
+version: 2
+updates:
+  # Backend Python dependencies. `uv`, not `pip` (bug-531): the pip updater
+  # never reads or writes uv.lock and would bump pyproject floors alone,
+  # which the hosting build's `uv sync --locked` rejects. The uv updater runs
+  # `uv lock --upgrade-package` and rewrites uv.lock.
+  - package-ecosystem: "uv"
+    # sync-brain:keep uv-directory
+    # The backend component's directory, with a leading slash.
+    directory: "/backend/apps/python-api"
+    # sync-brain:end uv-directory
+    target-branch: "staging"
+    # Routine major-version PRs are migrations, not bumps: ignored here.
+    # update-types filters version updates only, so security updates still open
+    # (Dependabot policy, .claude/rules/merge-gates.md, 2026-11-09).
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    # 7-day cooldown: a release must be a week old before a version-update PR
+    # offers it (compromised releases are usually pulled within hours or days).
+    # Security updates are not delayed.
+    cooldown:
+      default-days: 7
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Frontend Node dependencies. The pnpm workspace root is the frontend
+  # component's directory (its own pnpm-lock.yaml); Dependabot's npm updater
+  # handles pnpm lockfiles v6+. Note the `minor-and-patch` group only GROUPS
+  # those two update types - it does not restrict the updater; the `ignore`
+  # entry below is what stops routine major PRs. A major that clears one of
+  # the accepted advisories baselined in the component's pnpm-workspace.yaml
+  # (auditConfig.ignoreGhsas) must delete that entry in the same PR. That file
+  # also holds the CVE `overrides`: they used to live in package.json, but the
+  # updater runs pnpm 11, which ignores the `pnpm` field and regenerated the
+  # lock without them (bug-590).
+  - package-ecosystem: "npm"
+    # sync-brain:keep npm-directory
+    # The frontend component's directory, with a leading slash.
+    directory: "/frontend/app"
+    # sync-brain:end npm-directory
+    target-branch: "staging"
+    # Routine major-version PRs are migrations, not bumps: ignored here.
+    # update-types filters version updates only, so security updates still open
+    # (Dependabot policy, .claude/rules/merge-gates.md, 2026-11-09).
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    # 7-day cooldown: a release must be a week old before a version-update PR
+    # offers it (compromised releases are usually pulled within hours or days).
+    # Security updates are not delayed.
+    cooldown:
+      default-days: 7
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # GitHub Actions used by the workflows in .github/workflows.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "staging"
+    # 7-day cooldown: a release must be a week old before a version-update PR
+    # offers it (compromised releases are usually pulled within hours or days).
+    # Security updates are not delayed.
+    cooldown:
+      default-days: 7
+    # Majors are NOT ignored here: actions ship runtime moves (Node 20 -> 24) as
+    # majors, so ignoring them hides an end-of-life. All actions go in ONE grouped
+    # PR. Green CI is necessary, not sufficient: read each major's release notes
+    # (preview-smoke, push: main and post-deploy jobs do not run on the PR).
+    groups:
+      actions:
+        patterns: ["*"]
+    schedule:
+      interval: "weekly"
+
+  # CI-only tool pins in .github/requirements-ci.txt (story-52-7: semgrep for
+  # the reusable .github/workflows/semgrep.yml). Plain `pip` is right here: the
+  # file is an exact-pin requirements list with no lockfile.
+  - package-ecosystem: "pip"
+    directory: "/.github"
+    target-branch: "staging"
+    # Routine major-version PRs are migrations, not bumps: ignored here.
+    # update-types filters version updates only, so security updates still open
+    # (Dependabot policy, .claude/rules/merge-gates.md, 2026-11-09).
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    # 7-day cooldown: a release must be a week old before a version-update PR
+    # offers it (compromised releases are usually pulled within hours or days).
+    # Security updates are not delayed.
+    cooldown:
+      default-days: 7
+    schedule:
+      interval: "weekly"

@@ -1,0 +1,292 @@
+name: Frontend CI
+
+# Shipped by the dev-brain plugin (template/.github/workflows/ci.yml) and
+# refreshed by scripts/ci/sync-brain.sh. Everything between a
+# `# sync-brain:keep <name>` and its `# sync-brain:end <name>` is this
+# project's own and survives a refresh; the rest is the template. Branch names
+# here are the conventional ones (`main` default, `staging` integration); the
+# project's are GUARD_DEFAULT_BRANCH and GUARD_INTEGRATION_BRANCH in
+# .claude/guard.conf, and the `pr-branches` block below must say the same.
+
+on:
+  push:
+    # sync-brain:keep push-trigger
+    # The default branch, and the same path list as FRONTEND_RE below: a
+    # workflow-only merge to main must still run the gates (review of #1655,
+    # finding 8). The project renames its frontend directory here and in
+    # FRONTEND_RE together.
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - 'CHANGELOG.md'
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/semgrep.yml'
+      - '.github/scripts/detect-changes.sh'
+      - '.github/scripts/test-detect-changes.sh'
+      - '.github/requirements-ci.txt'
+      - '.semgrepignore'
+      - '.github/dependabot.yml'
+      - 'package.json'
+      - 'package-lock.json'
+    # sync-brain:end push-trigger
+  # story-58-9: NO `paths:` filter on pull_request any more. A path-filtered
+  # workflow that never starts leaves a REQUIRED check "Expected" forever
+  # (docs.github.com "Handling skipped but required checks", read 2026-11-08:
+  # "Avoid requiring workflows that can be skipped"), so a docs-only or
+  # backend-only PR could never merge once branch protection requires these
+  # rows (story-58-8). The workflow now starts on every PR and the `changes`
+  # job decides whether the gates apply; a gate that does not apply is a
+  # SKIPPED job, which GitHub reports as success for a required check.
+  #
+  # The path list lives in the `changes` job below (FRONTEND_RE). It is the old
+  # filter verbatim, including bug-534's workflow/config files and the root
+  # package.json / package-lock.json. .secretlintrc.json / .secretlintignore /
+  # .gitleaks.toml stay out (story-51-8): they configure secrets-scan.yml,
+  # which runs on every PR, so do not put a secrets gate back in here.
+  pull_request:
+    # sync-brain:keep pr-branches
+    # The default and the integration branch of this project.
+    branches: [main, staging]
+    # sync-brain:end pr-branches
+
+# bug-589: least privilege for the repo token. Nothing in this workflow
+# writes to the GitHub API - both jobs only read the tree and run local
+# tools - so the token it hands to steps is read-only.
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # sync-brain:keep working-directory
+    # The frontend component's directory (GUARD_STOP_frontend_DIR).
+    working-directory: frontend/app
+    # sync-brain:end working-directory
+
+jobs:
+  # story-58-9: decides whether this workflow's gates apply to the PR. It FAILS
+  # TOWARD RUNNING: every gate below runs unless this job SUCCEEDED and said
+  # "not applicable", so a broken diff makes the gates run, never skip.
+  changes:
+    name: Detect changes (frontend)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      frontend: ${{ steps.diff.outputs.frontend }}
+    steps:
+      - name: Checkout repository
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The three-dot diff below needs origin/<base>.
+          fetch-depth: 0
+          # bug-589: nothing here talks to the remote after checkout.
+          persist-credentials: false
+
+      # Wave 1 batch review W2: the self-test runs in CI, not only locally
+      # (deterministic NEW cases only; the racy seen-red OLD cases need
+      # SEEN_RED=1, never set here). A failure fails this job, so every gate runs.
+      - name: Self-test detect-changes.sh
+        if: ${{ github.event_name == 'pull_request' }}
+        working-directory: .
+        run: bash .github/scripts/test-detect-changes.sh
+
+      - name: Diff against the base branch
+        id: diff
+        working-directory: .
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -uo pipefail
+          # A push to main keeps its own `paths:` filter above, so a push that
+          # started this workflow is always in scope.
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # sync-brain:keep frontend-re
+          # The paths that make the frontend gates apply: the frontend tree
+          # plus the files this workflow runs from. Mirror of the push
+          # `paths:` list above.
+          FRONTEND_RE='^frontend/|^\.github/workflows/(ci|semgrep)\.yml$|^\.github/scripts/(test-)?detect-changes\.sh$|^\.github/requirements-ci\.txt$|^\.semgrepignore$|^\.github/dependabot\.yml$|^package(-lock)?\.json$|^CHANGELOG\.md$'
+          # sync-brain:end frontend-re
+          # The diff and the match live in detect-changes.sh (no SIGPIPE under
+          # pipefail, --no-renames, quotepath=off; tested by
+          # .github/scripts/test-detect-changes.sh). Exit 2 there = this job
+          # fails = every gate runs.
+          if ! RESULT=$(bash .github/scripts/detect-changes.sh "$FRONTEND_RE" "$BASE_REF"); then
+            exit 1
+          fi
+          echo "frontend=$RESULT" >> "$GITHUB_OUTPUT"
+          if [ "$RESULT" = "false" ]; then
+            echo "No frontend path changed: Quality Gate (frontend), Security Gates and Semgrep (frontend) are skipped (success)."
+          fi
+
+  quality:
+    name: Quality Gate (frontend)
+    needs: changes
+    # !cancelled(), not always(): run when `changes` failed (fail toward
+    # running), skip only on its explicit "frontend=false".
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # bug-589: actions/checkout defaults to persist-credentials: true,
+          # which leaves GITHUB_TOKEN in .git/config for every later step in
+          # the job. Nothing here needs it, so do not hand it to them.
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+          # sync-brain:keep quality-lockfile
+          # The frontend component's lockfile.
+          cache-dependency-path: frontend/app/pnpm-lock.yaml
+          # sync-brain:end quality-lockfile
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: TypeScript type check
+        run: pnpm typecheck
+
+      - name: ESLint
+        run: pnpm lint
+
+      - name: Vitest tests
+        run: pnpm test
+
+      - name: Production build
+        run: pnpm build
+        env:
+          # sync-brain:keep build-env
+          # Placeholders for the variables the production build refuses to
+          # run without (never real values: the build only needs them set).
+          AUTH_SECRET: ci-placeholder
+          AUTH_GOOGLE_ID: ci-placeholder
+          AUTH_GOOGLE_SECRET: ci-placeholder
+          # sync-brain:end build-env
+
+  # ── Security gates: dependency audits (story-51-1, story-51-8) ────────────
+  # A SEPARATE JOB on purpose. When these steps lived at the end of `quality`,
+  # one pre-existing vitest failure aborted the job and GitHub reported
+  # secretlint / gitleaks / pnpm audit as `skipped` - the gates this story
+  # exists to enable never executed. That is the same structural defect
+  # bug-580 records on the backend workflow, where the mypy baseline meant
+  # `pytest` had never once run in CI. Split, neither can mask the other and
+  # each reports its own status line.
+  #
+  # THE SECRETS SCAN NO LONGER LIVES HERE. secretlint and gitleaks moved to
+  # `.github/workflows/secrets-scan.yml` (story-51-8) because THIS workflow is
+  # path-filtered to the frontend tree plus a few root files: a backend-only
+  # PR (#1652 was one) started no workflow at all and reached staging with no
+  # secrets scan, first scanned days later at the release PR - which is how the
+  # bug-583 false positive surfaced. secrets-scan.yml has NO paths filter.
+  # Do not add the two steps back here, and do not add the backend tree to the
+  # trigger above instead: that would run a full pnpm install and the frontend
+  # audits on every backend PR for no benefit.
+  #
+  # What stays is the two DEPENDENCY audits, which are genuinely scoped to the
+  # JS trees this workflow's path filter already covers.
+  security:
+    name: Security Gates
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      # No `fetch-depth: 0` (story-51-8): the two things that needed the full
+      # graph are gone from this job - gitleaks moved to secrets-scan.yml, and
+      # the base-branch diff moved to locked-core.yml. `npm audit` and
+      # `pnpm audit` read lockfiles, not history, so the default shallow clone
+      # is enough and the checkout is faster.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # bug-589: actions/checkout defaults to persist-credentials: true,
+          # which leaves GITHUB_TOKEN in .git/config for every later step in
+          # the job. Nothing here needs it, so do not hand it to them.
+          persist-credentials: false
+
+      # The root toolchain (husky, secretlint) was never audited, so a
+      # regression there passed silently even though #1625/#1626 existed to
+      # patch exactly that chain (review of #1655, finding 11). `npm audit`
+      # resolves the tree from package-lock.json, so no install is needed here -
+      # the `npm ci` this step used to sit behind belonged to the secretlint
+      # step, which moved to secrets-scan.yml (story-51-8).
+      - name: Dependency audit (root toolchain)
+        working-directory: .
+        run: npm audit --audit-level=high
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      # No `cache: pnpm` here on purpose: this job runs `pnpm audit`, which reads
+      # the lockfile and never populates a pnpm store, so setup-node's post-run
+      # cache-save step fails and turns the whole job red even when all four
+      # gates passed. The `quality` job does install, and keeps the cache.
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      # Last within THIS job (bug-534 finding 2): `pnpm audit` depends on the
+      # npm registry being reachable and on the advisory database not moving
+      # under us, so a blip degrades this job only. It cannot affect typecheck /
+      # lint / test / build (those live in the `quality` job), nor the secrets
+      # scan (its own workflow since story-51-8, so a registry blip can no
+      # longer take the secrets gate down with it).
+      #
+      # This step blocks its check on exit code. Merge policy itself is still
+      # human (bug-535): branch protection returns 403 on a private repo and
+      # /dev-brain:save merges without reading `gh pr checks`.
+      #
+      # ACCEPTED ADVISORIES live in the frontend's pnpm-workspace.yaml under
+      # auditConfig.ignoreGhsas (moved out of package.json by bug-590: pnpm 11
+      # no longer reads the `pnpm` field). The list, with each entry's
+      # severity, owner and reason, lives ONLY there (a second copy here
+      # drifted, #1860 review). The step name says "high+" because that is
+      # the --audit-level threshold, not because every accepted item is a
+      # high (review of #1655, finding 4).
+      # WHOEVER UPGRADES A PACKAGE WITH AN ACCEPTED ADVISORY MUST DELETE THE
+      # MATCHING ENTRY IN THE SAME PR - a stale ignore keeps masking after its
+      # fix lands.
+      - name: Dependency audit (pnpm audit, high+)
+        run: pnpm audit --audit-level=high
+
+  # Semgrep CE SAST (story-52-7), defined once in semgrep.yml. BLOCKING on
+  # ERROR since 2026-11-01 (advisory soak 2026-10-17..11-01 ended with 0 ERROR
+  # findings on both targets); same setting in backend-ci.yml.
+  #
+  # story-58-9: the caller job is named `Semgrep (frontend)` so its row
+  # (`Semgrep (frontend) / Semgrep`) is distinct from the backend caller's,
+  # and it ALWAYS calls the reusable workflow, passing `enabled`: a skipped
+  # caller job never expands the called workflow, so the required
+  # `<caller> / Semgrep` row would never be reported. The inner job skips.
+  semgrep:
+    name: Semgrep (frontend)
+    needs: changes
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/semgrep.yml
+    with:
+      enabled: ${{ needs.changes.result != 'success' || needs.changes.outputs.frontend == 'true' }}
+      # sync-brain:keep semgrep-target
+      # The frontend component's directory and the registry packs for its language.
+      target: frontend/app
+      packs: "p/default p/typescript"
+      # sync-brain:end semgrep-target
+      advisory: false

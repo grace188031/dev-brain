@@ -1,0 +1,49 @@
+# sync-brain.manifest: every file scripts/ci/sync-brain.sh copies from the
+# plugin's template/ tree into a consumer repository, one path per line,
+# relative to the consumer root (the same path under template/ is the source).
+# Lines starting with # are comments; blank lines are ignored.
+#
+# Each file is copied VERBATIM, except for its keep blocks: for every
+#   # sync-brain:keep <name>
+#   ...
+#   # sync-brain:end <name>
+# pair present in BOTH the template and the consumer's existing copy, the
+# consumer's lines between the markers are preserved (<name> is [a-z0-9-]+ and
+# unique within a file). A block the consumer's copy lacks takes the template's
+# default. Everything outside a keep block is overwritten on every sync, so a
+# project-specific value belongs inside one, never beside it.
+#
+# CLAUDE.core.md is NOT listed: sync-brain handles it separately (it is
+# merged into the consumer's CLAUDE.md, not copied as a file).
+
+# Workflows (GitHub cannot load a workflow from a plugin).
+.github/workflows/ci.yml
+.github/workflows/backend-ci.yml
+.github/workflows/semgrep.yml
+.github/workflows/secrets-scan.yml
+.github/workflows/locked-core.yml
+.github/workflows/pr-body-check.yml
+.github/workflows/preview-smoke.yml
+
+# The CI scripts the workflows run, and their self-tests.
+.github/scripts/detect-changes.sh
+.github/scripts/test-detect-changes.sh
+.github/scripts/pr-body-check.py
+.github/scripts/test-pr-body-check.sh
+.github/scripts/preview-smoke-guard.sh
+.github/scripts/check-health-ready.sh
+.github/scripts/plan-lint-ci.sh
+.github/scripts/tests/test-preview-smoke-guard.sh
+.github/scripts/tests/test-check-health-ready.sh
+
+# CI tool pins and the Dependabot configuration.
+.github/requirements-ci.txt
+.github/dependabot.yml
+
+# The Semgrep ignore list (read from the repo root by semgrep.yml).
+.semgrepignore
+
+# Always-on rules that stay in the consumer (project additions go between
+# their markers; see each file's last paragraph).
+.claude/rules/merge-gates.md
+.claude/rules/consoles.md

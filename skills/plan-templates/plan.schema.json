@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "skills/plan-templates/plan.schema.json",
+  "title": "plan.json index (story-56-4)",
+  "description": "each plan.json listed in plan_sync/board.config.json `plans` is an index: ids, statuses, sizes, dependencies and the file path. All prose lives in the markdown file named by `file` (STORY_TEMPLATE.md, BUG_TEMPLATE.md, EPIC_TEMPLATE.md). Write with json.dumps(indent=2, ensure_ascii=True) plus a trailing newline.",
+  "type": "object",
+  "required": ["epics", "bugs"],
+  "additionalProperties": true,
+  "properties": {
+    "epics": {"type": "array", "items": {"$ref": "#/$defs/epic"}},
+    "bugs": {"type": "array", "items": {"$ref": "#/$defs/bug"}}
+  },
+  "$defs": {
+    "priority": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
+    "component": {"type": "string", "enum": ["backend", "frontend", "root"]},
+    "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "storyId": {"type": "string", "pattern": "^story-\\d+-\\d+[a-z]?$"},
+    "bugId": {"type": "string", "pattern": "^bug-[1-9]\\d*$"},
+    "dep": {"type": "string", "pattern": "^((backend|frontend)/)?(story-\\d+-\\d+[a-z]?|bug-[1-9]\\d*)$"},
+    "storyType": {"type": "string", "enum": ["feature", "infra", "refactor", "docs", "ops", "decision", "eval", "guardrail"]},
+    "storyStatus": {"type": "string", "enum": ["Draft", "Planned", "In Progress", "Blocked", "Done", "Deferred", "Superseded", "Removed"]},
+    "bugStatus": {"type": "string", "enum": ["Open", "In Progress", "Fixed", "Documented", "Deferred", "Superseded", "Wontfix"]},
+    "story": {
+      "type": "object",
+      "required": ["id", "title", "component", "status", "priority", "storyPoints", "dependencies", "file"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/storyId"},
+        "title": {"type": "string", "minLength": 1},
+        "component": {"$ref": "#/$defs/component"},
+        "status": {"$ref": "#/$defs/storyStatus"},
+        "priority": {"$ref": "#/$defs/priority"},
+        "storyPoints": {"type": "string", "enum": ["XS", "S", "M", "L", "XL"]},
+        "dependencies": {"type": "array", "items": {"$ref": "#/$defs/dep"}},
+        "file": {"type": "string", "pattern": "^stories/story-\\d+-\\d+[a-z]?-[a-z0-9.-]+\\.md$"}
+      }
+    },
+    "epic": {
+      "type": "object",
+      "required": ["id", "title", "component", "status", "priority", "file", "stories"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^epic-\\d+$"},
+        "title": {"type": "string", "minLength": 1},
+        "component": {"$ref": "#/$defs/component"},
+        "status": {"$ref": "#/$defs/storyStatus"},
+        "priority": {"$ref": "#/$defs/priority"},
+        "file": {"type": "string", "pattern": "^epics/epic-\\d+-[a-z0-9-]+\\.md$"},
+        "stories": {"type": "array", "items": {"$ref": "#/$defs/story"}}
+      }
+    },
+    "bug": {
+      "type": "object",
+      "required": ["id", "title", "component", "status", "priority", "effort", "created", "file"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/bugId"},
+        "title": {"type": "string", "minLength": 1},
+        "component": {"$ref": "#/$defs/component"},
+        "status": {"$ref": "#/$defs/bugStatus"},
+        "priority": {"$ref": "#/$defs/priority"},
+        "effort": {"type": "string", "enum": ["XS", "S", "M", "L"]},
+        "created": {"$ref": "#/$defs/date"},
+        "file": {"type": "string", "pattern": "^bugs/bug-\\d+-[a-z0-9.-]+\\.md$"}
+      }
+    }
+  }
+}

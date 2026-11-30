@@ -1,0 +1,80 @@
+# Semgrep CE ignore list (story-52-7). gitignore syntax; a pattern with a
+# slash in the middle is anchored to this repo root.
+#
+# Shipped by the dev-brain plugin (template/.semgrepignore) and refreshed by
+# scripts/ci/sync-brain.sh. Everything between a `# sync-brain:keep <name>`
+# and its `# sync-brain:end <name>` is this project's own and survives a
+# refresh; the rest is the template.
+#
+# Used by .github/workflows/semgrep.yml (listed in the callers' on.paths, so an
+# edit here reruns the scan). The rule packs come live from the Semgrep
+# registry on every run; this file only decides which local files are scanned.
+#
+# A .semgrepignore REPLACES Semgrep's built-in default list, so the defaults
+# that matter are re-included first (copied from semgrep 1.181.0's built-in
+# list), including its "Common test paths" block. That block is a deliberate
+# deviation from a SAST console that scans tests: on the first run (2026-10-17)
+# 12 of the backend's 13 ERROR findings were the conftest-style JWT signing
+# literals in tests/ (jwt-python-hardcoded-secret, detected-jwt-token), which
+# would make the 2026-11-01 flip to blocking impossible without ~12
+# suppressions in test code. Hardcoded credentials in tests stay covered by
+# secrets-scan.yml (gitleaks + secretlint, no path filter). The fixture and
+# snapshot prefixes in the project block below are therefore partly redundant;
+# they are kept so this list visibly mirrors the project's SAST console
+# baseline, if any.
+
+# Version control (Semgrep default)
+.git
+.svn
+.hg
+_darcs
+CVS
+
+# Large / build / package-manager paths (Semgrep default)
+build/
+vendor/
+dist/
+*.min.js
+.env/
+.tox/
+node_modules/
+.npm/
+.yarn/
+.venv/
+_opam/
+_build/
+_cargo/
+
+# Common test paths (Semgrep default; see the header for why it stays).
+# Semgrep's default `test/` is deliberately NOT listed: unanchored, it also
+# matches an app's `/test` route and its `components/test/` directory (on
+# IELTS, the whole test-taking UI, 26 files). Found by the story-52-7 security
+# review; `tests/` matches real test trees only.
+tests/
+testsuite/
+*_test.go
+
+# Build output this repo produces (not in Semgrep's default list)
+.next/
+coverage/
+htmlcov/
+
+# Lockfiles: generated, no first-party code
+pnpm-lock.yaml
+package-lock.json
+yarn.lock
+uv.lock
+
+# sync-brain:keep project-paths
+# paths this project excludes: a mirror of the project's SAST console
+# baseline, if any (its "Ignore paths"). Keep the two lists in step: a path
+# added there is added here.
+frontend/app/tests/lib/__snapshots__/
+frontend/.sprint/
+frontend/.autoloop/
+plan_sync/
+backend/apps/python-api/tests/fixtures/
+frontend/app/tests/fixtures/
+frontend/template/
+backend/sample_sets/
+# sync-brain:end project-paths

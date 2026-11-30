@@ -1,0 +1,8 @@
+{
+  "_about": "Expected auth alias per route (test consumer). Change a pin only with the intended auth change.",
+  "routes": {
+    "GET /health": "none",
+    "POST /api/v1/sessions": "OptionalJWT",
+    "GET /api/v1/sessions/{session_id}": "RequireJWT"
+  }
+}

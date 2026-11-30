@@ -1,0 +1,220 @@
+name: Locked Core
+
+# Shipped by the dev-brain plugin (template/.github/workflows/locked-core.yml)
+# and refreshed by scripts/ci/sync-brain.sh. Everything between a
+# `# sync-brain:keep <name>` and its `# sync-brain:end <name>` is this
+# project's own and survives a refresh. Branch names here are the conventional
+# ones; the project's are GUARD_DEFAULT_BRANCH and GUARD_INTEGRATION_BRANCH in
+# .claude/guard.conf, and the `pr-branches` block below must say the same; the
+# review label `security-reviewed` is GUARD_REVIEW_LABEL.
+#
+# Its OWN workflow (review of #1655, finding 1). When this check lived inside
+# Frontend CI, its trigger paths were the frontend tree plus a few root files,
+# so a PR touching ONLY the backend's model files started no workflow at all
+# and the gate never evaluated - half the advertised locked-core list was
+# unenforceable, and backend-ci.yml has no equivalent check. The triggers were
+# then exactly the locked paths; since story-58-9 the gate runs on every PR
+# (below) and reports its own status line either way.
+#
+# story-58-9: NO `paths:` filter any more. With one, a PR that touched no
+# locked path started no workflow, so a REQUIRED `Locked Core Check` stayed
+# "Expected" forever (docs.github.com "Handling skipped but required checks",
+# read 2026-11-08). The job now runs on every PR: no locked path in the diff
+# exits 0 ("No locked core files touched."), a locked path without the
+# `security-reviewed` label exits 1, and a failed diff exits 1 (fail closed).
+# LOCKED_RE below is the gate; the old trigger list was only a pre-filter.
+on:
+  pull_request:
+    # sync-brain:keep pr-branches
+    # The default and the integration branch of this project.
+    branches: [main, staging]
+    # sync-brain:end pr-branches
+
+# `gh pr view --json labels` needs pull-requests: read. Without this block the
+# repo's read-only default token returns 403, LABELS is empty, and the
+# `security-reviewed` escape hatch fails closed with NO way through - so a
+# correctly labelled PR could never proceed (review of #1655, finding 2).
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  # story-58-2 part B2: the guard self-tests run in their OWN job, on their
+  # own runner. They execute the PR's code, and in the label job's runner that
+  # code could rewrite origin/<base> or $GITHUB_PATH and fool the label gate
+  # (#1872 review). The label job only reads this job's result.
+  #
+  # The guard hooks themselves live in the dev-brain plugin, so their
+  # self-tests (hooks/tests/run-all.sh) run in dev-brain's own CI, not here;
+  # the same goes for the autopilot allow-list pins (scripts/ci/tests/
+  # autopilot-pins.sh moved there with the command). What runs here is the
+  # self-test of the CI scripts this repository still owns.
+  guard-self-tests:
+    name: Guard self-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Run when the PR touches anything the self-tests test or read: the
+      # guard configuration and the plugin pin (.claude/), CLAUDE.md, the
+      # workflows (FRONTEND_RE / BACKEND_RE, LOCKED_RE) and their scripts.
+      - name: Guard self-tests (when guards or what they read change)
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -uo pipefail
+          if ! CHANGED=$(git -c core.quotepath=off diff --no-renames --name-only "origin/$BASE_REF...HEAD"); then
+            echo "::error::Could not diff against origin/$BASE_REF."
+            exit 1
+          fi
+          GUARDED=$(grep -E '^\.claude/|^scripts/ci/|^CLAUDE\.md$|^\.github/workflows/|^\.github/scripts/' <<< "$CHANGED" || true)
+          if [ -z "$GUARDED" ]; then
+            echo "No guard files touched; self-tests not needed."
+            exit 0
+          fi
+          printf 'Guard files touched:\n%s\n' "$GUARDED"
+          rc=0
+          bash .github/scripts/test-detect-changes.sh || rc=1
+          exit "$rc"
+
+      # story-56-9: every plan.json is the schema index (story-56-4), so a PR
+      # that leaves a plan off the schema, or a story/bug/epic doc out of step
+      # with its index entry, fails here; story-56-5/56-6: the generated blocks
+      # of the database and API contract docs must be current. It lives in this
+      # job because the job starts on every PR and skips at step level
+      # (story-58-9), and Locked Core Check (required) needs it to succeed: no
+      # new required row, no protection edit.
+      #
+      # NOTE: the tools live in the dev-brain plugin (scripts/plan_lint.py,
+      # scripts/docs/*), and a private plugin needs a token this checkout does
+      # not have on CI, so plan-lint-ci.sh runs them only when it finds the
+      # plugin on the runner (DEV_BRAIN_ROOT, the plugin cache or a sibling
+      # checkout) and otherwise prints a ::warning:: and exits 0: the lint is
+      # enforced locally by /dev-brain:save Step 4 before every PR.
+      - name: Plan lint (when the plans change)
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -uo pipefail
+          if ! CHANGED=$(git -c core.quotepath=off diff --no-renames --name-only "origin/$BASE_REF...HEAD"); then
+            echo "::error::Could not diff against origin/$BASE_REF."
+            exit 1
+          fi
+          # sync-brain:keep plan-lint-paths
+          # The plan directories (the directory of each plan.json listed in
+          # plan_sync/board.config.json `plans`), the plan_sync/ docs and
+          # config, and the schema source the database doc is generated from.
+          PLAN=$(grep -E '^(backend/backend_plan|frontend/frontend_plan)/|^plan_sync/|^frontend/app/prisma/schema\.prisma$' <<< "$CHANGED" || true)
+          # sync-brain:end plan-lint-paths
+          if [ -z "$PLAN" ]; then
+            echo "No plan files touched; plan lint not needed."
+            exit 0
+          fi
+          bash .github/scripts/plan-lint-ci.sh
+
+  locked-core:
+    name: Locked Core Check
+    needs: guard-self-tests
+    # always(): a failed or cancelled self-test job must turn THIS required
+    # row red, not skip it (a skipped required job reports success).
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Guard self-tests result
+        env:
+          SELF_TESTS: ${{ needs.guard-self-tests.result }}
+        run: |
+          if [ "$SELF_TESTS" != success ]; then
+            echo "::error::Guard self-tests job: $SELF_TESTS. Fix the self-tests first (see the Guard self-tests job)."
+            exit 1
+          fi
+          echo "Guard self-tests job: success."
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The diff below needs origin/<base>, so the full graph, not a
+          # shallow clone - which is also what makes the removed `git fetch`
+          # redundant (bug-589).
+          fetch-depth: 0
+          # bug-589: actions/checkout defaults to persist-credentials: true,
+          # which leaves GITHUB_TOKEN in .git/config for every later step in
+          # the job. Nothing here needs it, so do not hand it to them.
+          persist-credentials: false
+
+      # The list: root CLAUDE.md "Locked Core Files" plus the schema source of
+      # truth, and (story-58-2 part B2) the files a required check runs from or
+      # reads its rules from. Keep in sync with .github/CODEOWNERS and the
+      # GUARD_LOCKED_* keys of .claude/guard.conf; wait-green.sh (through
+      # GUARD_MUST_PASS) and test-detect-changes.sh read LOCKED_RE from this
+      # file, so it stays ONE single-quoted line.
+      - name: Locked core check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -uo pipefail
+          # bug-589: `git fetch --no-tags origin "$BASE_REF"` stood here and
+          # was redundant - the checkout above uses `fetch-depth: 0`, so
+          # origin/<base> is already present for the diff below. It was also
+          # the only reader of the token actions/checkout leaves in
+          # .git/config, which is what makes `persist-credentials: false`
+          # safe here. Do not re-add it without re-thinking that flag.
+          # story-58-2 part B2: also the paths a required check runs FROM or
+          # reads its rules from (workflows, their scripts, the CI tool pins,
+          # the Semgrep ignore list, the project's own CI scripts, the guard
+          # configuration and the plugin pin, the secret-scan allowlists, the
+          # PR Body Check map). A pull_request workflow runs the PR branch's
+          # own copy, so a PR editing them can change what a check enforces
+          # (story-58-8 security review).
+          # batch-2026-11-21 FU-1: also the board config (its private board
+          # URL and title deny-list), the agent definitions (.claude/agents/)
+          # and the pinned expected-auth list plan_sync/api-auth-pins.json.
+          # release-1966 F1: the e2e specs and the Playwright config, which
+          # preview-smoke.yml runs with the bypass secret in env.
+          # sync-brain:keep locked-re
+          # This project's locked core files: the auth, middleware and schema
+          # contracts (project paths), then the shared CI/guard surface.
+          LOCKED_RE='^frontend/app/middleware\.ts$|^frontend/app/lib/auth\.ts$|^frontend/app/lib/auth\.config\.ts$|^frontend/app/prisma/schema\.prisma$|^backend/apps/python-api/app/models/[^/]+\.py$|^\.github/workflows/|^\.github/scripts/|^\.github/requirements-ci\.txt$|^\.semgrepignore$|^scripts/ci/|^\.claude/guard\.conf$|^\.claude/settings\.json$|^\.gitleaks\.toml$|^\.secretlintrc\.json$|^\.secretlintignore$|^plan_sync/docs-impact\.json$|^plan_sync/board\.config\.json$|^\.claude/agents/|^plan_sync/api-auth-pins\.json$|^frontend/app/tests/e2e/|^frontend/app/playwright\.config\.ts$'
+          # sync-brain:end locked-re
+          # FAIL CLOSED (review of #1655, finding 7): the diff runs in its own
+          # statement so a bad base ref is an error, not an empty result that
+          # would print "nothing touched" and pass.
+          # story-58-9 review: --no-renames lists a move's OLD path too (a
+          # `git mv` of a models/*.py file out of models/ must still trip the
+          # gate); core.quotepath=off prints non-ASCII paths raw so the ^
+          # anchors match. The `grep ... || true` capture below cannot
+          # SIGPIPE (no -q). Tested by .github/scripts/test-detect-changes.sh.
+          if ! CHANGED=$(git -c core.quotepath=off diff --no-renames --name-only "origin/$BASE_REF...HEAD"); then
+            echo "::error::Could not diff against origin/$BASE_REF - refusing to pass a security gate on an unknown diff."
+            exit 1
+          fi
+          LOCKED=$(printf '%s\n' "$CHANGED" | grep -E "$LOCKED_RE" || true)
+          if [ -z "$LOCKED" ]; then
+            echo "No locked core files touched."
+            exit 0
+          fi
+          echo "::warning::LOCKED CORE FILES MODIFIED"
+          echo "$LOCKED"
+          if ! LABELS=$(gh pr view "$PR_NUMBER" --json labels --jq '.labels[].name'); then
+            echo "::error::Could not read PR labels (needs pull-requests: read). Refusing to guess."
+            exit 1
+          fi
+          # A here-string, not a pipe into grep -q under pipefail (release-1863 F7).
+          if grep -qx "security-reviewed" <<< "$LABELS"; then
+            echo "'security-reviewed' label found - proceeding."
+            exit 0
+          fi
+          echo "::error::Missing 'security-reviewed' label."
+          echo "These files carry auth, middleware and schema contracts, or the"
+          echo "workflows, scripts and guard configuration the required checks run from."
+          echo "To proceed: review the security implications, add the"
+          echo "'security-reviewed' label to this PR, and re-run this job."
+          exit 1

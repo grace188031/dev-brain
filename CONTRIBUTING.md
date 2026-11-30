@@ -1,0 +1,79 @@
+# Contributing to dev-brain
+
+dev-brain is loaded by many projects, so nothing in it may name one project.
+This file is the generalisation contract every moved or new component follows.
+A CI test (`hooks/tests/test-conf.sh`, "no app-specific path") greps the plugin
+for the forbidden literals.
+
+## Where a project's own values live
+
+| Value | Where the consumer sets it | How plugin code reads it |
+|---|---|---|
+| Protected, default and integration branches, release tags, locked files, review label, PR caps, required CI rows, stop-hook components | `.claude/guard.conf` | hooks: `guard_load_conf`; prose: name the key |
+| The plan.json files, board options, generator inputs (schema file, API app dir, generated docs) | `plan_sync/board.config.json` | Python tools: `load_config()`; prose: name the key |
+| Docs that owe an update per path | `plan_sync/docs-impact.json` | consumer CI (`pr-body-check`) and `/dev-brain:save` |
+| Workflows, always-on rules (`merge-gates.md`, `consoles.md`), the CLAUDE.md core | the consumer repo, refreshed by `scripts/ci/sync-brain.sh` | not read by the plugin |
+
+`plan_sync/` is this toolkit's documentation directory, like `.claude/`: it is a
+convention, not an app path, and `app-template` ships it.
+
+## Writing rules for commands, agents and skills
+
+1. **Plugin files by `${CLAUDE_PLUGIN_ROOT}`.** Claude Code substitutes it in
+   command, agent and skill Markdown. `bash ${CLAUDE_PLUGIN_ROOT}/scripts/ci/wait-green.sh <pr>`,
+   `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/plan_lint.py`, `${CLAUDE_PLUGIN_ROOT}/hooks/tests/run-all.sh`,
+   `${CLAUDE_PLUGIN_ROOT}/skills/plan-templates/STORY_TEMPLATE.md`. Never `scripts/ci/wait-green.sh`,
+   `.claude/hooks/...`, `plan_sync/ops/scripts/...`, `scripts/plan_board.py`, `scripts/docs/...`.
+2. **Commands are namespaced.** A command refers to another as `/dev-brain:<name>`
+   (`/dev-brain:save`, `/dev-brain:autopilot`). `/code-review` is Claude Code's own and stays bare.
+3. **Rules became skills.** `.claude/rules/ci.md` is now "the `ci` skill" (`${CLAUDE_PLUGIN_ROOT}/skills/ci/SKILL.md`);
+   same for `tests`, `backend`, `frontend`, `monitoring`, `plan-docs`, `schema`. `merge-gates.md` and
+   `consoles.md` stay `.claude/rules/` in the consumer. A project's own rules (`report-quality.md`,
+   `scoring.md`) are "the project's `.claude/rules/`".
+4. **Branches by role.** Write `staging` for the integration branch and `main` for the default
+   branch, and say once near the top of the file: "Branch names here are the conventional ones;
+   the project's are `GUARD_INTEGRATION_BRANCH` and `GUARD_DEFAULT_BRANCH` in `.claude/guard.conf`."
+   The review label is `security-reviewed` the same way (`GUARD_REVIEW_LABEL`).
+5. **Plans by configuration.** `backend/backend_plan/plan.json` becomes "each plan.json listed in
+   `plan_sync/board.config.json` `plans`"; `backend/backend_plan/stories/x.md` becomes
+   "`<plan dir>/stories/x.md`" where the plan dir is the directory of that plan.json. Component
+   names (`backend`, `frontend`, `root`) are the `component` values of that list and the
+   `GUARD_STOP_COMPONENT` names.
+6. **Components by configuration.** `frontend/app` and `backend/apps/python-api` become "the
+   component's directory (`GUARD_STOP_<name>_DIR`)"; `pnpm quality`, `pytest -q`, `uv run --no-sync mypy app/`
+   become "the component's gate commands (`GUARD_STOP_<name>_GATES`)". A concrete command may stay
+   as an example when marked "for example".
+7. **No vendor or domain as fact.** Stripe, Neon, Vercel, Railway, Sentry, Auth.js, Prisma,
+   SQLAlchemy, Aikido, IELTS, learners, scoring, bands: write the role instead ("the payment
+   webhook", "the hosting console", "the error tracker", "the schema source of truth and its
+   mirrors"). A vendor name may appear only inside "for example (...)".
+8. **Provenance stays, identifiers go.** A lesson keeps its rationale and may cite its origin as
+   "(IELTS #1929 review)" or "(IELTS bug-617)". No hostname, URL of a private resource, account or
+   org id, connection string, email address, or learner data. The Neon org id, the Artifact URL
+   and the alert addresses never enter this repository.
+9. **No tokens.** No credential in any file, example or workflow. The plugin is fetched with the
+   operator's `gh`/`git` login.
+10. **Only the IELTS repo is read, never written.** When porting from `~/tools/ielts_auto_loop_prod_monoplan`,
+    `cat` is the only operation on it.
+
+## Writing rules for Python tools
+
+- stdlib only, Python 3.9+; `#!/usr/bin/env python3`.
+- `--root` defaults to the git top level of the current directory (`git rev-parse --show-toplevel`),
+  never to a path relative to the script: the script lives in the plugin, the data in the consumer.
+- `--config` defaults to `<root>/plan_sync/board.config.json`; `load_config()` from `scripts/devbrain_config.py`
+  returns the plans, the board options and the `generators` block with documented defaults.
+- The schema and templates are the plugin's: `Path(__file__).resolve().parent.parent / "skills" / "plan-templates"`.
+- Tests live in `scripts/tests/`, build throwaway consumer repos under a temp dir with their own
+  `board.config.json`, and run with `python3 -m unittest discover -s scripts/tests`.
+
+## Checks before a PR
+
+```
+bash hooks/tests/run-all.sh
+python3 -m unittest discover -s scripts/tests
+python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer      # TOTAL 0
+for t in scripts/ci/tests/*.sh template/.github/scripts/test-*.sh template/.github/scripts/tests/*.sh; do bash "$t"; done
+shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh
+claude plugin validate .
+```

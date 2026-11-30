@@ -1,0 +1,36 @@
+{
+  "epics": [
+    {
+      "id": "epic-1",
+      "title": "Foundation",
+      "component": "backend",
+      "status": "In Progress",
+      "priority": "P1",
+      "file": "epics/epic-1-foundation.md",
+      "stories": [
+        {
+          "id": "story-1-1",
+          "title": "First step",
+          "component": "backend",
+          "status": "Done",
+          "priority": "P1",
+          "storyPoints": "S",
+          "dependencies": [],
+          "file": "stories/story-1-1-first-step.md"
+        }
+      ]
+    }
+  ],
+  "bugs": [
+    {
+      "id": "bug-1",
+      "title": "First defect",
+      "component": "backend",
+      "status": "Fixed",
+      "priority": "P2",
+      "effort": "S",
+      "created": "2026-01-10",
+      "file": "bugs/bug-1-first-defect.md"
+    }
+  ]
+}

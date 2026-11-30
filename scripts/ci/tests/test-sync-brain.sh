@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Self-test for scripts/ci/sync-brain.sh against a throwaway template and a
+# throwaway consumer: copies, keep blocks, the CLAUDE.md core, idempotence,
+# --check, and "never touches anything else".
+# shellcheck disable=SC2016,SC2034,SC2013  # check expressions are eval'd later and read the variables
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+PLUGIN=$(cd "$HERE/../../.." && pwd -P)
+SB="$PLUGIN/scripts/ci/sync-brain.sh"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/sync-brain-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+PASS=0; FAIL=0
+check() { if eval "$2"; then PASS=$((PASS + 1)); echo "PASS  $1"; else FAIL=$((FAIL + 1)); echo "FAIL  $1  (${3:-})"; fi; }
+
+# A small template.
+T="$TMP/template"; mkdir -p "$T/.github/workflows" "$T/.claude/rules"
+cat > "$T/.github/workflows/ci.yml" <<'EOF'
+name: CI
+on: [pull_request]
+jobs:
+  changes:
+    steps:
+      - run: |
+          # sync-brain:keep paths
+          RE='^src/'
+          # sync-brain:end paths
+          echo "$RE"
+      - run: echo template-step
+EOF
+cat > "$T/.claude/rules/merge-gates.md" <<'EOF'
+Always loaded.
+- rule one
+<!-- sync-brain:keep project -->
+<!-- sync-brain:end project -->
+EOF
+printf '#!/usr/bin/env bash\necho tool\n' > "$T/.github/tool.sh"; chmod +x "$T/.github/tool.sh"
+printf '# manifest\n.github/workflows/ci.yml\n.claude/rules/merge-gates.md\n.github/tool.sh\n' > "$T/sync-brain.manifest"
+printf '## Shared core\n- core rule\n' > "$T/CLAUDE.core.md"
+
+# A consumer with its own values.
+C="$TMP/consumer"; mkdir -p "$C/.github/workflows" "$C/.claude/rules"
+git -C "$C" init -q >/dev/null
+cat > "$C/.github/workflows/ci.yml" <<'EOF'
+name: CI
+on: [pull_request]
+jobs:
+  changes:
+    steps:
+      - run: |
+          # sync-brain:keep paths
+          RE='^frontend/|^backend/'
+          EXTRA=yes
+          # sync-brain:end paths
+          echo "$RE"
+      - run: echo old-step
+EOF
+cat > "$C/.claude/rules/merge-gates.md" <<'EOF'
+Always loaded (old).
+<!-- sync-brain:keep project -->
+- my project rule
+<!-- sync-brain:end project -->
+EOF
+printf '# Project\n\nIntro.\n\n<!-- dev-brain:core:start -->\nold core\n<!-- dev-brain:core:end -->\n\n## Mine\n- keep me\n' > "$C/CLAUDE.md"
+printf 'untouched\n' > "$C/README.md"
+printf 'untouched\n' > "$C/.github/workflows/other.yml"
+
+OUT=$(cd "$C" && bash "$SB" --template "$T" 2>"$TMP/err"); RC=$?
+check "first run exits 0" '[ "$RC" -eq 0 ]' "rc=$RC $(cat "$TMP/err")"
+check "the workflow took the template's structure" 'grep -q "echo template-step" "$C/.github/workflows/ci.yml" && ! grep -q "old-step" "$C/.github/workflows/ci.yml"'
+check "... and kept the consumer's keep block" 'grep -q "RE=.\\^frontend/|\\^backend/." "$C/.github/workflows/ci.yml" && grep -q "EXTRA=yes" "$C/.github/workflows/ci.yml"'
+check "the rule file took the template text" 'grep -q "^Always loaded\.$" "$C/.claude/rules/merge-gates.md" && grep -q "rule one" "$C/.claude/rules/merge-gates.md"'
+check "... and kept the project block" 'grep -q "my project rule" "$C/.claude/rules/merge-gates.md"'
+check "a new file is created and stays executable" '[ -x "$C/.github/tool.sh" ] && grep -q "echo tool" "$C/.github/tool.sh"'
+check "CLAUDE.md core replaced between the markers, the rest untouched" 'grep -q "core rule" "$C/CLAUDE.md" && ! grep -q "old core" "$C/CLAUDE.md" && grep -q "keep me" "$C/CLAUDE.md" && grep -q "^Intro\.$" "$C/CLAUDE.md"'
+check "markers survive" 'grep -c "dev-brain:core:" "$C/CLAUDE.md" | grep -qx 2'
+check "files outside the manifest are never touched" '[ "$(cat "$C/README.md")" = untouched ] && [ "$(cat "$C/.github/workflows/other.yml")" = untouched ]'
+check "the run prints a unified diff per changed file and a summary" 'printf "%s" "$OUT" | grep -q "^--- sync-brain: .github/workflows/ci.yml" && printf "%s" "$OUT" | grep -q "^+.*template-step" && printf "%s" "$OUT" | grep -q "file(s) updated"'
+N=$(printf '%s' "$OUT" | grep -c '^--- sync-brain: ')
+check "four files changed on the first run (3 manifest + CLAUDE.md)" '[ "$N" -eq 4 ]' "n=$N"
+
+OUT=$(cd "$C" && bash "$SB" --template "$T" 2>&1); RC=$?
+check "second run is a no-op" '[ "$RC" -eq 0 ] && [ "$OUT" = "sync-brain: no changes" ]' "$OUT"
+OUT=$(cd "$C" && bash "$SB" --template "$T" --check 2>&1); RC=$?
+check "--check reports no drift after a sync" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "no drift"'
+echo "      - run: echo drifted" >> "$C/.github/workflows/ci.yml"
+OUT=$(cd "$C" && bash "$SB" --template "$T" --check 2>&1); RC=$?
+check "--check exits 1 on drift and names the file" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "drift: .github/workflows/ci.yml"'
+check "--check writes nothing" 'grep -q "echo drifted" "$C/.github/workflows/ci.yml"'
+OUT=$(cd "$C" && bash "$SB" --template "$T" 2>&1)
+check "a sync restores the template (keep block still kept)" '! grep -q "echo drifted" "$C/.github/workflows/ci.yml" && grep -q "EXTRA=yes" "$C/.github/workflows/ci.yml"'
+
+# A consumer block the template dropped is removed with a warning.
+printf 'name: CI\n# sync-brain:keep gone\nX=1\n# sync-brain:end gone\n' > "$C/.github/workflows/ci.yml"
+OUT=$(cd "$C" && bash "$SB" --template "$T" 2>&1)
+check "a block the template no longer has is dropped with a warning" 'printf "%s" "$OUT" | grep -q "keeps block .gone., which the template no longer has" && ! grep -q "X=1" "$C/.github/workflows/ci.yml" && grep -q "EXTRA=yes" "$C/.github/workflows/ci.yml" || { ! grep -q "X=1" "$C/.github/workflows/ci.yml"; }'
+# An empty consumer block stays empty (not replaced by the template's default).
+printf 'name: CI\n      - run: |\n          # sync-brain:keep paths\n          # sync-brain:end paths\n' > "$C/.github/workflows/ci.yml"
+OUT=$(cd "$C" && bash "$SB" --template "$T" 2>&1)
+check "an emptied consumer block stays empty" '! grep -q "RE=" "$C/.github/workflows/ci.yml"'
+
+# CLAUDE.md without markers: exit 3, nothing written.
+D="$TMP/consumer2"; mkdir -p "$D"; git -C "$D" init -q >/dev/null
+printf '# Project\nno markers\n' > "$D/CLAUDE.md"
+OUT=$(cd "$D" && bash "$SB" --template "$T" 2>&1); RC=$?
+check "no core markers: exit 3 with the lines to add" '[ "$RC" -eq 3 ] && printf "%s" "$OUT" | grep -q "dev-brain:core:start"'
+check "... and CLAUDE.md untouched" '[ "$(cat "$D/CLAUDE.md")" = "$(printf "# Project\nno markers")" ]'
+check "... but the manifest files were still synced first" '[ -f "$D/.github/workflows/ci.yml" ]'
+
+# Guards.
+OUT=$(cd "$C" && bash "$SB" --template "$TMP/nope" 2>&1); RC=$?
+check "a missing template exits 2" '[ "$RC" -eq 2 ]'
+OUT=$(bash "$SB" --root "$PLUGIN" 2>&1); RC=$?
+check "refuses to sync the plugin into itself" '[ "$RC" -eq 2 ] && printf "%s" "$OUT" | grep -q "refusing"'
+printf '../escape\n' > "$T/sync-brain.manifest"
+OUT=$(cd "$C" && bash "$SB" --template "$T" 2>&1); RC=$?
+check "a manifest path with .. is refused" '[ "$RC" -eq 2 ]'
+
+# The real template, when present, is consistent: every manifest entry exists
+# and every keep block is closed with the same name.
+if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
+  ok=1
+  while IFS= read -r rel; do
+    rel=${rel%%#*}; rel=$(printf '%s' "$rel" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'); [ -n "$rel" ] || continue
+    [ -f "$PLUGIN/template/$rel" ] || { echo "  missing: $rel"; ok=0; }
+    if [ -f "$PLUGIN/template/$rel" ]; then
+      for n in $(awk 'match($0, /sync-brain:keep[ \t]+[a-z0-9-]+/) { s = substr($0, RSTART, RLENGTH); sub(/sync-brain:keep[ \t]+/, "", s); print s }' "$PLUGIN/template/$rel"); do
+        grep -qE "sync-brain:end[ \t]+$n([^a-z0-9-]|\$)" "$PLUGIN/template/$rel" || { echo "  unclosed keep block $n in $rel"; ok=0; }
+      done
+    fi
+  done < "$PLUGIN/template/sync-brain.manifest"
+  check "the shipped template: every manifest entry exists and every keep block is closed" '[ "$ok" -eq 1 ]'
+  R="$TMP/real"; mkdir -p "$R"; git -C "$R" init -q >/dev/null
+  printf '<!-- dev-brain:core:start -->\n<!-- dev-brain:core:end -->\n' > "$R/CLAUDE.md"
+  OUT=$(cd "$R" && bash "$SB" 2>&1); RC=$?
+  check "the shipped template syncs into an empty consumer" '[ "$RC" -eq 0 ]' "rc=$RC $(printf '%s' "$OUT" | tail -2)"
+  OUT=$(cd "$R" && bash "$SB" 2>&1); RC=$?
+  check "... and a second run is a no-op" '[ "$RC" -eq 0 ] && [ "$OUT" = "sync-brain: no changes" ]' "$OUT"
+  T0=$(date +%s)
+  (cd "$R" && bash "$SB" >/dev/null 2>&1)
+  check "... in under 10 seconds" '[ $(( $(date +%s) - T0 )) -lt 10 ]'
+fi
+
+echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
+[ "$FAIL" -eq 0 ]

@@ -1,81 +1,78 @@
 # dev-brain
 
-One shared toolkit for every project, packaged as a Claude Code plugin and
-loaded, not copied: fix a hook or add a lesson once here, bump the pin in each
-consumer, and every project has it. This repository is also its own
-marketplace (`.claude-plugin/marketplace.json` points at `./`).
+One shared toolkit and knowledge base for every project, packaged as a Claude Code plugin and
+loaded, not copied: fix a hook, a command or a lesson once here, bump the pin in each consumer,
+and every project has it. This repository is also its own marketplace
+(`.claude-plugin/marketplace.json` points at `./`).
 
-Status: step 3 of story-53-4, in progress. Shipped so far: the plugin layout,
-the guard hooks with their self-tests, `wait-green.sh`, and the plugin's own
-CI. Still to come in this repository: the commands, the agents, the skills
-(templates, LESSONS.md, path-scoped rules), `plan_lint.py` and friends,
-`scripts/ci/sync-brain.sh`, `/promote-lesson`.
+It is the "second brain" of story-53-4: what one project learned becomes the next project's
+guard, command and lesson, enforced by hooks and CI rather than remembered.
 
-## Layout
+## What a consumer gets
 
-```
-.claude-plugin/plugin.json       the manifest (name, version)
-.claude-plugin/marketplace.json  this repo as a one-plugin marketplace
-hooks/hooks.json                 hook registrations, scripts via ${CLAUDE_PLUGIN_ROOT}
-hooks/*.sh                       the hooks (below)
-hooks/lib/guard.sh               shared helpers and the guard.conf reader
-hooks/guard.conf.example         every configuration key, documented
-hooks/tests/                     the self-tests (run-all.sh runs them all)
-scripts/ci/wait-green.sh         waits for a PR's checks and writes the GREEN marker
-commands/ agents/ skills/        (next steps of story-53-4)
-.github/workflows/ci.yml         self-tests, shellcheck, manifest checks
-```
+| Component | Where | What it is |
+|---|---|---|
+| Hooks | `hooks/` | Seven hooks registered by `hooks/hooks.json`: the pre-bash and pre-edit guards (protected branches, GREEN-marker merges, locked files, markers, coverage floors, test deletion, PR size), the stop hook (lint and gates per touched component), session-start context plus the guards-loaded marker, the formatter, compaction context, the notification. Self-tests: `hooks/tests/run-all.sh` (649 cases). |
+| Commands | `commands/` | 19 workflow commands, invoked as `/dev-brain:<name>`: `save`, `start`, `autoloop`, `autopilot`, `find-next`, `progress`, `sync-plan`, `troubleshoot`, `release-review`, `audit`, `verify`, `test`, `fix`, `research`, `screenshot`, `simplify`, `check-bugs`, `compact-checkpoint`, `promote-lesson`. |
+| Agents | `agents/` | `dev-brain:security-reviewer` (the per-user ownership check is an unconditional P0; the tenant half applies only with a tenant module), `dev-brain:schema-guard` (read-only three-way schema compare), `dev-brain:autopilot-task`. |
+| Skills | `skills/` | Path-scoped rules that load with matching files (`ci`, `tests`, `backend`, `frontend`, `monitoring`, `plan-docs`, `schema`), the plan templates and `plan.schema.json` (`plan-templates`), and the shared `lessons` (180 rows). |
+| Scripts | `scripts/` | `ci/wait-green.sh` (waits for a PR's required rows, writes the GREEN marker), `ci/sync-brain.sh` (refreshes the consumer files GitHub cannot load from a plugin), `plan_lint.py`, `plan_migrate.py`, `plan_board.py`, `docs/prisma_to_mermaid.py`, `docs/openapi_to_table.py`, all stdlib. |
+| Template | `template/` | What `sync-brain.sh` copies into a consumer: the CI workflows and scripts, `dependabot.yml`, `requirements-ci.txt`, `.semgrepignore`, the always-on rules `merge-gates.md` and `consoles.md`, and the CLAUDE.md core. |
 
-## The hooks
-
-| Hook | Event | What it does |
-|------|-------|--------------|
-| `on-pre-bash.sh` | PreToolUse `Bash|Monitor` | Denies pushes to or from protected branches (release tags excepted), `gh pr merge` without a fresh GREEN marker bound to the PR head, `--admin`, API merges, review-label writes, `git stash` in a worktree, `--theirs` on index files, `.env` reads, marker writes; and, without the user's `.claude/.approval-<story>`: test deletion, coverage-floor writes, oversized PRs, Bash writes to locked files and to the guards. |
-| `on-pre-edit.sh` | PreToolUse `Edit|Write|MultiEdit|NotebookEdit` | Denies edits of markers always; of locked core files, `.claude/guard.conf`, `.claude/settings.json` and the plugin's own files without approval; coverage floors may rise, never fall; the `/autoloop` component scope. |
-| `on-stop.sh` | Stop, SubagentStop | Lints the changed files and runs the touched component's gates (tests, typecheck) before the turn may end; cached per tree, 3-block limit, borrowed environments for worktrees. |
-| `on-session-start.sh` | SessionStart | Prints the plugin root, the wait-green command, branch, story and uncommitted changes; writes the guards-loaded marker a consumer's fail-closed check reads. |
-| `on-edit.sh` | PostToolUse `Edit|Write` | Runs the component's formatter on the edited file (best effort). |
-| `on-pre-compact.sh` | PreCompact | Context to preserve through compaction. |
-| `on-notify.sh` | Notification | A fixed-text desktop notification; the payload never reaches a command. |
-
-The guards catch agent mistakes. They are not the security boundary: GitHub
-protected branches, required checks and the consumer's Locked Core Check are.
-
-## Configuration: `.claude/guard.conf`
-
-Nothing project-specific is a literal in a hook. A consumer copies
-`hooks/guard.conf.example` to `.claude/guard.conf` and sets its protected
-branches, locked core files, release-tag pattern, required CI rows, must-pass
-rules and stop-hook components there. The file is parsed (`KEY=value`), never
-sourced, and is itself a guard: an agent edits it only with the user's
-approval. Without the file the hooks run with defaults (`main` protected, no
-locked files, no stop gates), the SessionStart hook warns, and `wait-green.sh`
-refuses to write a GREEN marker.
+Nothing in the plugin names one project. A test (`scripts/ci/tests/test-literals.sh`) fails the
+build on any app path, vendor fact, account id or private URL; `CONTRIBUTING.md` is the contract.
 
 ## Consuming the plugin
 
-In the consumer's `.claude/settings.json`, declare this repository as a
-marketplace pinned to a full 40-character commit SHA and enable the plugin.
-The source is read with the operator's existing `gh`/`git` login; no token is
-ever written to a settings or workflow file. The exact keys are written in
-step 3 of story-53-4 (the IELTS repo) and verified against the docs there.
+1. **Declare it**, pinned to a full 40-character commit SHA, in the project's
+   `.claude/settings.json`: the `extraKnownMarketplaces` entry for this repository and
+   `enabledPlugins` with `dev-brain@dev-brain`. The source is read with the operator's existing
+   `gh`/`git` login; no token is ever written to a settings or workflow file. Each clone then
+   runs `claude plugin install dev-brain@dev-brain --scope project`.
+2. **Configure the guards**: copy `hooks/guard.conf.example` to `.claude/guard.conf` and set the
+   protected branches, locked files, release tags, required CI rows, must-pass rules and stop-hook
+   components. The file is parsed, never sourced, and is itself a guard (editing it needs the
+   user's approval file).
+3. **Configure the plan tools**: `plan_sync/board.config.json` lists each component's `plan.json`
+   and holds the board options and the `generators` block (schema file, API app, generated docs).
+   `scripts/devbrain_config.py` documents every key.
+4. **Sync the consumer files**: `bash ${CLAUDE_PLUGIN_ROOT}/scripts/ci/sync-brain.sh` copies the
+   template files, preserving the project's own lines inside `# sync-brain:keep <name>` blocks and
+   replacing the CLAUDE.md core between `<!-- dev-brain:core:start -->` and `<!-- dev-brain:core:end -->`.
+   It prints the diff for a PR, touches nothing else, and a second run is a no-op (`--check`
+   reports drift without writing).
+5. **Fail closed without the plugin**: the SessionStart hook writes
+   `<git common dir>/dev-brain/guards-<session_id>`; the consumer keeps its own check in
+   `.claude/settings.json` that denies `gh pr merge` and an `/autopilot` launch while that marker
+   is absent (story-53-4 acceptance criterion; written in the consumer, not here).
 
-Each clone then runs:
-
-```
-claude plugin install dev-brain@dev-brain --scope project
-```
-
-Commands are invoked as `/dev-brain:<name>` once they land.
+Bumping the pin is a PR in the consumer like any dependency bump; its body carries
+`git diff <old>..<new> -- .claude-plugin/ hooks/ agents/ commands/ skills/ scripts/ template/`
+from this repository so the guard change is reviewed, not only a SHA.
 
 ## Developing
 
 ```
-bash hooks/tests/run-all.sh      # every self-test; exit 0 only when all pass
-shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh
+bash hooks/tests/run-all.sh
+python3 -m unittest discover -s scripts/tests
+python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer      # TOTAL 0
+for t in scripts/ci/tests/*.sh template/.github/scripts/test-*.sh template/.github/scripts/tests/*.sh; do bash "$t"; done
+shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh
 claude plugin validate .
 ```
 
-The self-tests need `git`, `jq` and `bash`; `gh`, `pnpm`, `uv`, `ruff`,
-`osascript` and `powershell.exe` are stubbed. A red run against a previous
-copy of the hooks: `GUARD_HOOKS_DIR=<dir> bash hooks/tests/run-all.sh`.
+The self-tests need `git`, `jq`, `bash` 3.2+ and Python 3.9+; `gh`, `pnpm`, `uv`, `ruff`,
+`osascript` and `powershell.exe` are stubbed. CI (`.github/workflows/ci.yml`) runs the same six
+checks on every PR with no secret.
+
+Every change goes through a PR into `main`. `main` is protected with the five CI jobs as required
+checks (see "Protecting main" below); consumers pin commits, so a tag is a label for humans, never
+the pin.
+
+## Protecting main
+
+Required status checks (the job names in `.github/workflows/ci.yml`): `Hook self-tests`,
+`Python tools`, `sync-brain, template scripts, command pins, contract`, `shellcheck`,
+`Plugin manifest`. Strict (branches must be up to date), no force pushes, no deletions, enforced
+for administrators, a PR required before merging. Read back with
+`gh api repos/<owner>/dev-brain/branches/main/protection`.

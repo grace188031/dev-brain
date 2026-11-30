@@ -1,0 +1,38 @@
+{
+  "epics": [
+    {
+      "id": "epic-1",
+      "title": "Web shell",
+      "component": "frontend",
+      "status": "In Progress",
+      "priority": "P1",
+      "file": "epics/epic-1-foundation.md",
+      "stories": [
+        {
+          "id": "story-1-1",
+          "title": "First screen",
+          "component": "frontend",
+          "status": "Planned",
+          "priority": "P1",
+          "storyPoints": "S",
+          "dependencies": [
+            "backend/story-1-1"
+          ],
+          "file": "stories/story-1-1-first-step.md"
+        }
+      ]
+    }
+  ],
+  "bugs": [
+    {
+      "id": "bug-1",
+      "title": "First glitch",
+      "component": "frontend",
+      "status": "Open",
+      "priority": "P2",
+      "effort": "S",
+      "created": "2026-01-10",
+      "file": "bugs/bug-1-first-defect.md"
+    }
+  ]
+}

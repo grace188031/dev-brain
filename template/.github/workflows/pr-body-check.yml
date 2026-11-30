@@ -1,0 +1,72 @@
+name: PR Body
+
+# Shipped by the dev-brain plugin (template/.github/workflows/pr-body-check.yml)
+# and refreshed by scripts/ci/sync-brain.sh. Everything between a
+# `# sync-brain:keep <name>` and its `# sync-brain:end <name>` is this
+# project's own and survives a refresh. Branch names here are the conventional
+# ones; the project's are GUARD_DEFAULT_BRANCH and GUARD_INTEGRATION_BRANCH in
+# .claude/guard.conf, and the `pr-branches` block below must say the same.
+#
+# story-58-7: every PR body carries `## Docs updated` and `## Lessons recorded`,
+# each followed by a file list or `None: <reason>`, and a PR touching a path in
+# plan_sync/docs-impact.json names the mapped doc there (or gives a reason).
+# The rule used to be prose (CLAUDE.md "Lessons That Bind", /dev-brain:save
+# Step 4d): compaction dropped it and autopilot agents never run the save
+# command. The check judges the presence of a line only, never its content.
+#
+# Its OWN workflow, like secrets-scan.yml and locked-core.yml, and NO `paths:`
+# filter: a required check must start on every PR (the `ci` skill,
+# story-58-9). `edited` is in the types so fixing the body re-runs the check
+# without a push.
+#
+# SCRIPT INJECTION: the PR body (and title, and head ref) is attacker-written
+# text. It is NEVER expanded into a `run:` script through a workflow
+# expression. pr-body-check.py reads it from the event payload file at
+# $GITHUB_EVENT_PATH and never hands it to a shell; the self-test pins that this
+# file names no such expression at all. Fork PRs: the payload carries the body
+# for them too, but the release exemption requires the head repo to be this
+# repo.
+#
+# staging -> main release PRs are exempt inside the script (their PRs were each
+# checked on the way into staging; the release record is /dev-brain:release-review's).
+on:
+  pull_request:
+    # sync-brain:keep pr-branches
+    # The default and the integration branch of this project.
+    branches: [main, staging]
+    # sync-brain:end pr-branches
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# No `concurrency: cancel-in-progress`: a cancelled run is a RED row for
+# wait-green.sh (/dev-brain:save Step 8b), and the job takes seconds anyway.
+
+jobs:
+  pr-body-check:
+    name: PR Body Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The docs-impact match diffs origin/<base>...HEAD: full graph, not
+          # a shallow clone (same reason as locked-core.yml).
+          fetch-depth: 0
+          # bug-589: nothing here talks to the remote after checkout, so do
+          # not leave GITHUB_TOKEN in .git/config for the later steps.
+          persist-credentials: false
+
+      # Self-test first: a broken checker fails the job here instead of
+      # passing every PR. Python 3 is the runner's own (stdlib only).
+      - name: Self-test pr-body-check.py
+        run: bash .github/scripts/test-pr-body-check.sh
+
+      - name: Check PR body headings and docs owed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 .github/scripts/pr-body-check.py
