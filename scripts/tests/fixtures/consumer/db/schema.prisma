@@ -1,0 +1,58 @@
+// Test schema in the Prisma schema language (generic shop domain; no project of ours).
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AccountRole {
+  MEMBER  // the default role
+  ADMIN   // can edit every record
+}
+
+enum OrderStatus {
+  PENDING   // created, not paid
+  PAID      // payment confirmed
+  CANCELLED // cancelled by the member | or by an admin
+}
+
+model Account {
+  id        String      @id @default(cuid())
+  email     String      @unique
+  role      AccountRole @default(MEMBER)
+  createdAt DateTime    @default(now())
+  orders    Order[]
+  profile   Profile?
+}
+
+model Profile {
+  id        String  @id @default(cuid())
+  accountId String  @unique
+  nickname  String?
+  account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+}
+
+model Order {
+  id        String      @id @default(cuid())
+  accountId String?
+  status    OrderStatus @default(PENDING)
+  total     Decimal
+  tags      String[]
+  account   Account?    @relation(fields: [accountId], references: [id])
+  items     OrderItem[]
+
+  @@index([accountId])
+}
+
+model OrderItem {
+  id       String @id @default(cuid())
+  orderId  String
+  sku      String
+  quantity Int    @default(1)
+  order    Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, sku])
+}

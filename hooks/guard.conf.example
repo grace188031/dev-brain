@@ -40,11 +40,14 @@ GUARD_LOCKED_PATHS_ERE='frontend/app/middleware\.ts|frontend/app/lib/auth\.ts|fr
 # Bare names of those files as they appear in a command whose cwd is unknown
 # (`cp x auth.ts` from inside frontend/app/lib): matched with any directory
 # prefix, so keep them distinctive. [empty]
-GUARD_LOCKED_BASENAMES_ERE='middleware\.ts|auth(\.config)?\.ts|schema\.prisma|models/[A-Za-z0-9_]+\.py'
+GUARD_LOCKED_BASENAMES_ERE='middleware\.ts|auth(\.config)?\.ts|schema\.prisma|models/[A-Za-z0-9_]+\.py|playwright\.config\.[cm]?[jt]s'
 # More repo-relative paths that need approval but are not locked core files
 # for CI (the guards always include .claude/guard.conf, .claude/settings.json
-# and every file under the installed plugin). [empty]
-GUARD_EXTRA_APPROVAL_PATHS_ERE=''
+# and every file under the installed plugin). Here: the files a deploy-time
+# workflow runs with a secret (IELTS bug-646: the preview-smoke specs and
+# every Playwright config name); the directory itself counts in a command
+# (`cp x tests/e2e/`), a lookalike (tests/e2e-old) does not. [empty]
+GUARD_EXTRA_APPROVAL_PATHS_ERE="frontend/app/tests/e2e(/[^[:space:]']*)?([^[:alnum:]_.-]|$)|frontend/app/playwright\.config\.[cm]?[jt]s"
 # Files a `git checkout --theirs` / `restore --theirs` must never take whole
 # (an index file whose conflicts are resolved entry by entry). ERE on the
 # argument. [plan\.json$]

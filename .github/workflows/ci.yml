@@ -1,9 +1,10 @@
 name: CI
 
-# The plugin's own gates, required on the default branch: the hook self-tests
-# (every hooks/tests/test-*.sh against throwaway git repos and stubbed gh,
-# pnpm, uv, ruff), shellcheck over every script, and the plugin manifest
-# validation. No secret and no token: the job reads only its own checkout.
+# The plugin's own gates, required on main: the hook self-tests, the Python
+# tools' tests plus plan_lint on the fixture consumer, the sync-brain and
+# template CI-script self-tests, the command pins, the generalisation
+# contract, shellcheck and the manifest checks. No secret and no token: every
+# job reads only its own checkout.
 on:
   pull_request:
   push:
@@ -29,6 +30,53 @@ jobs:
           git config --global user.name ci
           bash hooks/tests/run-all.sh
 
+  python-tools:
+    name: Python tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Unit tests (stdlib)
+        run: |
+          set -uo pipefail
+          git config --global user.email ci@example.invalid
+          git config --global user.name ci
+          python3 -m unittest discover -s scripts/tests -v 2>&1 | tail -40
+          test "${PIPESTATUS[0]}" -eq 0
+      - name: plan_lint on the fixture consumer (TOTAL 0)
+        run: |
+          set -uo pipefail
+          OUT=$(python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer)
+          printf '%s\n' "$OUT"
+          # The summary line is column-aligned ("  TOTAL   ...   0"); any other count fails.
+          grep -qE '^[[:space:]]*TOTAL[[:space:]]+0$' <<< "$OUT" || { echo "::error::plan_lint on the fixture consumer is not TOTAL 0"; exit 1; }
+
+  scripts-and-template:
+    name: sync-brain, template scripts, command pins, contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Self-tests
+        run: |
+          set -uo pipefail
+          git config --global user.email ci@example.invalid
+          git config --global user.name ci
+          rc=0
+          for t in scripts/ci/tests/test-sync-brain.sh scripts/ci/tests/autopilot-pins.sh scripts/ci/tests/test-literals.sh \
+                   template/.github/scripts/test-detect-changes.sh template/.github/scripts/test-pr-body-check.sh \
+                   template/.github/scripts/tests/test-check-health-ready.sh template/.github/scripts/tests/test-preview-smoke-guard.sh; do
+            echo "== $t"
+            bash "$t" || { echo "::error::$t failed"; rc=1; }
+          done
+          exit "$rc"
+
   shellcheck:
     name: shellcheck
     runs-on: ubuntu-latest
@@ -44,7 +92,8 @@ jobs:
           shellcheck --version
           # -x follows the `# shellcheck source=` directives; -P SCRIPTDIR
           # resolves them relative to each script.
-          shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh
+          shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh \
+            template/.github/scripts/*.sh template/.github/scripts/tests/*.sh
 
   manifest:
     name: Plugin manifest
@@ -55,10 +104,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: JSON files parse and hooks.json points at existing scripts
+      - name: JSON files parse, hooks.json points at existing scripts, every skill has frontmatter
         run: |
           set -uo pipefail
-          for f in .claude-plugin/plugin.json .claude-plugin/marketplace.json hooks/hooks.json; do
+          for f in .claude-plugin/plugin.json .claude-plugin/marketplace.json hooks/hooks.json skills/plan-templates/plan.schema.json; do
             jq -e . "$f" >/dev/null || { echo "::error::$f is not valid JSON"; exit 1; }
           done
           [ "$(jq -r .name .claude-plugin/plugin.json)" = dev-brain ] || { echo "::error::plugin.json name"; exit 1; }
@@ -66,6 +115,13 @@ jobs:
           rc=0
           for c in $(jq -r '.hooks[][].hooks[].command' hooks/hooks.json | sed -E 's/^bash "\$\{CLAUDE_PLUGIN_ROOT\}\///; s/"$//'); do
             [ -x "$c" ] || { echo "::error::hooks.json names $c, which is missing or not executable"; rc=1; }
+          done
+          for s in skills/*/SKILL.md; do
+            head -1 "$s" | grep -qx -- '---' || { echo "::error::$s has no frontmatter"; rc=1; }
+            grep -qE '^name: ' "$s" || { echo "::error::$s has no name"; rc=1; }
+          done
+          for c in commands/*.md agents/*.md; do
+            head -1 "$c" | grep -qx -- '---' || { echo "::error::$c has no frontmatter"; rc=1; }
           done
           exit "$rc"
       - name: No credential in the repository

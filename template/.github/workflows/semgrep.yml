@@ -1,0 +1,135 @@
+name: Semgrep
+
+# Shipped by the dev-brain plugin (template/.github/workflows/semgrep.yml) and
+# refreshed by scripts/ci/sync-brain.sh. This file has no project-specific
+# value: the callers pass the directory and the packs.
+#
+# Reusable Semgrep CE job (story-52-7), called by ci.yml (the frontend
+# component) and backend-ci.yml (the backend component). One definition, so
+# the two scans cannot drift apart.
+#
+# Readable SAST: a free-plan SAST console blurs its findings, so Semgrep CE
+# runs here instead. CE only: no `semgrep ci`, no SEMGREP_APP_TOKEN,
+# `--metrics=off`. NOT offline: the rule packs are fetched live from the
+# Semgrep registry on every run; only the code never leaves the runner. A pack
+# update can therefore change the result with no change in this repo, which is
+# why the log step prints the semgrep version and the UTC time of the scan.
+#
+# Both callers pass `advisory: false` since 2026-11-01 (story-52-7 flip), so an
+# ERROR finding fails the row; the input also DEFAULTS to false, so a caller
+# that omits it fails closed. With an explicit `advisory: true` (a future soak
+# only) ERROR findings print a ::warning:: and the step exits 0,
+# so the row stays green and the findings live in the SARIF artifact. No
+# `continue-on-error`: that would still draw a red row.
+#
+# The tool version is pinned in .github/requirements-ci.txt (Dependabot `pip`
+# block for /.github); every `uses:` is SHA-pinned (Dependabot `github-actions`).
+# It runs from the repo root so the root `.semgrepignore` applies.
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: Directory to scan, relative to the repo root.
+        type: string
+        required: true
+      packs:
+        description: Space-separated registry packs, each passed as --config.
+        type: string
+        required: true
+      advisory:
+        description: false (default) = ERROR findings fail the row; true = they warn and the row stays green (soak only, pass it explicitly).
+        type: boolean
+        # Fail closed: a new caller that omits `advisory` gets a BLOCKING scan
+        # (/code-review high 1795 finding 4).
+        default: false
+      enabled:
+        description: false = the caller's paths did not change, so the job runs but every scan step is skipped and the row is green. Defaults to true, so a caller that omits it scans (story-58-9).
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: ${{ inputs.advisory && 'Semgrep (advisory)' || 'Semgrep' }}
+    # story-58-9: NO job-level `if:` on purpose. A skipped job's `name:`
+    # expression is never evaluated, so GitHub reports the row as
+    # `<caller> / inputs.advisory && 'Semgrep (advisory)' || 'Semgrep'` (seen
+    # on throwaway PR #1832) and the required `<caller> / Semgrep` row never
+    # appears. The job always runs; with `enabled: false` each step is skipped
+    # and the job concludes success under its real name.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Not applicable (caller paths unchanged)
+        if: ${{ !inputs.enabled }}
+        run: echo "No path in this caller's scope changed; the Semgrep scan is skipped (story-58-9)."
+
+      - name: Checkout repository
+        if: ${{ inputs.enabled }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # bug-589: do not leave GITHUB_TOKEN in .git/config for later steps.
+          persist-credentials: false
+
+      - name: Set up Python
+        if: ${{ inputs.enabled }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: .github/requirements-ci.txt
+
+      - name: Install Semgrep CE
+        if: ${{ inputs.enabled }}
+        run: python -m pip install --disable-pip-version-check -r .github/requirements-ci.txt
+
+      # Attribution for a red gate: the packs are live, so record what ran when.
+      - name: Log Semgrep version and scan time
+        if: ${{ inputs.enabled }}
+        run: |
+          semgrep --version
+          date -u
+
+      - name: Semgrep scan (ERROR only)
+        if: ${{ inputs.enabled }}
+        env:
+          TARGET: ${{ inputs.target }}
+          PACKS: ${{ inputs.packs }}
+          ADVISORY: ${{ inputs.advisory }}
+        # Semgrep 1.181.0 exit codes (semgrep/error.py):
+        #   0 = no findings          1 = findings (only this one is advisory)
+        #   2 = fatal error          3 = target parse failure
+        #   4 = rule parse failure   5 = unparseable YAML
+        #   7 = missing or unfetchable config   8 = invalid language
+        #  13 = invalid API key
+        # Any rc other than 0 or 1 is a tooling failure, not a finding, so it
+        # fails the job even in advisory mode.
+        # --sarif-output writes the SARIF file while the human-readable
+        # findings still print to the step log.
+        run: |
+          configs=()
+          read -ra packs <<< "$PACKS"
+          for pack in "${packs[@]}"; do configs+=(--config "$pack"); done
+          rc=0
+          semgrep scan "${configs[@]}" --metrics=off --error --severity ERROR \
+            --sarif-output semgrep.sarif "$TARGET" || rc=$?
+          if [ "$rc" -eq 1 ] && [ "$ADVISORY" = "true" ]; then
+            echo "::warning::Semgrep ERROR findings present (advisory mode); see the step log and the SARIF artifact"
+            exit 0
+          fi
+          exit "$rc"
+
+      - name: Upload SARIF
+        if: ${{ always() && inputs.enabled }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: semgrep-sarif
+          path: semgrep.sarif
+          retention-days: 14
+          if-no-files-found: warn

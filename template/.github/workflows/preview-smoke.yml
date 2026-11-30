@@ -1,0 +1,176 @@
+name: Preview Smoke
+
+# Shipped by the dev-brain plugin (template/.github/workflows/preview-smoke.yml)
+# and refreshed by scripts/ci/sync-brain.sh. Everything between a
+# `# sync-brain:keep <name>` and its `# sync-brain:end <name>` is this
+# project's own and survives a refresh.
+#
+# story-58-3: Playwright over a few read-only flows (the frontend component's
+# smoke specs) against each successful hosting-console PREVIEW deployment.
+#
+# ADVISORY until 7 clean days have passed after the first green run; then the
+# operator adds `Preview Smoke` to the required checks (story-58-8) and a
+# one-line PR sets ADVISORY to "false". Advisory = a failing flow prints
+# ::warning:: and the job exits 0; a tooling failure (install, browser,
+# config, no report) still fails the job.
+#
+# Trust (security review of #1848): on deployment_status this workflow, the
+# guard and its self-test run FROM THE DEPLOYED COMMIT, with repo secrets
+# available. preview-smoke-guard.sh filters foreign events (any app with
+# deployment permission can raise one, and its URLs are data) when the code
+# is trusted: creator vercel[bot] and this project's preview host, else a
+# ::notice:: and nothing is sent. It is NOT a boundary against an untrusted
+# commit, which can rewrite the guard itself. The boundary is the hosting
+# console's fork protection (fork PRs need a team member's authorization
+# before they deploy), which the operator confirms BEFORE creating the secret
+# (story-58-3 Operator steps). The header is attached per request, one hop at
+# a time, to the preview origin only (the component's e2e bypass fixture). The
+# secret is in the env of the final step only, never the install steps.
+on:
+  deployment_status:
+
+# Read-only: no step can post a status, edit a PR or push.
+permissions:
+  contents: read
+  deployments: read
+
+concurrency:
+  group: preview-smoke-${{ github.event.deployment.id }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Preview Smoke
+    # A deployment emits pending/in_progress/success statuses; only success
+    # has a URL worth testing. The guard re-checks the state.
+    if: ${{ github.event.deployment_status.state == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ADVISORY: "true"
+      # sync-brain:keep vercel-project
+      # The hosting console's project name (the first segment of its preview
+      # hosts, `<project>-<hash>-<team>.vercel.app`); the operator confirms it
+      # with the team slug (story-58-3 Operator steps).
+      VERCEL_PROJECT: ielts-auto-loop-prod-monoplan
+      # sync-brain:end vercel-project
+      VERCEL_TEAM_SLUG: ${{ vars.VERCEL_TEAM_SLUG }}
+      PREVIEW_CUSTOM_HOST: ${{ vars.PREVIEW_CUSTOM_HOST }}
+    defaults:
+      run:
+        # sync-brain:keep working-directory
+        # The frontend component's directory (GUARD_STOP_frontend_DIR).
+        working-directory: frontend/app
+        # sync-brain:end working-directory
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Self-test preview-smoke-guard.sh
+        working-directory: .
+        run: bash .github/scripts/tests/test-preview-smoke-guard.sh
+
+      - name: Check creator and host
+        id: guard
+        working-directory: .
+        run: |
+          set -uo pipefail
+          if ! OUT=$(bash .github/scripts/preview-smoke-guard.sh "$GITHUB_EVENT_PATH"); then
+            exit 1
+          fi
+          printf '%s\n' "$OUT" >> "$GITHUB_OUTPUT"
+          REASON=$(sed -n 's/^reason=//p' <<<"$OUT")
+          case "$REASON" in
+            ok) echo "Smoke target: $(sed -n 's/^base_url=//p' <<<"$OUT")" ;;
+            config) echo "::warning::Preview Smoke is not configured: the operator sets the repo variable VERCEL_TEAM_SLUG (story-58-3 Operator steps). Nothing was sent." ;;
+            *) echo "::notice::Preview Smoke skipped ($REASON): this event is not a preview of this project. Nothing was sent." ;;
+          esac
+
+      - name: Check the bypass secret is set
+        id: secret
+        if: ${{ steps.guard.outputs.run == 'true' }}
+        env:
+          HAS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET != '' }}
+        run: |
+          if [ "$HAS_SECRET" = "true" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::VERCEL_AUTOMATION_BYPASS_SECRET is not set: the operator copies the hosting project's Protection Bypass for Automation secret into the repo's Actions secrets (story-58-3 Operator steps). Smoke not run."
+          fi
+
+      - name: Install pnpm
+        if: ${{ steps.secret.outputs.present == 'true' }}
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        if: ${{ steps.secret.outputs.present == 'true' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+          # sync-brain:keep lockfile
+          # The frontend component's lockfile.
+          cache-dependency-path: frontend/app/pnpm-lock.yaml
+          # sync-brain:end lockfile
+
+      - name: Install dependencies
+        if: ${{ steps.secret.outputs.present == 'true' }}
+        run: pnpm install --frozen-lockfile
+
+      # The browser build comes from the locked @playwright/test version.
+      - name: Install Chromium
+        if: ${{ steps.secret.outputs.present == 'true' }}
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run smoke specs
+        if: ${{ steps.secret.outputs.present == 'true' }}
+        env:
+          PREVIEW_BASE_URL: ${{ steps.guard.outputs.base_url }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          # sync-brain:keep smoke-env
+          # Repo variables the smoke specs read (the IELTS default: a session
+          # id for the results flow; a spec without its variable skips).
+          SMOKE_RESULTS_SESSION_ID: ${{ vars.SMOKE_RESULTS_SESSION_ID }}
+          # sync-brain:end smoke-env
+        run: |
+          set -uo pipefail
+          # Actions runs bash with -e; capture the exit code instead of dying on it.
+          rc=0
+          pnpm exec playwright test || rc=$?
+          REPORT=test-results/smoke-report.json
+          if [ ! -s "$REPORT" ]; then
+            echo "::error::Playwright wrote no report (exit $rc): tooling failure."
+            exit 1
+          fi
+          # Top-level errors = config/load failure (tooling); unexpected = a flow failed.
+          if ! COUNTS=$(jq -r '"\(.errors | length) \(.stats.unexpected) \(.stats.skipped)"' "$REPORT"); then
+            echo "::error::Unreadable Playwright report: tooling failure."
+            exit 1
+          fi
+          read -r ERRORS FAILED SKIPPED <<<"$COUNTS"
+          if [ "$ERRORS" -gt 0 ]; then
+            echo "::error::Playwright reported $ERRORS load/config error(s): tooling failure."
+            exit 1
+          fi
+          if [ "$SKIPPED" -gt 0 ]; then
+            echo "::warning::$SKIPPED smoke spec(s) skipped (a flow's repo variable is unset; see the smoke-env block of preview-smoke.yml and story-58-3 Operator steps)."
+          fi
+          if [ "$FAILED" -eq 0 ] && [ "$rc" -ne 0 ]; then
+            echo "::error::Playwright exited $rc with no failed flow (no specs found?): tooling failure."
+            exit 1
+          fi
+          if [ "$FAILED" -gt 0 ]; then
+            if [ "$ADVISORY" = "true" ]; then
+              echo "::warning::Preview Smoke: $FAILED flow(s) failed on this preview (advisory, see the top of preview-smoke.yml)."
+              exit 0
+            fi
+            echo "::error::Preview Smoke: $FAILED flow(s) failed on this preview."
+            exit 1
+          fi
+          echo "All smoke flows passed."

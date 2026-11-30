@@ -1,0 +1,5 @@
+# CI-only tool pins (story-52-7). Not a project dependency: nothing here is
+# installed by the app or by any hosting build. Read by .github/workflows/semgrep.yml
+# (pip install -r) and kept fresh by the `pip` block for /.github in
+# .github/dependabot.yml. Exact pins only.
+semgrep==1.185.0
