@@ -1,0 +1,77 @@
+name: CI
+
+# The plugin's own gates, required on the default branch: the hook self-tests
+# (every hooks/tests/test-*.sh against throwaway git repos and stubbed gh,
+# pnpm, uv, ruff), shellcheck over every script, and the plugin manifest
+# validation. No secret and no token: the job reads only its own checkout.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  hook-self-tests:
+    name: Hook self-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Hook self-tests
+        run: |
+          set -uo pipefail
+          git config --global user.email ci@example.invalid
+          git config --global user.name ci
+          bash hooks/tests/run-all.sh
+
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: shellcheck
+        run: |
+          set -uo pipefail
+          shellcheck --version
+          # -x follows the `# shellcheck source=` directives; -P SCRIPTDIR
+          # resolves them relative to each script.
+          shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh
+
+  manifest:
+    name: Plugin manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: JSON files parse and hooks.json points at existing scripts
+        run: |
+          set -uo pipefail
+          for f in .claude-plugin/plugin.json .claude-plugin/marketplace.json hooks/hooks.json; do
+            jq -e . "$f" >/dev/null || { echo "::error::$f is not valid JSON"; exit 1; }
+          done
+          [ "$(jq -r .name .claude-plugin/plugin.json)" = dev-brain ] || { echo "::error::plugin.json name"; exit 1; }
+          [ "$(jq -r '.plugins[0].source' .claude-plugin/marketplace.json)" = "./" ] || { echo "::error::marketplace source must be ./"; exit 1; }
+          rc=0
+          for c in $(jq -r '.hooks[][].hooks[].command' hooks/hooks.json | sed -E 's/^bash "\$\{CLAUDE_PLUGIN_ROOT\}\///; s/"$//'); do
+            [ -x "$c" ] || { echo "::error::hooks.json names $c, which is missing or not executable"; rc=1; }
+          done
+          exit "$rc"
+      - name: No credential in the repository
+        run: |
+          set -uo pipefail
+          if grep -rIniE '(ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY' . --exclude-dir=.git; then
+            echo "::error::a credential-shaped string is committed"; exit 1
+          fi
+          echo "No credential-shaped strings."

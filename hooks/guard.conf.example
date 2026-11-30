@@ -1,0 +1,154 @@
+# .claude/guard.conf: the dev-brain guard hooks' per-project configuration.
+#
+# Copy this file to <repo>/.claude/guard.conf and edit the values. The hooks
+# (hooks/*.sh) and scripts/ci/wait-green.sh READ it with sed; it is never
+# sourced, so a value is text, not shell. One KEY=value per line, # comments,
+# optional single or double quotes around the value. A key listed as
+# "repeatable" may appear on several lines; each line adds one entry.
+#
+# This file is itself a guard: the hooks deny an agent's edit of it (and of
+# .claude/settings.json, where the hooks are wired) without the user's
+# .claude/.approval-<story> file, the same approval a locked core file needs.
+#
+# Every key has a default (in brackets). A missing file is allowed: the hooks
+# then run with the defaults, the SessionStart hook says so, and wait-green.sh
+# refuses to write a GREEN marker because GUARD_EXPECTED_ROW is unset.
+
+# ── Branches ──
+# Branches that move only through merged PRs: pushes to them, pushes from
+# them (release tags excepted) and `gh api` merges into them are denied.
+# Space-separated. [main]
+GUARD_PROTECTED_BRANCHES='main staging'
+# The repository's default branch (GitHub's base when `gh pr create` has no
+# --base). [main]
+GUARD_DEFAULT_BRANCH=main
+# The branch feature PRs target; promotions <integration> -> <default> are
+# release PRs and skip the size cap. Empty: feature PRs target the default
+# branch and there are no release PRs. [empty]
+GUARD_INTEGRATION_BRANCH=staging
+# Release tags: the one push allowed from a protected branch; never moved or
+# deleted. ERE on the tag name or refs/tags/<name>. Empty: no tag is a
+# release tag, so nothing is pushed from a protected branch. [empty]
+GUARD_RELEASE_TAG_ERE='^(refs/tags/)?(frontend|backend)-v[0-9A-Za-z._-]*$'
+
+# ── Locked core files ──
+# Repo-relative ERE of the files an agent changes only with the user's
+# approval (CLAUDE.md "Locked Core Files"). Keep every alternative free of
+# spaces and quotes (prefer [A-Za-z0-9_]+ to [^/]+): the same ERE is matched
+# inside command strings, where `[^/]+` would run across arguments. [empty]
+GUARD_LOCKED_PATHS_ERE='frontend/app/middleware\.ts|frontend/app/lib/auth\.ts|frontend/app/lib/auth\.config\.ts|frontend/app/prisma/schema\.prisma|backend/apps/python-api/app/models/[A-Za-z0-9_]+\.py'
+# Bare names of those files as they appear in a command whose cwd is unknown
+# (`cp x auth.ts` from inside frontend/app/lib): matched with any directory
+# prefix, so keep them distinctive. [empty]
+GUARD_LOCKED_BASENAMES_ERE='middleware\.ts|auth(\.config)?\.ts|schema\.prisma|models/[A-Za-z0-9_]+\.py'
+# More repo-relative paths that need approval but are not locked core files
+# for CI (the guards always include .claude/guard.conf, .claude/settings.json
+# and every file under the installed plugin). [empty]
+GUARD_EXTRA_APPROVAL_PATHS_ERE=''
+# Files a `git checkout --theirs` / `restore --theirs` must never take whole
+# (an index file whose conflicts are resolved entry by entry). ERE on the
+# argument. [plan\.json$]
+GUARD_THEIRS_FILES_ERE='plan\.json$'
+
+# ── Approvals, markers, caps ──
+# Hours an .claude/.approval-<story> file stays valid. [24]
+GUARD_APPROVAL_TTL_HOURS=24
+# Seconds a .claude/.green-<pr> marker stays valid for `gh pr merge`. [1800]
+GUARD_GREEN_MAX_AGE=1800
+# `gh pr create` size cap outside test paths, unless approved. [25] [600]
+GUARD_PR_MAX_FILES=25
+GUARD_PR_MAX_LINES=600
+# Test paths (excluded from the cap) and test files (never deleted without
+# approval). Never bare `test/` when the app has a /test route.
+# [(^|/)(tests|__tests__)/|\.(test|spec)\.[A-Za-z]+$]
+GUARD_TEST_PATH_ERE='(^|/)(tests|__tests__)/|\.(test|spec)\.[A-Za-z]+$'
+# [[A-Za-z0-9_./*-]*\.(test|spec)\.[A-Za-z*]+|test_[A-Za-z0-9_*]*\.py]
+GUARD_TEST_FILE_TEXT_ERE='[A-Za-z0-9_./*-]*\.(test|spec)\.[A-Za-z*]+|test_[A-Za-z0-9_*]*\.py'
+# The label only the user adds (a security review of the PR). Any gh or API
+# write that adds it is denied. [security-reviewed]
+GUARD_REVIEW_LABEL=security-reviewed
+
+# ── wait-green.sh: the required CI rows ──
+# Repeatable. Every `workflow|name` row a PR must show before a GREEN marker
+# is written; an absent row is PENDING, never GREEN. Read them off
+# `gh pr checks <pr> --json workflow,name`. [none: wait-green refuses to run]
+GUARD_EXPECTED_ROW='Frontend CI|Quality Gate (frontend)'
+GUARD_EXPECTED_ROW='Frontend CI|Security Gates'
+GUARD_EXPECTED_ROW='Frontend CI|Semgrep (frontend) / Semgrep'
+GUARD_EXPECTED_ROW='Backend CI|Quality Gate (backend)'
+GUARD_EXPECTED_ROW='Backend CI|Semgrep (backend) / Semgrep'
+GUARD_EXPECTED_ROW='Secrets Scan|Secrets Scan'
+GUARD_EXPECTED_ROW='Locked Core|Locked Core Check'
+GUARD_EXPECTED_ROW='PR Body|PR Body Check'
+# Repeatable. `<paths> => <row> ; <row>`: when any changed file of the PR
+# matches <paths> (case-insensitive ERE), each listed required row must report
+# `pass`; `skipping` is then RED. <paths> is a literal ERE, or
+# `@<workflow file>:<VAR>` to read the VAR='...' line from that workflow so
+# the two cannot drift; an unreadable reference makes wait-green fail closed.
+# [none]
+GUARD_MUST_PASS='@.github/workflows/ci.yml:FRONTEND_RE => Frontend CI|Quality Gate (frontend) ; Frontend CI|Security Gates'
+GUARD_MUST_PASS='@.github/workflows/backend-ci.yml:BACKEND_RE => Backend CI|Quality Gate (backend)'
+GUARD_MUST_PASS='@.github/workflows/locked-core.yml:LOCKED_RE => Locked Core|Locked Core Check'
+
+# ── Stop hook: the components whose suites run at turn end ──
+# Repeatable. Each name declares a component; its keys follow as
+# GUARD_STOP_<name>_*. A component is "touched" when an uncommitted or
+# unmerged file matches its TOUCH_ERE; then its GATES run in DIR, each with
+# the GUARD_STOP_CMD_TIMEOUT (default 800 s), and a failure blocks the stop.
+GUARD_STOP_COMPONENT=frontend
+GUARD_STOP_COMPONENT=backend
+# Component directory, repo-relative (the cwd of every command). [required]
+GUARD_STOP_frontend_DIR=frontend/app
+GUARD_STOP_backend_DIR=backend/apps/python-api
+# Repo-relative ERE of the files that count as touching the component.
+# [^<DIR>/]
+GUARD_STOP_frontend_TOUCH_ERE='^frontend/app/'
+GUARD_STOP_backend_TOUCH_ERE='^backend/apps/python-api/'
+# Gate commands, run in DIR in order, ` ; ` separated; the first failure
+# blocks. [none]
+GUARD_STOP_frontend_GATES='pnpm typecheck ; pnpm test'
+GUARD_STOP_backend_GATES='uv run --no-sync pytest -q ; uv run --no-sync mypy app/'
+# Quick lint of the changed files (fatal errors only), run in DIR with the
+# matching files appended, DIR-relative. LINT_ERE selects them (repo-relative).
+# Skipped on the hook's second pass (stop_hook_active). [none]
+GUARD_STOP_frontend_LINT='pnpm exec eslint --quiet --no-warn-ignored'
+GUARD_STOP_frontend_LINT_ERE='\.(ts|tsx)$'
+GUARD_STOP_backend_LINT='ruff check --select=F --no-fix'
+GUARD_STOP_backend_LINT_ERE='\.py$'
+# The suite's inputs for the result cache: the paths whose committed tree and
+# uncommitted state key the cached verdict (DIR plus what the suite reads
+# outside it). [<DIR>]
+GUARD_STOP_frontend_INPUTS='frontend/app backend/apps/python-api/tests/fixtures'
+GUARD_STOP_backend_INPUTS='backend/apps/python-api .github/workflows backend/docs plan_sync/exercise-modules'
+# The environment directory under DIR (node_modules, .venv) and how a linked
+# worktree without one borrows the main checkout's: `link` makes a symlink
+# that lives only while the hook runs; `uv` points UV_PROJECT_ENVIRONMENT at
+# the main checkout's venv and PYTHONPATH at this worktree; `none` skips the
+# gate with a notice. A command word missing from PATH is looked up in
+# <ENV>/bin. [ENV empty: no environment check] [BORROW none]
+GUARD_STOP_frontend_ENV=node_modules
+GUARD_STOP_frontend_BORROW=link
+GUARD_STOP_backend_ENV=.venv
+GUARD_STOP_backend_BORROW=uv
+# Repo-relative ERE of the dependency files: a branch that changes one cannot
+# be checked with a borrowed environment and blocks the stop (3 times) until
+# the worktree installs its own. [none]
+GUARD_STOP_frontend_DEPS_ERE='^(frontend/app/(package\.json|pnpm-lock\.yaml|prisma/schema\.prisma)|pnpm-lock\.yaml)$'
+GUARD_STOP_backend_DEPS_ERE='^backend/apps/python-api/(pyproject\.toml|uv\.lock)$'
+# PostToolUse formatter: run in DIR on an edited file matching FORMAT_ERE
+# (repo-relative). Best effort, never blocks. [none]
+GUARD_STOP_backend_FORMAT='ruff format'
+GUARD_STOP_backend_FORMAT_ERE='\.py$'
+
+# ── /autoloop component scope (on-pre-edit.sh) ──
+# When .claude/.autoloop-scope names a component, edits outside its scope are
+# denied. GUARD_STOP_<name>_SCOPE_ERE is the component's editable region
+# [(^|/)<name>(/|$)]; GUARD_SCOPE_ALWAYS_ERE is always editable
+# [(^|/)\.claude/|(^|/)(\.gitignore|CLAUDE\.md)$].
+GUARD_STOP_frontend_SCOPE_ERE='(^|/)frontend(/|$)'
+GUARD_STOP_backend_SCOPE_ERE='(^|/)backend(/|$)'
+GUARD_SCOPE_ALWAYS_ERE='(^|/)\.claude/|(^|/)plan_sync/|(^|/)(\.gitignore|CLAUDE\.md)$'
+
+# ── Session context (on-session-start.sh, on-pre-compact.sh) ──
+# Directories holding stories/<id>*.md, for the "Active story" line. [none]
+GUARD_PLAN_DIRS='backend/backend_plan frontend/frontend_plan'

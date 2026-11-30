@@ -1,0 +1,13 @@
+{
+  "name": "dev-brain",
+  "owner": { "name": "grace188031" },
+  "description": "The dev-brain marketplace: one plugin, this repository. Consumers pin a full commit SHA in .claude/settings.json.",
+  "plugins": [
+    {
+      "name": "dev-brain",
+      "source": "./",
+      "description": "Guard hooks, wait-green, commands, agents and skills shared by every project.",
+      "category": "development"
+    }
+  ]
+}
