@@ -51,7 +51,8 @@ jobs:
           set -uo pipefail
           OUT=$(python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer)
           printf '%s\n' "$OUT"
-          grep -qx 'TOTAL 0' <<< "$OUT" || { echo "::error::plan_lint on the fixture consumer is not TOTAL 0"; exit 1; }
+          # The summary line is column-aligned ("  TOTAL   ...   0"); any other count fails.
+          grep -qE '^[[:space:]]*TOTAL[[:space:]]+0$' <<< "$OUT" || { echo "::error::plan_lint on the fixture consumer is not TOTAL 0"; exit 1; }
 
   scripts-and-template:
     name: sync-brain, template scripts, command pins, contract
