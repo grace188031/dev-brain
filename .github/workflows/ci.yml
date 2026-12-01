@@ -57,7 +57,7 @@ jobs:
   scripts-and-template:
     name: sync-brain, template scripts, command pins, contract
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,7 +71,8 @@ jobs:
           rc=0
           for t in scripts/ci/tests/test-sync-brain.sh scripts/ci/tests/autopilot-pins.sh scripts/ci/tests/test-literals.sh \
                    template/.github/scripts/test-detect-changes.sh template/.github/scripts/test-pr-body-check.sh \
-                   template/.github/scripts/tests/test-check-health-ready.sh template/.github/scripts/tests/test-preview-smoke-guard.sh; do
+                   template/.github/scripts/tests/test-check-health-ready.sh template/.github/scripts/tests/test-preview-smoke-guard.sh \
+                   template/.github/scripts/tests/test-plan-lint-ci.sh; do
             echo "== $t"
             bash "$t" || { echo "::error::$t failed"; rc=1; }
           done

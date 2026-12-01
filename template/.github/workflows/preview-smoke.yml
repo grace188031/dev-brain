@@ -52,7 +52,7 @@ jobs:
       # The hosting console's project name (the first segment of its preview
       # hosts, `<project>-<hash>-<team>.vercel.app`); the operator confirms it
       # with the team slug (story-58-3 Operator steps).
-      VERCEL_PROJECT: ielts-auto-loop-prod-monoplan
+      VERCEL_PROJECT: your-vercel-project-slug
       # sync-brain:end vercel-project
       VERCEL_TEAM_SLUG: ${{ vars.VERCEL_TEAM_SLUG }}
       PREVIEW_CUSTOM_HOST: ${{ vars.PREVIEW_CUSTOM_HOST }}

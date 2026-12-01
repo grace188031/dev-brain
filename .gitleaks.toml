@@ -1,0 +1,14 @@
+# gitleaks configuration for dev-brain (public repository, no secrets by design).
+# The history scan before the repository went public (2026-12-01) found one
+# generic-api-key hit: the CI placeholder `ci-placeholder-...-at-least-32-characters-long`
+# in template/.github/workflows/backend-ci.yml, a literal the consumer's pytest
+# step sets so an API-key length check passes with a value that is visibly not a
+# key. Allowlisted by VALUE pattern, never by path.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "CI placeholders that spell out that they are placeholders"
+regexes = [
+  '''ci-placeholder[A-Za-z0-9-]*''',
+]

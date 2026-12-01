@@ -79,6 +79,11 @@ jobs:
           printf 'Guard files touched:\n%s\n' "$GUARDED"
           rc=0
           bash .github/scripts/test-detect-changes.sh || rc=1
+          # The pinned dev-brain plugin (public; the pin is a full commit SHA in
+          # .claude/settings.json): its hook self-tests, this repository's
+          # .claude/guard.conf validated by that version, and the command pins.
+          # A missing pin, a failed fetch or a SHA mismatch is RED.
+          bash .github/scripts/plan-lint-ci.sh guards || rc=1
           exit "$rc"
 
       # story-56-9: every plan.json is the schema index (story-56-4), so a PR
@@ -89,12 +94,10 @@ jobs:
       # (story-58-9), and Locked Core Check (required) needs it to succeed: no
       # new required row, no protection edit.
       #
-      # NOTE: the tools live in the dev-brain plugin (scripts/plan_lint.py,
-      # scripts/docs/*), and a private plugin needs a token this checkout does
-      # not have on CI, so plan-lint-ci.sh runs them only when it finds the
-      # plugin on the runner (DEV_BRAIN_ROOT, the plugin cache or a sibling
-      # checkout) and otherwise prints a ::warning:: and exits 0: the lint is
-      # enforced locally by /dev-brain:save Step 4 before every PR.
+      # The tools live in the public dev-brain plugin (scripts/plan_lint.py,
+      # scripts/docs/*). plan-lint-ci.sh fetches exactly the commit this
+      # repository pins in .claude/settings.json (no token), verifies the SHA
+      # and runs them; a missing pin, a failed fetch or a mismatch is RED.
       - name: Plan lint (when the plans change)
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -114,7 +117,7 @@ jobs:
             echo "No plan files touched; plan lint not needed."
             exit 0
           fi
-          bash .github/scripts/plan-lint-ci.sh
+          bash .github/scripts/plan-lint-ci.sh plans
 
   locked-core:
     name: Locked Core Check

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# check-conf.sh [<consumer root>]: validate a consumer's .claude/guard.conf
+# against the plugin that will read it. Run by the consumer's CI (through
+# .github/scripts/plan-lint-ci.sh) with the pinned plugin, and by hand.
+#   - the file parses and names the keys the guards need (GUARD_EXPECTED_ROW);
+#   - every GUARD_STOP_COMPONENT has a DIR that exists;
+#   - every GUARD_MUST_PASS rule's paths can be read (a literal ERE, or a
+#     @workflow:VAR reference that resolves in this checkout);
+#   - every ERE compiles.
+# Exit 0 = valid; 1 = problems (listed); 2 = usage.
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=../lib/guard.sh
+. "$HERE/../lib/guard.sh"
+ROOT=${1:-$(git rev-parse --show-toplevel 2>/dev/null)} || { echo "check-conf: run inside the consumer or pass its root" >&2; exit 2; }
+ROOT=$(cd "$ROOT" && pwd -P)
+guard_load_conf "$ROOT"
+PROBLEMS=0
+problem() { echo "check-conf: $1"; PROBLEMS=$((PROBLEMS + 1)); }
+ere_ok() { printf '' | grep -qE -- "$1" 2>/dev/null; [ $? -ne 2 ]; }
+
+if [ -z "${GUARD_CONF:-}" ]; then
+  problem "no .claude/guard.conf in $ROOT (copy the plugin's hooks/guard.conf.example)"
+else
+  echo "check-conf: $GUARD_CONF"
+  [ -n "$(guard_expected_rows)" ] || problem "GUARD_EXPECTED_ROW is unset: wait-green.sh can never certify a PR"
+  for v in GUARD_LOCKED_PATHS_ERE GUARD_LOCKED_BASENAMES_ERE GUARD_EXTRA_APPROVAL_PATHS_ERE GUARD_RELEASE_TAG_ERE GUARD_THEIRS_FILES_ERE GUARD_TEST_PATH_ERE GUARD_TEST_FILE_TEXT_ERE GUARD_SCOPE_ALWAYS_ERE; do
+    val=${!v}
+    [ -z "$val" ] || ere_ok "$val" || problem "$v is not a valid ERE: $val"
+  done
+  for c in $(guard_components); do
+    d=$(guard_component "$c" DIR)
+    [ -n "$d" ] || { problem "GUARD_STOP_${c}_DIR is unset"; continue; }
+    [ -d "$ROOT/$d" ] || problem "GUARD_STOP_${c}_DIR=$d does not exist in $ROOT"
+    for k in TOUCH_ERE LINT_ERE DEPS_ERE FORMAT_ERE SCOPE_ERE; do
+      val=$(guard_component "$c" "$k"); [ -z "$val" ] || ere_ok "$val" || problem "GUARD_STOP_${c}_$k is not a valid ERE: $val"
+    done
+  done
+  while IFS= read -r rule; do
+    [ -n "$rule" ] || continue
+    case $rule in *'=>'*) ;; *) problem "GUARD_MUST_PASS has no '=>': $rule"; continue ;; esac
+    lhs=$(printf '%s' "${rule%%=>*}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+    if ! re=$(guard_rule_paths_ere "$ROOT" "$lhs"); then problem "GUARD_MUST_PASS paths cannot be read: $lhs"
+    elif ! ere_ok "$re"; then problem "GUARD_MUST_PASS paths are not a valid ERE: $lhs -> $re"; fi
+  done < <(guard_conf_all GUARD_MUST_PASS)
+fi
+if [ "$PROBLEMS" -eq 0 ]; then echo "check-conf: OK"; exit 0; fi
+echo "check-conf: $PROBLEMS problem(s)"; exit 1
