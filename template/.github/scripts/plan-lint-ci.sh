@@ -1,75 +1,89 @@
 #!/usr/bin/env bash
-# Plan lint for CI (locked-core.yml "Plan lint (when the plans change)").
+# plan-lint-ci.sh [guards|plans|all]: run the dev-brain checks on CI, from the
+# plugin version this repository PINS.
 #
-# The plan tools live in the dev-brain plugin, not in this repository:
-#   <plugin>/scripts/plan_lint.py                  every plan.json against its stories and bugs
-#   <plugin>/scripts/docs/prisma_to_mermaid.py     the generated ER/enum blocks of the database doc
-#   <plugin>/scripts/docs/openapi_to_table.py      the generated endpoint table of the API contract doc
-# A private plugin needs a token that CI does not have, so the plugin is
-# usually NOT on the runner. Then this script prints a ::warning:: and exits
-# 0: the lint is still enforced locally, by /dev-brain:save Step 4, before
-# every PR. When the plugin IS available (an operator's self-hosted runner,
-# a checkout next to this one, or DEV_BRAIN_ROOT set in the workflow env),
-# the lint and the generator checks run here and a failure fails the job.
+# The tools and the guard hooks live in the public dev-brain repository, not
+# here. This script reads the pin from .claude/settings.json
+# (extraKnownMarketplaces.dev-brain.source.ref, a full 40-character commit
+# SHA), fetches exactly that commit from https://github.com/grace188031/dev-brain
+# with no token (git init + fetch --depth 1 <sha>), verifies that
+# `git rev-parse HEAD` equals the pin, and runs against THIS checkout:
+#   guards: the plugin's hook self-tests (hooks/tests/run-all.sh), this
+#           repository's .claude/guard.conf validated by the pinned plugin
+#           (hooks/tests/check-conf.sh), and the command pins
+#           (scripts/ci/tests/autopilot-pins.sh with CONSUMER_ROOT=.)
+#   plans:  plan_lint.py over every plan in plan_sync/board.config.json, and
+#           the doc generators' --check / --offline-check when the config
+#           enables them (generators.schema, generators.apiDir)
+#   all:    both (the default)
+# A missing or malformed pin, a failed fetch or a SHA mismatch is RED: this
+# gate never degrades to a warning. DEV_BRAIN_URL overrides the repository URL
+# (the self-test points it at a local bare repository); DEV_BRAIN_SETTINGS the
+# settings file; DEV_BRAIN_ROOT skips the fetch and uses a checkout (local runs).
 #
-# Where the plugin is looked for, in order:
-#   1. $DEV_BRAIN_ROOT (when set)
-#   2. $HOME/.claude/plugins/cache/*/dev-brain*       (Claude Code's plugin cache,
-#      the newest cached version when several are present)
-#   3. ../dev-brain                                   (a sibling checkout)
-# The generator checks run only when plan_sync/board.config.json has a
-# `generators` block (the plugin's load_config() defaults every key, but a
-# project that never configured a schema or an API app has nothing to check);
-# `schema` enables prisma_to_mermaid --check, `apiDir` enables
-# openapi_to_table --offline-check.
-#
-# Usage: bash .github/scripts/plan-lint-ci.sh        (from the repository root)
+# Usage: bash .github/scripts/plan-lint-ci.sh [guards|plans|all]   (from the repo root)
 set -uo pipefail
 
+MODE=${1:-all}
+case $MODE in guards|plans|all) ;; *) echo "usage: plan-lint-ci.sh [guards|plans|all]" >&2; exit 2 ;; esac
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 CONFIG="$ROOT/plan_sync/board.config.json"
+SETTINGS=${DEV_BRAIN_SETTINGS:-$ROOT/.claude/settings.json}
+URL=${DEV_BRAIN_URL:-https://github.com/grace188031/dev-brain}
 
-find_plugin() {
-  local candidate
-  if [ -n "${DEV_BRAIN_ROOT:-}" ]; then
-    if [ -f "$DEV_BRAIN_ROOT/scripts/plan_lint.py" ]; then
-      printf '%s\n' "$DEV_BRAIN_ROOT"
-      return 0
-    fi
-    echo "::warning::DEV_BRAIN_ROOT=$DEV_BRAIN_ROOT has no scripts/plan_lint.py; looking elsewhere." >&2
+# ── the pin ──
+if [ -n "${DEV_BRAIN_ROOT:-}" ]; then
+  PLUGIN=$(cd "$DEV_BRAIN_ROOT" 2>/dev/null && pwd -P) || { echo "::error::DEV_BRAIN_ROOT=$DEV_BRAIN_ROOT is not a directory."; exit 1; }
+  [ -f "$PLUGIN/scripts/plan_lint.py" ] || { echo "::error::DEV_BRAIN_ROOT=$DEV_BRAIN_ROOT is not a dev-brain checkout."; exit 1; }
+  echo "dev-brain: using the local checkout $PLUGIN (DEV_BRAIN_ROOT; the pin is not checked)"
+else
+  [ -f "$SETTINGS" ] || { echo "::error::$SETTINGS is missing; the dev-brain plugin must be declared and pinned there."; exit 1; }
+  PIN=$(jq -r '.extraKnownMarketplaces["dev-brain"].source.ref // empty' "$SETTINGS" 2>/dev/null) || { echo "::error::$SETTINGS is not valid JSON."; exit 1; }
+  if ! [[ $PIN =~ ^[0-9a-f]{40}$ ]]; then
+    echo "::error::the dev-brain pin must be a full 40-character lowercase commit SHA (extraKnownMarketplaces.dev-brain.source.ref in $SETTINGS); got '${PIN:-missing}'. A branch, 'latest' or a tag can move."
+    exit 1
   fi
-  # The cache holds <marketplace>/<plugin>/<version>/; take the newest version.
-  # shellcheck disable=SC2045  # newest version first; plugin cache paths carry no spaces
-  for candidate in $(ls -td "${HOME:-/nonexistent}"/.claude/plugins/cache/*/dev-brain*/*/ "${HOME:-/nonexistent}"/.claude/plugins/cache/*/dev-brain*/ 2>/dev/null); do
-    if [ -f "$candidate/scripts/plan_lint.py" ]; then
-      printf '%s\n' "${candidate%/}"
-      return 0
-    fi
-  done
-  candidate="$ROOT/../dev-brain"
-  if [ -f "$candidate/scripts/plan_lint.py" ]; then
-    printf '%s\n' "$(cd "$candidate" && pwd)"
-    return 0
+  PLUGIN=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dev-brain.XXXXXX")
+  trap 'rm -rf "$PLUGIN"' EXIT
+  echo "dev-brain: fetching $PIN from $URL"
+  if ! git -C "$PLUGIN" init -q || ! git -C "$PLUGIN" fetch -q --depth 1 "$URL" "$PIN" || ! git -C "$PLUGIN" -c advice.detachedHead=false checkout -q FETCH_HEAD; then
+    echo "::error::could not fetch commit $PIN from $URL (is the repository public and the commit on it?). Fail closed."
+    exit 1
   fi
-  return 1
-}
-
-if ! PLUGIN=$(find_plugin); then
-  echo "::warning::dev-brain plugin not available on this runner; plan lint runs locally in /dev-brain:save Step 4"
-  exit 0
+  HEAD=$(git -C "$PLUGIN" rev-parse HEAD)
+  if [ "$HEAD" != "$PIN" ]; then
+    echo "::error::fetched $HEAD but the pin is $PIN. Fail closed."
+    exit 1
+  fi
+  echo "dev-brain: $HEAD verified"
 fi
-echo "dev-brain plugin: $PLUGIN"
-
-if [ ! -f "$CONFIG" ]; then
-  echo "::error::plan_sync/board.config.json is missing; every consumer of dev-brain needs it (see the plugin's CONTRIBUTING.md)."
-  exit 1
-fi
+[ -f "$PLUGIN/scripts/plan_lint.py" ] || { echo "::error::the pinned dev-brain commit has no scripts/plan_lint.py."; exit 1; }
+chmod +x "$PLUGIN"/hooks/*.sh "$PLUGIN"/hooks/tests/*.sh "$PLUGIN"/scripts/ci/*.sh "$PLUGIN"/scripts/ci/tests/*.sh 2>/dev/null || true
+# The hook self-tests commit in throwaway repos; a runner has no identity.
+git config --global user.email >/dev/null 2>&1 || git config --global user.email ci@example.invalid
+git config --global user.name >/dev/null 2>&1 || git config --global user.name ci
 
 rc=0
-python3 "$PLUGIN/scripts/plan_lint.py" --root "$ROOT" || rc=1
+if [ "$MODE" = guards ] || [ "$MODE" = all ]; then
+  # The consumer's configuration first: an invalid guard.conf makes the rest moot,
+  # and the full hook suite takes minutes.
+  echo "== this repository's .claude/guard.conf, read by the pinned plugin"
+  bash "$PLUGIN/hooks/tests/check-conf.sh" "$ROOT" || { echo "::error::.claude/guard.conf is not valid for the pinned plugin; fix it before the hook self-tests run."; exit 1; }
+  echo "== dev-brain hook self-tests"
+  bash "$PLUGIN/hooks/tests/run-all.sh" || { echo "::error::the pinned plugin's hook self-tests failed."; rc=1; }
+  echo "== command pins against this repository"
+  CONSUMER_ROOT="$ROOT" bash "$PLUGIN/scripts/ci/tests/autopilot-pins.sh" || { echo "::error::the command pins failed."; rc=1; }
+fi
 
-# Generator checks: only what the config enables.
-GENS=$(python3 - "$CONFIG" <<'PY'
+if [ "$MODE" = plans ] || [ "$MODE" = all ]; then
+  if [ ! -f "$CONFIG" ]; then
+    echo "::error::plan_sync/board.config.json is missing; every consumer of dev-brain needs it (see the plugin's CONTRIBUTING.md)."
+    exit 1
+  fi
+  echo "== plan lint"
+  python3 "$PLUGIN/scripts/plan_lint.py" --root "$ROOT" || rc=1
+  # Generator checks: only what the config enables.
+  GENS=$(python3 - "$CONFIG" <<'PY'
 import json, sys
 try:
     cfg = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -87,43 +101,26 @@ if gens.get("apiDir"):
     flags.append("api")
 print(" ".join(flags) or "empty")
 PY
-)
-case "$GENS" in
-  error*)
-    echo "::error::plan_sync/board.config.json: ${GENS#error }"
-    rc=1
-    ;;
-  none)
-    echo "::notice::plan_sync/board.config.json has no \`generators\` block; the generated-doc checks are skipped."
-    ;;
-  empty)
-    echo "::notice::\`generators\` sets neither \`schema\` nor \`apiDir\`; the generated-doc checks are skipped."
-    ;;
-  *)
-    for g in $GENS; do
-      case "$g" in
-        schema)
-          TOOL="$PLUGIN/scripts/docs/prisma_to_mermaid.py"
-          if [ -f "$TOOL" ]; then
-            python3 "$TOOL" --root "$ROOT" --check || { echo "::error::the database doc's generated blocks are stale: run python3 $TOOL and commit the doc (never edit inside its generated markers)."; rc=1; }
-          else
-            echo "::notice::$TOOL is not in this plugin version; the database doc check is skipped."
-          fi
-          ;;
-        api)
-          TOOL="$PLUGIN/scripts/docs/openapi_to_table.py"
-          if [ -f "$TOOL" ]; then
-            python3 "$TOOL" --root "$ROOT" --offline-check || { echo "::error::the API contract doc's generated block is stale: run python3 $TOOL with the API's interpreter and commit the doc (never edit inside its generated markers)."; rc=1; }
-          else
-            echo "::notice::$TOOL is not in this plugin version; the API contract doc check is skipped."
-          fi
-          ;;
-      esac
-    done
-    ;;
-esac
+  )
+  case "$GENS" in
+    error*) echo "::error::plan_sync/board.config.json: ${GENS#error }"; rc=1 ;;
+    none) echo "::notice::plan_sync/board.config.json has no \`generators\` block; the generated-doc checks are skipped." ;;
+    empty) echo "::notice::\`generators\` sets neither \`schema\` nor \`apiDir\`; the generated-doc checks are skipped." ;;
+    *)
+      for g in $GENS; do
+        case "$g" in
+          schema)
+            TOOL="$PLUGIN/scripts/docs/prisma_to_mermaid.py"
+            python3 "$TOOL" --root "$ROOT" --check || { echo "::error::the database doc's generated blocks are stale: run python3 \${CLAUDE_PLUGIN_ROOT}/scripts/docs/prisma_to_mermaid.py and commit the doc (never edit inside its generated markers)."; rc=1; } ;;
+          api)
+            TOOL="$PLUGIN/scripts/docs/openapi_to_table.py"
+            python3 "$TOOL" --root "$ROOT" --offline-check || { echo "::error::the API contract doc's generated block is stale: run python3 \${CLAUDE_PLUGIN_ROOT}/scripts/docs/openapi_to_table.py with the API's interpreter and commit the doc (never edit inside its generated markers)."; rc=1; } ;;
+        esac
+      done ;;
+  esac
+fi
 
 if [ "$rc" -ne 0 ]; then
-  echo "::error::plan lint failed; run python3 <plugin>/scripts/plan_lint.py --details locally (or /dev-brain:save Step 4)."
+  echo "::error::dev-brain checks failed (mode $MODE); run them locally with DEV_BRAIN_ROOT=<plugin checkout> bash .github/scripts/plan-lint-ci.sh $MODE"
 fi
 exit "$rc"

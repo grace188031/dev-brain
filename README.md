@@ -19,6 +19,10 @@ guard, command and lesson, enforced by hooks and CI rather than remembered.
 | Scripts | `scripts/` | `ci/wait-green.sh` (waits for a PR's required rows, writes the GREEN marker), `ci/sync-brain.sh` (refreshes the consumer files GitHub cannot load from a plugin), `plan_lint.py`, `plan_migrate.py`, `plan_board.py`, `docs/prisma_to_mermaid.py`, `docs/openapi_to_table.py`, all stdlib. |
 | Template | `template/` | What `sync-brain.sh` copies into a consumer: the CI workflows and scripts, `dependabot.yml`, `requirements-ci.txt`, `.semgrepignore`, the always-on rules `merge-gates.md` and `consoles.md`, and the CLAUDE.md core. |
 
+This repository is public: it holds no secrets, no credentials and no project data (a history
+scan with gitleaks and the contract test ran before it was opened), and consumers pin a full
+40-character commit SHA, never a branch or a tag.
+
 Nothing in the plugin names one project. A test (`scripts/ci/tests/test-literals.sh`) fails the
 build on any app path, vendor fact, account id or private URL; `CONTRIBUTING.md` is the contract.
 

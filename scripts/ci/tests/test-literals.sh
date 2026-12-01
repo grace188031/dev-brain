@@ -69,6 +69,11 @@ for f in template/.github/workflows/*.yml template/.github/dependabot.yml templa
 done
 report "$H" "template workflows and CI files keep app paths inside sync-brain:keep blocks" "template literal outside a keep block"
 
+# 4b. nothing sync-brain copies into a consumer's .claude/ names a hook file: the consumer
+# acceptance test `git grep -l on-pre-bash .claude/` must return nothing.
+H=$(grep -rnE 'on-(pre-bash|pre-edit|stop|board|edit|notify|pre-compact|session-start)(\.sh)?' template/.claude template/CLAUDE.core.md 2>/dev/null || true)
+report "$H" "no synced consumer file names a hook script (git grep -l on-pre-bash .claude/ stays empty)" "a hook file name in a synced consumer file"
+
 # 5. the agents: the per-user ownership check is unconditional (story-53-4 Security Checklist)
 if grep -q 'ALWAYS' agents/security-reviewer.md && grep -qiE 'never skip \(a\) because \(b\) does not apply' agents/security-reviewer.md && grep -qiE 'tenant module' agents/security-reviewer.md; then
   ok "security-reviewer: ownership (userId from the verified session) is an unconditional P0; only the tenant half is conditional"
