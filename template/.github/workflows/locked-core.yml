@@ -43,48 +43,37 @@ jobs:
   # own runner. They execute the PR's code, and in the label job's runner that
   # code could rewrite origin/<base> or $GITHUB_PATH and fool the label gate
   # (#1872 review). The label job only reads this job's result.
-  #
-  # The guard hooks themselves live in the dev-brain plugin, so their
-  # self-tests (hooks/tests/run-all.sh) run in dev-brain's own CI, not here;
-  # the same goes for the autopilot allow-list pins (scripts/ci/tests/
-  # autopilot-pins.sh moved there with the command). What runs here is the
-  # self-test of the CI scripts this repository still owns.
   guard-self-tests:
     name: Guard self-tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    outputs:
+      # The first step that failed, named by the final step; Locked Core Check
+      # repeats it so the red row says which step to look at.
+      failed_step: ${{ steps.report.outputs.failed }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Run when the PR touches anything the self-tests test or read: the
-      # guard configuration and the plugin pin (.claude/), CLAUDE.md, the
-      # workflows (FRONTEND_RE / BACKEND_RE, LOCKED_RE) and their scripts.
-      - name: Guard self-tests (when guards or what they read change)
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          set -uo pipefail
-          if ! CHANGED=$(git -c core.quotepath=off diff --no-renames --name-only "origin/$BASE_REF...HEAD"); then
-            echo "::error::Could not diff against origin/$BASE_REF."
-            exit 1
-          fi
-          GUARDED=$(grep -E '^\.claude/|^scripts/ci/|^CLAUDE\.md$|^\.github/workflows/|^\.github/scripts/' <<< "$CHANGED" || true)
-          if [ -z "$GUARDED" ]; then
-            echo "No guard files touched; self-tests not needed."
-            exit 0
-          fi
-          printf 'Guard files touched:\n%s\n' "$GUARDED"
-          rc=0
-          bash .github/scripts/test-detect-changes.sh || rc=1
-          # The pinned dev-brain plugin (public; the pin is a full commit SHA in
-          # .claude/settings.json): its hook self-tests, this repository's
-          # .claude/guard.conf validated by that version, and the command pins.
-          # A missing pin, a failed fetch or a SHA mismatch is RED.
-          bash .github/scripts/plan-lint-ci.sh guards || rc=1
-          exit "$rc"
+
+      # ORDER MATTERS (IELTS reviews of #1986): the pinned plugin is fetched and
+      # verified FIRST, then the plugin-only checks run, and only then any
+      # code this repository owns (test-detect-changes.sh, the project's own
+      # self-tests in the `guard-tests` keep block). A pull_request workflow
+      # runs the PR branch's files, so unlocked PR code that ran earlier could
+      # rewrite the script or the pin in the runner checkout before the check.
+      #
+      # One fetch per job: `fetch` reads the pin from .claude/settings.json (a
+      # full commit SHA; the entry must name the public dev-brain repository
+      # with autoUpdate false), fetches exactly that commit with no token (3
+      # tries), verifies the SHA and that the commit is on dev-brain's main (a
+      # commit that exists only on a fork or a pull-request ref is RED), and
+      # appends DEV_BRAIN_ROOT=<dir> to $GITHUB_ENV for the steps below.
+      - name: Fetch and verify the pinned dev-brain plugin
+        id: fetch
+        run: bash .github/scripts/plan-lint-ci.sh fetch
 
       # story-56-9: every plan.json is the schema index (story-56-4), so a PR
       # that leaves a plan off the schema, or a story/bug/epic doc out of step
@@ -92,19 +81,17 @@ jobs:
       # of the database and API contract docs must be current. It lives in this
       # job because the job starts on every PR and skips at step level
       # (story-58-9), and Locked Core Check (required) needs it to succeed: no
-      # new required row, no protection edit.
-      #
-      # The tools live in the public dev-brain plugin (scripts/plan_lint.py,
-      # scripts/docs/*). plan-lint-ci.sh fetches exactly the commit this
-      # repository pins in .claude/settings.json (no token), verifies the SHA
-      # and runs them; a missing pin, a failed fetch or a mismatch is RED.
+      # new required row, no protection edit. It runs BEFORE the guard step
+      # because that step runs project-owned code; this one runs only the
+      # verified plugin (scripts/plan_lint.py, scripts/docs/*).
       - name: Plan lint (when the plans change)
+        id: plans
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
           set -uo pipefail
           if ! CHANGED=$(git -c core.quotepath=off diff --no-renames --name-only "origin/$BASE_REF...HEAD"); then
-            echo "::error::Could not diff against origin/$BASE_REF."
+            echo "::error::Plan lint: could not diff against origin/$BASE_REF."
             exit 1
           fi
           # sync-brain:keep plan-lint-paths
@@ -117,7 +104,59 @@ jobs:
             echo "No plan files touched; plan lint not needed."
             exit 0
           fi
-          bash .github/scripts/plan-lint-ci.sh plans
+          bash .github/scripts/plan-lint-ci.sh plans || { echo "::error::Plan lint step failed (see the plan_lint / generator output above)."; exit 1; }
+
+      # Run when the PR touches anything the self-tests test or read: the
+      # guard configuration and the plugin pin (.claude/), CLAUDE.md, the
+      # workflows (FRONTEND_RE / BACKEND_RE, LOCKED_RE) and their scripts.
+      # story-58-2 part B2: in its own job, on its own runner, because it
+      # executes the PR's code; the label job only reads this job's result.
+      - name: Guard self-tests (when guards or what they read change)
+        id: guards
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -uo pipefail
+          if ! CHANGED=$(git -c core.quotepath=off diff --no-renames --name-only "origin/$BASE_REF...HEAD"); then
+            echo "::error::Guard self-tests: could not diff against origin/$BASE_REF."
+            exit 1
+          fi
+          GUARDED=$(grep -E '^\.claude/|^scripts/ci/|^CLAUDE\.md$|^\.github/workflows/|^\.github/scripts/' <<< "$CHANGED" || true)
+          if [ -z "$GUARDED" ]; then
+            echo "No guard files touched; self-tests not needed."
+            exit 0
+          fi
+          printf 'Guard files touched:\n%s\n' "$GUARDED"
+          rc=0
+          # 1. The verified plugin only: its hook self-tests, this repository's
+          #    .claude/guard.conf validated by that version, and the command pins.
+          bash .github/scripts/plan-lint-ci.sh guards || rc=1
+          # 2. The synced CI scripts' own self-tests (project checkout).
+          bash .github/scripts/test-detect-changes.sh || rc=1
+          bash .github/scripts/tests/test-plan-lint-ci.sh || rc=1
+          # 3. This project's own extra self-tests, last.
+          # sync-brain:keep guard-tests
+          # For example a test of the project's fail-closed check that denies
+          # a merge while the plugin's guards-loaded marker is absent:
+          #   bash .claude/scripts/tests/test-brain-guard.sh || rc=1
+          # sync-brain:end guard-tests
+          [ "$rc" -eq 0 ] || echo "::error::Guard self-tests step failed (see the FAIL lines above)."
+          exit "$rc"
+
+      - name: Name the failed step
+        id: report
+        if: always()
+        env:
+          FETCH: ${{ steps.fetch.outcome }}
+          PLANS: ${{ steps.plans.outcome }}
+          GUARDS: ${{ steps.guards.outcome }}
+        run: |
+          failed=""
+          [ "$FETCH" = failure ] && failed="Fetch and verify the pinned dev-brain plugin"
+          [ -z "$failed" ] && [ "$PLANS" = failure ] && failed="Plan lint"
+          [ -z "$failed" ] && [ "$GUARDS" = failure ] && failed="Guard self-tests"
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          [ -z "$failed" ] && echo "All steps passed." || echo "Failed step: $failed"
 
   locked-core:
     name: Locked Core Check
@@ -132,9 +171,10 @@ jobs:
       - name: Guard self-tests result
         env:
           SELF_TESTS: ${{ needs.guard-self-tests.result }}
+          FAILED_STEP: ${{ needs.guard-self-tests.outputs.failed_step }}
         run: |
           if [ "$SELF_TESTS" != success ]; then
-            echo "::error::Guard self-tests job: $SELF_TESTS. Fix the self-tests first (see the Guard self-tests job)."
+            echo "::error::Guard self-tests job: $SELF_TESTS; failed step: ${FAILED_STEP:-unknown (cancelled, or the job did not start)}. Open that step of the Guard self-tests job."
             exit 1
           fi
           echo "Guard self-tests job: success."
