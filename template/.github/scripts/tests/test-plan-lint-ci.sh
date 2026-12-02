@@ -1,31 +1,43 @@
 #!/usr/bin/env bash
 # Self-test for .github/scripts/plan-lint-ci.sh: the pin is read from
-# .claude/settings.json, exactly that commit is fetched (from a local bare
-# repository standing in for GitHub) and verified, and a bad pin, a missing
-# settings file or a failed fetch is RED. Runs from the dev-brain checkout (the
-# plugin under test is this checkout) or from a consumer that has one next to it.
+# .claude/settings.json, the marketplace entry is checked against the
+# repository URL, exactly that commit is fetched (from a local bare repository
+# standing in for GitHub), verified and required to be on main, and every
+# fail-closed path is RED: a missing or malformed pin, a wrong source, repo or
+# autoUpdate, a failed fetch, a SHA mismatch, a pin that exists only on a side
+# ref, an empty or crashed generator helper. No network: the only remote is the
+# bare repository built here, and the GitHub-URL cases fail before any fetch.
+# Runs from the dev-brain checkout (the plugin under test is this checkout),
+# or from a consumer whose Guard self-tests step ran `plan-lint-ci.sh fetch`
+# first (DEV_BRAIN_ROOT is then the pinned plugin), or with DEV_BRAIN_TEST_PLUGIN.
 # shellcheck disable=SC2016  # check expressions are eval'd later
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 SCRIPT="$HERE/../plan-lint-ci.sh"
-# The plugin under test: this checkout when the test runs inside dev-brain,
-# else DEV_BRAIN_TEST_PLUGIN.
-PLUGIN=${DEV_BRAIN_TEST_PLUGIN:-$(cd "$HERE/../../../.." && pwd -P)}
-[ -f "$PLUGIN/scripts/plan_lint.py" ] || { echo "SKIP  no dev-brain checkout to test against (set DEV_BRAIN_TEST_PLUGIN)"; echo "SUMMARY $(basename "$0") pass=0 fail=0"; exit 0; }
+PLUGIN=${DEV_BRAIN_TEST_PLUGIN:-${DEV_BRAIN_ROOT:-$(cd "$HERE/../../../.." && pwd -P)}}
+[ -f "$PLUGIN/scripts/plan_lint.py" ] || { echo "SKIP  no dev-brain checkout to test against (set DEV_BRAIN_TEST_PLUGIN or run plan-lint-ci.sh fetch first)"; echo "SUMMARY $(basename "$0") pass=0 fail=0"; exit 0; }
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/plan-lint-ci-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 check() { if eval "$2"; then PASS=$((PASS + 1)); echo "PASS  $1"; else FAIL=$((FAIL + 1)); echo "FAIL  $1  (rc=$RC ${3:-})"; fi; }
 g() { git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.email=t@example.invalid -c user.name=t "$@"; }
 
-# A bare "GitHub" holding the plugin's current tree as one commit.
+# A bare "GitHub" holding the plugin's current tree as one commit on main, an
+# older commit behind it (a valid older pin), and a commit that exists only on
+# a pull-request ref (a fork's or an unmerged PR's code).
 BARE="$TMP/dev-brain.git"; g init -q --bare "$BARE"
 WORK="$TMP/work"; mkdir -p "$WORK"
 # Tracked and untracked (not ignored) files, so a change under test is in the stand-in too.
 (cd "$PLUGIN" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - 2>/dev/null) | (cd "$WORK" && tar -xf -)
-g -C "$WORK" init -q -b main && g -C "$WORK" add -A && g -C "$WORK" commit -q -m plugin
-g -C "$WORK" push -q "$BARE" main
+g -C "$WORK" init -q -b main && g -C "$WORK" add -A && g -C "$WORK" commit -q -m plugin-old
+OLD_PIN=$(g -C "$WORK" rev-parse HEAD)
+echo "# v-next" >> "$WORK/CONTRIBUTING.md" && g -C "$WORK" commit -qam plugin
 PIN=$(g -C "$WORK" rev-parse HEAD)
+g -C "$WORK" checkout -q -b side "$OLD_PIN" && echo "unreviewed" > "$WORK/UNREVIEWED.md" && g -C "$WORK" add -A && g -C "$WORK" commit -qm side
+SIDE_PIN=$(g -C "$WORK" rev-parse HEAD)
+g -C "$WORK" checkout -q main
+g -C "$WORK" push -q "$BARE" main "side:refs/pull/1/head"
+g -C "$WORK" branch -q -D side
 
 # A consumer: the plugin's fixture consumer plus a guard.conf and a settings pin.
 C="$TMP/consumer"; mkdir -p "$C/.claude"
@@ -36,18 +48,50 @@ mkdir -p "$C/frontend/app" "$C/backend/apps/python-api" "$C/.github/workflows"
 printf "name: Frontend CI\n# FRONTEND_RE='^frontend/'\n" > "$C/.github/workflows/ci.yml"
 printf "name: Backend CI\n# BACKEND_RE='^backend/'\n" > "$C/.github/workflows/backend-ci.yml"
 printf "name: Locked Core\n# LOCKED_RE='^frontend/app/lib/auth\\\\.ts$'\n" > "$C/.github/workflows/locked-core.yml"
-settings() { printf '{"extraKnownMarketplaces":{"dev-brain":{"source":{"source":"github","repo":"grace188031/dev-brain","ref":"%s"}}},"enabledPlugins":{"dev-brain@dev-brain":true}}\n' "$1" > "$C/.claude/settings.json"; }
+# settings <ref> [source] [repo-or-url] [autoUpdate json]: the local bare repo
+# is a "git" source with its url; the GitHub cases use "github" + "owner/repo".
+settings() {
+  local src=${2:-git} key=repo auto=${4:-false}
+  [ "$src" = git ] && key=url
+  printf '{"extraKnownMarketplaces":{"dev-brain":{"source":{"source":"%s","%s":"%s","ref":"%s"},"autoUpdate":%s}},"enabledPlugins":{"dev-brain@dev-brain":true}}\n' "$src" "$key" "${3:-$BARE}" "$1" "$auto" > "$C/.claude/settings.json"
+}
 settings "$PIN"
 g -C "$C" init -q && g -C "$C" add -A && g -C "$C" commit -q -m consumer
 
-run() { OUT=$(cd "$C" && HOME="$TMP/home" DEV_BRAIN_URL="$BARE" bash "$SCRIPT" "$@" 2>&1); RC=$?; }
 mkdir -p "$TMP/home"
+# run [mode...]: against the bare repository, no backoff, never a pre-set DEV_BRAIN_ROOT.
+run() { OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" "$@" 2>&1); RC=$?; }
+# run_gh [mode...]: against the default GitHub URL; every case using it must
+# fail before the fetch (a wrong entry, or a correct entry with a branch ref).
+run_gh() { OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV HOME="$TMP/home" DEV_BRAIN_FETCH_TRIES=1 DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" "$@" 2>&1); RC=$?; }
 
+echo "## the happy paths"
 run plans
-check "plans: the pinned commit is fetched, verified and plan_lint runs (TOTAL 0)" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "dev-brain: $PIN verified" && printf "%s" "$OUT" | grep -qE "TOTAL[[:space:]]+0"' "$(printf '%s' "$OUT" | tail -3)"
+check "plans: the pinned commit is fetched, verified, on main, and plan_lint runs (TOTAL 0)" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "dev-brain: $PIN verified (on main)" && printf "%s" "$OUT" | grep -qE "TOTAL[[:space:]]+0"' "$(printf '%s' "$OUT" | tail -3)"
+settings "$OLD_PIN"
+run plans
+check "an older commit on main is a valid pin" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "$OLD_PIN verified (on main)"' "$(printf '%s' "$OUT" | grep -E 'error' | head -2)"
+settings "$PIN"
 run guards
-check "guards: hook self-tests, check-conf and the command pins run from the pinned plugin" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "TOTAL pass=" && printf "%s" "$OUT" | grep -q "check-conf: OK" && printf "%s" "$OUT" | grep -q "SUMMARY autopilot-pins.sh"' "$(printf '%s' "$OUT" | grep -E 'FAIL|error' | head -3)"
+check "guards: check-conf, the hook self-tests and the command pins run from the pinned plugin" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "TOTAL pass=" && printf "%s" "$OUT" | grep -q "check-conf: OK" && printf "%s" "$OUT" | grep -q "SUMMARY autopilot-pins.sh"' "$(printf '%s' "$OUT" | grep -E 'FAIL|error' | head -3)"
+check "guards leaves no global git identity behind" '[ ! -f "$TMP/home/.gitconfig" ]'
 
+echo "## fetch mode: one fetch per job"
+ENVF="$TMP/github.env"; : > "$ENVF"
+OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 GITHUB_ENV="$ENVF" bash "$SCRIPT" fetch 2>&1); RC=$?
+FETCHED=$(sed -n 's/^DEV_BRAIN_ROOT=//p' "$ENVF")
+check "fetch: verifies the pin and appends DEV_BRAIN_ROOT=<dir> to \$GITHUB_ENV" '[ "$RC" -eq 0 ] && [ -n "$FETCHED" ] && [ -d "$FETCHED" ] && [ "$(git -C "$FETCHED" rev-parse HEAD)" = "$PIN" ]' "$(printf '%s' "$OUT" | tail -2)"
+check "fetch: the clone's scripts are executable (chmod inside the clone only)" '[ -x "$FETCHED/hooks/on-stop.sh" ]'
+OUT=$(cd "$C" && HOME="$TMP/home" DEV_BRAIN_URL="$TMP/nowhere.git" DEV_BRAIN_ROOT="$FETCHED" bash "$SCRIPT" plans 2>&1); RC=$?
+check "plans with DEV_BRAIN_ROOT reuses the clone and does not fetch again (the URL is unreachable here)" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "reusing " && ! printf "%s" "$OUT" | grep -q "fetching"' "$(printf '%s' "$OUT" | grep error | head -2)"
+OUT=$(cd "$C" && HOME="$TMP/home" DEV_BRAIN_URL="$TMP/nowhere.git" DEV_BRAIN_ROOT="$FETCHED" bash "$SCRIPT" fetch 2>&1); RC=$?
+check "fetch with DEV_BRAIN_ROOT already set is a no-op" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "nothing to fetch"'
+rm -rf "$FETCHED"
+OUT=$(cd "$C" && env -u GITHUB_ENV HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" fetch 2>&1); RC=$?
+check "fetch without \$GITHUB_ENV prints the DEV_BRAIN_ROOT to use" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "DEV_BRAIN_ROOT="'
+rm -rf "$(printf '%s' "$OUT" | sed -n 's/.*DEV_BRAIN_ROOT=\([^ ]*\).*/\1/p' | tail -1)"
+
+echo "## the pin"
 settings "main"
 run plans
 check "a branch name as the pin is RED" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "full 40-character"'
@@ -59,7 +103,12 @@ run plans
 check "latest as the pin is RED" '[ "$RC" -eq 1 ]'
 settings "$(printf '%040d' 0)"
 run plans
-check "a well-formed SHA that is not on the repository is RED (failed fetch)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "could not fetch"'
+check "a well-formed SHA that is not on the repository is RED after 3 tries (failed fetch)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "could not fetch commit" && printf "%s" "$OUT" | grep -q "try 1/3" && printf "%s" "$OUT" | grep -q "try 2/3" && ! printf "%s" "$OUT" | grep -q "try 3/3"' "$(printf '%s' "$OUT" | tail -2)"
+settings "$SIDE_PIN"
+run plans
+check "a commit that exists only on a pull-request ref is RED (not on main)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "is not on its main branch"' "$(printf '%s' "$OUT" | tail -2)"
+run guards
+check "... in guards mode too, before any test runs" '[ "$RC" -eq 1 ] && ! printf "%s" "$OUT" | grep -q "check-conf:"'
 settings "$PIN"
 rm "$C/.claude/settings.json"
 run plans
@@ -67,19 +116,74 @@ check "no settings file is RED" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q
 printf 'not json' > "$C/.claude/settings.json"
 run plans
 check "an unparseable settings file is RED" '[ "$RC" -eq 1 ]'
+printf '{"enabledPlugins":{}}' > "$C/.claude/settings.json"
+run plans
+check "a settings file without the dev-brain entry is RED" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "no extraKnownMarketplaces.dev-brain"'
 settings "$PIN"
-OUT=$(cd "$C" && DEV_BRAIN_URL="$TMP/nowhere.git" bash "$SCRIPT" plans 2>&1); RC=$?
-check "an unreachable repository is RED, never a warning" '[ "$RC" -eq 1 ] && ! printf "%s" "$OUT" | grep -q "::warning::"'
+OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT HOME="$TMP/home" DEV_BRAIN_URL="$TMP/nowhere.git" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" plans 2>&1); RC=$?
+check "an unreachable repository is RED, never a warning (the entry names that url)" '[ "$RC" -eq 1 ] && ! printf "%s" "$OUT" | grep -q "::warning::" && printf "%s" "$OUT" | grep -q "source.url must be"'
+settings "$PIN" git "$TMP/nowhere.git"
+OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT HOME="$TMP/home" DEV_BRAIN_URL="$TMP/nowhere.git" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" plans 2>&1); RC=$?
+check "an unreachable repository with a matching entry is RED at the fetch" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "could not fetch commit"'
 
-# guard.conf problems are RED in guards mode.
+echo "## the marketplace entry must install what CI certifies (checked before any fetch)"
+settings main github grace188031/dev-brain
+run_gh plans
+check "GitHub URL: the right entry passes the source check (control: it fails later, at the pin format)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "full 40-character" && ! printf "%s" "$OUT" | grep -qE "source\.(source|repo|url) must be|autoUpdate must be"' "$(printf '%s' "$OUT" | head -3)"
+settings "$PIN" github someone-else/dev-brain
+run_gh plans
+check "GitHub URL: source.repo naming a fork is RED before the fetch" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "source.repo must be \"grace188031/dev-brain\"" && ! printf "%s" "$OUT" | grep -q "fetching"'
+settings "$PIN" git https://github.com/grace188031/dev-brain
+run_gh plans
+check "GitHub URL: source.source \"git\" instead of \"github\" is RED before the fetch" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "source.source must be \"github\"" && ! printf "%s" "$OUT" | grep -q "fetching"'
+settings "$PIN" github grace188031/dev-brain true
+run_gh plans
+check "GitHub URL: autoUpdate true is RED before the fetch" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "autoUpdate must be false (got true)" && ! printf "%s" "$OUT" | grep -q "fetching"'
+printf '{"extraKnownMarketplaces":{"dev-brain":{"source":{"source":"github","repo":"grace188031/dev-brain","ref":"%s"}}}}\n' "$PIN" > "$C/.claude/settings.json"
+run_gh plans
+check "GitHub URL: a missing autoUpdate is RED before the fetch (it must be false explicitly)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "autoUpdate must be false (got null)" && ! printf "%s" "$OUT" | grep -q "fetching"'
+settings main github GRACE188031/dev-brain.git
+run_gh plans
+check "GitHub URL: repo case and a .git suffix do not matter" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "full 40-character" && ! printf "%s" "$OUT" | grep -qE "source\.(source|repo|url) must be|autoUpdate must be"'
+settings "$PIN" github grace188031/dev-brain
+OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" plans 2>&1); RC=$?
+check "local URL: a \"github\" entry is RED (CI would certify one source while Claude Code installs another)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "source.source must be \"git\""'
+settings "$PIN"
+
+echo "## guard.conf and the generator helper"
 printf '# empty\n' > "$C/.claude/guard.conf"
 run guards
 check "a guard.conf without GUARD_EXPECTED_ROW fails check-conf (RED)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "GUARD_EXPECTED_ROW is unset"'
 cp "$PLUGIN/hooks/guard.conf.example" "$C/.claude/guard.conf"
+# A python3 shim: the inline helper (invoked as `python3 -I -`) prints nothing
+# or crashes; every other python3 call goes to the real interpreter.
+REAL_PY=$(command -v python3)
+mk_shim() { # <behaviour: empty|crash>
+  mkdir -p "$TMP/shim"
+  printf '#!/usr/bin/env bash\nif [ "$1" = -I ] && [ "$2" = - ]; then cat >/dev/null; %s; fi\nexec %q "$@"\n' "$1" "$REAL_PY" > "$TMP/shim/python3"
+  chmod +x "$TMP/shim/python3"
+}
+mk_shim 'exit 0'
+OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT PATH="$TMP/shim:$PATH" HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" plans 2>&1); RC=$?
+check "a generator helper that prints nothing is RED, never a silent skip" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "generator helper failed (rc=0"' "$(printf '%s' "$OUT" | tail -2)"
+mk_shim 'exit 3'
+OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT PATH="$TMP/shim:$PATH" HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" plans 2>&1); RC=$?
+check "a generator helper that crashes is RED" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "generator helper failed (rc=3"'
+rm -rf "$TMP/shim"
+printf 'raise SystemExit("planted json.py imported")\n' > "$C/json.py"
+run plans
+check "a json.py planted at the consumer root is not imported by the helper (python3 -I)" '[ "$RC" -eq 0 ] && ! printf "%s" "$OUT" | grep -q "planted"' "$(printf '%s' "$OUT" | grep -E 'planted|error' | head -2)"
+rm -f "$C/json.py"
+printf '{"plans": [], "generators": {"schema": "frontend/app/prisma/schema.prisma"}}\n' > "$C/plan_sync/board.config.json"
+run plans
+check "a generators.schema without the schema file: the generator check is RED" '[ "$RC" -eq 1 ]'
+g -C "$C" checkout -q -- plan_sync/board.config.json
 
-# DEV_BRAIN_ROOT: a local checkout, no fetch.
+echo "## local runs"
 OUT=$(cd "$C" && DEV_BRAIN_ROOT="$PLUGIN" bash "$SCRIPT" plans 2>&1); RC=$?
-check "DEV_BRAIN_ROOT runs the local checkout without a fetch" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "the pin is not checked"'
+check "DEV_BRAIN_ROOT runs the local checkout without a fetch" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "reusing"'
+OUT=$(cd "$C" && DEV_BRAIN_ROOT="$TMP/nowhere" bash "$SCRIPT" plans 2>&1); RC=$?
+check "a DEV_BRAIN_ROOT that is not a directory is RED" '[ "$RC" -eq 1 ]'
 OUT=$(cd "$C" && bash "$SCRIPT" bogus 2>&1); RC=$?
 check "an unknown mode is a usage error" '[ "$RC" -eq 2 ]'
 

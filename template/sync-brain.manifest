@@ -33,6 +33,7 @@
 .github/scripts/preview-smoke-guard.sh
 .github/scripts/check-health-ready.sh
 .github/scripts/plan-lint-ci.sh
+.github/scripts/tests/test-plan-lint-ci.sh
 .github/scripts/tests/test-preview-smoke-guard.sh
 .github/scripts/tests/test-check-health-ready.sh
 

@@ -28,9 +28,10 @@ build on any app path, vendor fact, account id or private URL; `CONTRIBUTING.md`
 
 ## Consuming the plugin
 
-1. **Declare it**, pinned to a full 40-character commit SHA, in the project's
-   `.claude/settings.json`: the `extraKnownMarketplaces` entry for this repository and
-   `enabledPlugins` with `dev-brain@dev-brain`. The source is read with the operator's existing
+1. **Declare it**, pinned to a full 40-character commit SHA that is on this repository's
+   `main`, in the project's `.claude/settings.json`: the `extraKnownMarketplaces` entry for this
+   repository (`source.source` `github`, `source.repo` `grace188031/dev-brain`, `source.ref` the
+   SHA, `autoUpdate` `false`) and `enabledPlugins` with `dev-brain@dev-brain`. The source is read with the operator's existing
    `gh`/`git` login; no token is ever written to a settings or workflow file. Each clone then
    runs `claude plugin install dev-brain@dev-brain --scope project`.
 2. **Configure the guards**: copy `hooks/guard.conf.example` to `.claude/guard.conf` and set the
@@ -53,6 +54,11 @@ build on any app path, vendor fact, account id or private URL; `CONTRIBUTING.md`
 Bumping the pin is a PR in the consumer like any dependency bump; its body carries
 `git diff <old>..<new> -- .claude-plugin/ hooks/ agents/ commands/ skills/ scripts/ template/`
 from this repository so the guard change is reviewed, not only a SHA.
+The new pin must be a commit on `main` here: the consumer's `.github/scripts/plan-lint-ci.sh`
+(synced from `template/`) fetches that commit, then fetches `main` and fails RED unless the pin is
+an ancestor of it, so a commit that exists only on a fork, a pull-request ref or a side branch
+cannot be pinned (v0.1.2). It also requires the marketplace entry to name this repository with
+`autoUpdate: false`, so Claude Code installs exactly what CI certified.
 
 ## Developing
 
