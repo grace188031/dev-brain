@@ -492,7 +492,7 @@ check_string "$SAN"
 
 # GraphQL merge and label mutations (the query spans segments, so whole command).
 if has "$COMMAND" 'gh[[:space:]]+api[[:space:]]+graphql'; then
-  has "$COMMAND" 'mergePullRequest|enablePullRequestAutoMerge' && deny "a GraphQL merge mutation bypasses the GREEN-marker check." "run $GUARD_WAIT_GREEN_CMD <pr>, then gh pr merge <pr>"
+  has "$COMMAND" 'mergePullRequest|enablePullRequestAutoMerge|mergeBranch' && deny "a GraphQL merge mutation bypasses the GREEN-marker check." "run $GUARD_WAIT_GREEN_CMD <pr>, then gh pr merge <pr>"
   has "$COMMAND" 'addLabelsToLabelable' && deny "a GraphQL label mutation; only the user adds $GUARD_REVIEW_LABEL." "add ordinary labels with gh pr edit --add-label <name>"
 fi
 

@@ -53,6 +53,7 @@ jobs:
       failed_step: ${{ steps.report.outputs.failed }}
     steps:
       - name: Checkout repository
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -84,8 +85,11 @@ jobs:
       # new required row, no protection edit. It runs BEFORE the guard step
       # because that step runs project-owned code; this one runs only the
       # verified plugin (scripts/plan_lint.py, scripts/docs/*).
+      # always() && fetch succeeded: a red plan lint does not hide a red guard
+      # step and vice versa; without a verified plugin neither can run.
       - name: Plan lint (when the plans change)
         id: plans
+        if: always() && steps.fetch.outcome == 'success'
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
@@ -113,6 +117,7 @@ jobs:
       # executes the PR's code; the label job only reads this job's result.
       - name: Guard self-tests (when guards or what they read change)
         id: guards
+        if: always() && steps.fetch.outcome == 'success'
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
@@ -143,20 +148,31 @@ jobs:
           [ "$rc" -eq 0 ] || echo "::error::Guard self-tests step failed (see the FAIL lines above)."
           exit "$rc"
 
+      # Every step that did not succeed, with its outcome (failure, or
+      # cancelled for a timed-out or cancelled step), checkout included. In a
+      # job that is not succeeding this never reports "all passed": when no
+      # tracked step shows the failure, it names the job status instead.
       - name: Name the failed step
         id: report
         if: always()
         env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
           FETCH: ${{ steps.fetch.outcome }}
           PLANS: ${{ steps.plans.outcome }}
           GUARDS: ${{ steps.guards.outcome }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           failed=""
-          [ "$FETCH" = failure ] && failed="Fetch and verify the pinned dev-brain plugin"
-          [ -z "$failed" ] && [ "$PLANS" = failure ] && failed="Plan lint"
-          [ -z "$failed" ] && [ "$GUARDS" = failure ] && failed="Guard self-tests"
+          for pair in "Checkout repository=$CHECKOUT" "Fetch and verify the pinned dev-brain plugin=$FETCH" "Plan lint=$PLANS" "Guard self-tests=$GUARDS"; do
+            name=${pair%=*}; outcome=${pair##*=}
+            case $outcome in success|skipped) ;; *) failed="${failed:+$failed; }$name ($outcome)" ;;
+            esac
+          done
+          if [ -z "$failed" ] && [ "$JOB_STATUS" != success ]; then
+            failed="no tracked step reported the failure (job status: $JOB_STATUS)"
+          fi
           echo "failed=$failed" >> "$GITHUB_OUTPUT"
-          [ -z "$failed" ] && echo "All steps passed." || echo "Failed step: $failed"
+          if [ -z "$failed" ]; then echo "All steps passed (job status: $JOB_STATUS)."; else echo "Failed: $failed"; fi
 
   locked-core:
     name: Locked Core Check

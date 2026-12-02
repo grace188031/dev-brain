@@ -160,6 +160,7 @@ expect_bash deny  "gh api --method PUT /pulls/N/merge"  "gh api --method PUT /re
 expect_bash deny  "gh api repos/*/merges"               "gh api repos/o/r/merges -f base=staging -f head=feat/x" "$R"
 expect_bash deny  "gh api graphql mergePullRequest"     "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'" "$R"
 expect_bash deny  "gh api graphql enablePullRequestAutoMerge" "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'" "$R"
+expect_bash deny  "gh api graphql mergeBranch"          "gh api graphql -f query='mutation { mergeBranch(input: {repositoryId: \"r\", base: \"main\", head: \"feat/x\"}) { clientMutationId } }'" "$R"
 expect_bash allow "gh api read of a PR"                 "gh api repos/o/r/pulls/42" "$R"
 
 echo "## review label: only the user adds it (GUARD_REVIEW_LABEL)"
@@ -341,6 +342,9 @@ expect_bash deny  "cp into the tests/e2e directory"     "cp /tmp/new.smoke.ts fr
 expect_bash deny  "mv into tests/e2e (no slash)"        "mv /tmp/bypass.ts frontend/app/tests/e2e" "$R"
 expect_bash deny  "git checkout -- the e2e directory"   "git checkout origin/x -- frontend/app/tests/e2e/" "$R"
 expect_bash deny  "> playwright.config.js"              "echo x > frontend/app/playwright.config.js" "$R"
+expect_bash deny  "cp onto tests/e2e (app-relative)"    "cp /tmp/x tests/e2e/a.spec.ts" "$R"
+expect_bash deny  "mv onto tests/e2e (app-relative, no slash)" "mv /tmp/x tests/e2e" "$R"
+expect_bash allow "cp onto a lookalike tests/e2e-old (app-relative)" "cp /tmp/x tests/e2e-old/a.ts" "$R"
 expect_bash allow "sed -i a lookalike e2e-old path"     "sed -i '' 's/a/b/' frontend/app/tests/e2e-old/x.ts" "$R"
 expect_bash allow "run the specs, piped to tee"         "pnpm exec playwright test tests/e2e | tee /tmp/pw.log" "$R"
 expect_bash allow "cat tests/e2e/bypass.ts"             "cat frontend/app/tests/e2e/bypass.ts" "$R"

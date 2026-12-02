@@ -233,7 +233,7 @@ present 'no GUARD_EXPECTED_ROW in .claude/guard.conf'
 
 # --- consumer config: valid JSON with the caps the command reads (only when run from a consumer) ---
 if [ -n "$CFG" ] && [ -f "$CFG" ]; then
-  if python3 -c "
+  if python3 -I -c "
 import json, sys
 c = json.load(open(sys.argv[1]))
 need = {'max_turns': int, 'max_budget_tokens': int, 'batch_timeout_hours': (int, float), 'review_every_merges': int, 'attribution': dict}
@@ -243,6 +243,14 @@ sys.exit('missing or wrong type: %s' % wrong if wrong else 0)
 else
   ok "config: no consumer config (run from a consumer to check .claude/autopilot.config.json)"
 fi
+
+# --- the config readers above import the stdlib even with a json.py planted at the consumer root (python3 -I) ---
+PLANT=$(mktemp -d "${TMPDIR:-/tmp}/pins-plant.XXXXXX")
+printf 'raise SystemExit("planted json.py imported")\n' > "$PLANT/json.py"
+if (cd "$PLANT" && python3 -I -c 'import json, sys; json.loads("{}")' 2>/dev/null); then ok "python3 -I: a planted json.py in the cwd is not imported"; else bad "python3 -I: a planted json.py in the cwd is not imported"; fi
+if (cd "$PLANT" && python3 -c 'import json' 2>/dev/null); then bad "python3 without -I would import the planted json.py (control)"; else ok "python3 without -I would import the planted json.py (control)"; fi
+rm -rf "$PLANT"
+if grep -nE 'python3 -c' "$0" | grep -v 'control' >/dev/null; then bad "this script runs python3 only with -I"; else ok "this script runs python3 only with -I"; fi
 
 # --- the standing merge rule reads the same in save.md ---
 present 'merge #N?' "$SAVE"
@@ -302,7 +310,7 @@ if [ -f "$AGENT" ]; then
   turns=$(sed -n 's/^maxTurns: *\([0-9][0-9]*\)$/\1/p' <<<"$front")
   if [ -n "$turns" ] && [ "$turns" = "$DEFAULT_TURNS" ]; then ok "agent: maxTurns $turns equals the Caps table default"; else bad "agent: maxTurns '$turns' differs from the Caps table default '$DEFAULT_TURNS'"; fi
   if [ -n "$CFG" ] && [ -f "$CFG" ]; then
-    cfg_turns=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["max_turns"])' "$CFG" 2>/dev/null)
+    cfg_turns=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["max_turns"])' "$CFG" 2>/dev/null)
     if [ -n "$turns" ] && [ "$turns" = "$cfg_turns" ]; then ok "agent: maxTurns $turns equals config max_turns"; else bad "agent: maxTurns '$turns' differs from config max_turns '$cfg_turns'"; fi
   else
     ok "agent: maxTurns vs config: no consumer config"
