@@ -77,6 +77,17 @@ jobs:
             bash "$t" || { echo "::error::$t failed"; rc=1; }
           done
           exit "$rc"
+      # A consumer's Guard self-tests job exports DEV_BRAIN_ROOT (from the
+      # fetch step) and GITHUB_ENV for every later step. Run the synced
+      # self-test under exactly that environment, so a case that inherits
+      # either cannot pass here and fail in a consumer (IELTS run 46963206100).
+      - name: test-plan-lint-ci.sh as a consumer job runs it (DEV_BRAIN_ROOT exported)
+        env:
+          DEV_BRAIN_ROOT: ${{ github.workspace }}
+        run: |
+          set -uo pipefail
+          export DEV_BRAIN_ROOT
+          bash template/.github/scripts/tests/test-plan-lint-ci.sh
 
   shellcheck:
     name: shellcheck

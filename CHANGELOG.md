@@ -3,9 +3,32 @@
 Consumers pin commits, not versions: a tag here is a label for humans. Each entry names the
 merge commit it was tagged on.
 
+## v0.1.3
+
+From the IELTS reviews of #1986, round 2 (batch-2026-12-02).
+
+- **Blocking fix.** The synced self-test `test-plan-lint-ci.sh` inherited the job-level
+  `DEV_BRAIN_ROOT` in one case and turned IELTS's required Guard self-tests red (run
+  46963206100). Every invocation now clears `DEV_BRAIN_ROOT` and `GITHUB_ENV` unless the case
+  sets them, and dev-brain's CI runs the self-test a second time with both exported, exactly as
+  a consumer's job does.
+- The self-test is RED (SKIP, exit 1) outside dev-brain when it has no plugin to test against,
+  never `pass=0 fail=0`.
+- The hook suite runs once per guarded PR: the self-test's stand-in repository carries a stub
+  `run-all.sh`, so `plan-lint-ci.sh guards` is the only run in a consumer (dev-brain's own CI
+  runs it in the Hook self-tests job). The self-test went from four minutes to under one.
+- `autopilot-pins.sh` runs its config readers under `python3 -I`, with a planted-`json.py` case.
+- `locked-core.yml`: Plan lint and Guard self-tests run with
+  `if: always() && steps.fetch.outcome == 'success'`, so one failure does not hide the next; the
+  "Name the failed step" step covers the checkout and cancelled or timed-out steps and never
+  prints "all passed" in a failing job.
+- `on-pre-bash.sh` also denies the GraphQL `mergeBranch` mutation.
+- `GUARD_LOCKED_BASENAMES_ERE` (example and fixture) lists the deploy-time test directory as an
+  app-relative path, so `cp /tmp/x tests/e2e/a.spec.ts` from inside the app needs approval too.
+
 ## v0.1.2
 
-Hardening of the consumer CI script `template/.github/scripts/plan-lint-ci.sh` and of
+`62effd0d4453703c2ed35fcbccd9b8237a57a800`. Hardening of the consumer CI script `template/.github/scripts/plan-lint-ci.sh` and of
 `template/.github/workflows/locked-core.yml`, from the IELTS reviews of its first pin PR (#1986).
 
 - **Provenance.** After the SHA check the script fetches dev-brain's `main` and requires the pin

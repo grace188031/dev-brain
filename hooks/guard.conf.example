@@ -39,8 +39,10 @@ GUARD_RELEASE_TAG_ERE='^(refs/tags/)?(frontend|backend)-v[0-9A-Za-z._-]*$'
 GUARD_LOCKED_PATHS_ERE='frontend/app/middleware\.ts|frontend/app/lib/auth\.ts|frontend/app/lib/auth\.config\.ts|frontend/app/prisma/schema\.prisma|backend/apps/python-api/app/models/[A-Za-z0-9_]+\.py'
 # Bare names of those files as they appear in a command whose cwd is unknown
 # (`cp x auth.ts` from inside frontend/app/lib): matched with any directory
-# prefix, so keep them distinctive. [empty]
-GUARD_LOCKED_BASENAMES_ERE='middleware\.ts|auth(\.config)?\.ts|schema\.prisma|models/[A-Za-z0-9_]+\.py|playwright\.config\.[cm]?[jt]s'
+# prefix, so keep them distinctive. The last alternative is the deploy-time
+# test directory as an app-relative path (`cp x tests/e2e/a.spec.ts` from
+# inside the app), with its own terminator so tests/e2e-old is not it. [empty]
+GUARD_LOCKED_BASENAMES_ERE='middleware\.ts|auth(\.config)?\.ts|schema\.prisma|models/[A-Za-z0-9_]+\.py|playwright\.config\.[cm]?[jt]s|tests/e2e(/[^[:space:]]*)?([^[:alnum:]_.-]|$)'
 # More repo-relative paths that need approval but are not locked core files
 # for CI (the guards always include .claude/guard.conf, .claude/settings.json
 # and every file under the installed plugin). Here: the files a deploy-time

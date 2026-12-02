@@ -10,12 +10,35 @@
 # Runs from the dev-brain checkout (the plugin under test is this checkout),
 # or from a consumer whose Guard self-tests step ran `plan-lint-ci.sh fetch`
 # first (DEV_BRAIN_ROOT is then the pinned plugin), or with DEV_BRAIN_TEST_PLUGIN.
+# Outside dev-brain with no plugin to test against it is RED (SKIP, exit 1),
+# never a pass=0 fail=0 success.
+#
+# A consumer's job exports DEV_BRAIN_ROOT (and GITHUB_ENV) for every later
+# step, so every invocation of the script here clears both unless the case
+# sets them itself (IELTS run 46963206100: one case inherited DEV_BRAIN_ROOT,
+# took the "nothing to fetch" branch and turned the required check red).
+# dev-brain's own CI runs this file a second time with both exported, exactly
+# as a consumer's job does; locally: DEV_BRAIN_ROOT=$PWD GITHUB_ENV=/tmp/e bash <this file>.
+#
+# The hook suite is NOT run here: the stand-in repository carries a stub
+# hooks/tests/run-all.sh (STUB_HOOK_FAIL=1 makes it red), so the real suite
+# runs once per guarded PR, in `plan-lint-ci.sh guards` (a consumer) or the
+# Hook self-tests job (dev-brain), never twice.
 # shellcheck disable=SC2016  # check expressions are eval'd later
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 SCRIPT="$HERE/../plan-lint-ci.sh"
-PLUGIN=${DEV_BRAIN_TEST_PLUGIN:-${DEV_BRAIN_ROOT:-$(cd "$HERE/../../../.." && pwd -P)}}
-[ -f "$PLUGIN/scripts/plan_lint.py" ] || { echo "SKIP  no dev-brain checkout to test against (set DEV_BRAIN_TEST_PLUGIN or run plan-lint-ci.sh fetch first)"; echo "SUMMARY $(basename "$0") pass=0 fail=0"; exit 0; }
+SELF_PLUGIN=$(cd "$HERE/../../../.." 2>/dev/null && pwd -P)
+# Inside dev-brain, the checkout; elsewhere, what the caller or the job's fetch step gives.
+if [ -n "${DEV_BRAIN_TEST_PLUGIN:-}" ]; then PLUGIN=$DEV_BRAIN_TEST_PLUGIN
+elif [ -n "${DEV_BRAIN_ROOT:-}" ]; then PLUGIN=$DEV_BRAIN_ROOT
+elif [ -f "$SELF_PLUGIN/.claude-plugin/plugin.json" ] && grep -q '"name": *"dev-brain"' "$SELF_PLUGIN/.claude-plugin/plugin.json"; then PLUGIN=$SELF_PLUGIN
+else PLUGIN=""; fi
+if [ -z "$PLUGIN" ] || [ ! -f "$PLUGIN/scripts/plan_lint.py" ]; then
+  echo "SKIP  no dev-brain checkout to test against (run plan-lint-ci.sh fetch first, or set DEV_BRAIN_TEST_PLUGIN); this is RED, not a pass"
+  echo "SUMMARY $(basename "$0") pass=0 fail=1"
+  exit 1
+fi
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/plan-lint-ci-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
@@ -29,6 +52,9 @@ BARE="$TMP/dev-brain.git"; g init -q --bare "$BARE"
 WORK="$TMP/work"; mkdir -p "$WORK"
 # Tracked and untracked (not ignored) files, so a change under test is in the stand-in too.
 (cd "$PLUGIN" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - 2>/dev/null) | (cd "$WORK" && tar -xf -)
+# The stub hook suite (see the header): a summary line like the real one.
+printf '#!/usr/bin/env bash\n# stand-in for the self-test; the real suite runs in plan-lint-ci.sh guards\necho "SUMMARY stub pass=1 fail=${STUB_HOOK_FAIL:-0}"\necho "TOTAL pass=1 fail=${STUB_HOOK_FAIL:-0}"\n[ "${STUB_HOOK_FAIL:-0}" = 0 ]\n' > "$WORK/hooks/tests/run-all.sh"
+chmod +x "$WORK/hooks/tests/run-all.sh"
 g -C "$WORK" init -q -b main && g -C "$WORK" add -A && g -C "$WORK" commit -q -m plugin-old
 OLD_PIN=$(g -C "$WORK" rev-parse HEAD)
 echo "# v-next" >> "$WORK/CONTRIBUTING.md" && g -C "$WORK" commit -qam plugin
@@ -75,6 +101,8 @@ settings "$PIN"
 run guards
 check "guards: check-conf, the hook self-tests and the command pins run from the pinned plugin" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "TOTAL pass=" && printf "%s" "$OUT" | grep -q "check-conf: OK" && printf "%s" "$OUT" | grep -q "SUMMARY autopilot-pins.sh"' "$(printf '%s' "$OUT" | grep -E 'FAIL|error' | head -3)"
 check "guards leaves no global git identity behind" '[ ! -f "$TMP/home/.gitconfig" ]'
+OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV STUB_HOOK_FAIL=1 HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" guards 2>&1); RC=$?
+check "guards: a red hook suite is RED, and the command pins still run after it" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "hook self-tests failed" && printf "%s" "$OUT" | grep -q "SUMMARY autopilot-pins.sh"' "$(printf '%s' "$OUT" | grep -E 'error' | head -3)"
 
 echo "## fetch mode: one fetch per job"
 ENVF="$TMP/github.env"; : > "$ENVF"
@@ -82,12 +110,12 @@ OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DE
 FETCHED=$(sed -n 's/^DEV_BRAIN_ROOT=//p' "$ENVF")
 check "fetch: verifies the pin and appends DEV_BRAIN_ROOT=<dir> to \$GITHUB_ENV" '[ "$RC" -eq 0 ] && [ -n "$FETCHED" ] && [ -d "$FETCHED" ] && [ "$(git -C "$FETCHED" rev-parse HEAD)" = "$PIN" ]' "$(printf '%s' "$OUT" | tail -2)"
 check "fetch: the clone's scripts are executable (chmod inside the clone only)" '[ -x "$FETCHED/hooks/on-stop.sh" ]'
-OUT=$(cd "$C" && HOME="$TMP/home" DEV_BRAIN_URL="$TMP/nowhere.git" DEV_BRAIN_ROOT="$FETCHED" bash "$SCRIPT" plans 2>&1); RC=$?
+OUT=$(cd "$C" && env -u GITHUB_ENV HOME="$TMP/home" DEV_BRAIN_URL="$TMP/nowhere.git" DEV_BRAIN_ROOT="$FETCHED" bash "$SCRIPT" plans 2>&1); RC=$?
 check "plans with DEV_BRAIN_ROOT reuses the clone and does not fetch again (the URL is unreachable here)" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "reusing " && ! printf "%s" "$OUT" | grep -q "fetching"' "$(printf '%s' "$OUT" | grep error | head -2)"
-OUT=$(cd "$C" && HOME="$TMP/home" DEV_BRAIN_URL="$TMP/nowhere.git" DEV_BRAIN_ROOT="$FETCHED" bash "$SCRIPT" fetch 2>&1); RC=$?
+OUT=$(cd "$C" && env -u GITHUB_ENV HOME="$TMP/home" DEV_BRAIN_URL="$TMP/nowhere.git" DEV_BRAIN_ROOT="$FETCHED" bash "$SCRIPT" fetch 2>&1); RC=$?
 check "fetch with DEV_BRAIN_ROOT already set is a no-op" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "nothing to fetch"'
 rm -rf "$FETCHED"
-OUT=$(cd "$C" && env -u GITHUB_ENV HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" fetch 2>&1); RC=$?
+OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" fetch 2>&1); RC=$?
 check "fetch without \$GITHUB_ENV prints the DEV_BRAIN_ROOT to use" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "DEV_BRAIN_ROOT="'
 rm -rf "$(printf '%s' "$OUT" | sed -n 's/.*DEV_BRAIN_ROOT=\([^ ]*\).*/\1/p' | tail -1)"
 
@@ -180,12 +208,17 @@ check "a generators.schema without the schema file: the generator check is RED" 
 g -C "$C" checkout -q -- plan_sync/board.config.json
 
 echo "## local runs"
-OUT=$(cd "$C" && DEV_BRAIN_ROOT="$PLUGIN" bash "$SCRIPT" plans 2>&1); RC=$?
+OUT=$(cd "$C" && env -u GITHUB_ENV DEV_BRAIN_ROOT="$PLUGIN" bash "$SCRIPT" plans 2>&1); RC=$?
 check "DEV_BRAIN_ROOT runs the local checkout without a fetch" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "reusing"'
-OUT=$(cd "$C" && DEV_BRAIN_ROOT="$TMP/nowhere" bash "$SCRIPT" plans 2>&1); RC=$?
+OUT=$(cd "$C" && env -u GITHUB_ENV DEV_BRAIN_ROOT="$TMP/nowhere" bash "$SCRIPT" plans 2>&1); RC=$?
 check "a DEV_BRAIN_ROOT that is not a directory is RED" '[ "$RC" -eq 1 ]'
-OUT=$(cd "$C" && bash "$SCRIPT" bogus 2>&1); RC=$?
+OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV bash "$SCRIPT" bogus 2>&1); RC=$?
 check "an unknown mode is a usage error" '[ "$RC" -eq 2 ]'
+
+echo "## this test outside dev-brain"
+O="$TMP/other"; mkdir -p "$O/.github/scripts/tests"; cp "$SCRIPT" "$O/.github/scripts/"; cp "$0" "$O/.github/scripts/tests/"
+OUT=$(cd "$O" && env -u DEV_BRAIN_ROOT -u DEV_BRAIN_TEST_PLUGIN bash "$O/.github/scripts/tests/$(basename "$0")" 2>&1); RC=$?
+check "no plugin to test against (a consumer without the fetch step): SKIP and RED, never pass=0 fail=0" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "^SKIP" && printf "%s" "$OUT" | grep -q "pass=0 fail=1"' "$(printf '%s' "$OUT" | tail -2)"
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
