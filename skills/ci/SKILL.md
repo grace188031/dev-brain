@@ -45,6 +45,16 @@ project's `.claude/rules/merge-gates.md` (refreshed by sync-brain); plan_lint in
   consumer never bumps those pins by hand (the next refresh overwrites it). A bump reaches a
   consumer as: dev-brain Dependabot PR -> dev-brain release -> the consumer bumps its plugin pin
   in `.claude/settings.json` and runs sync-brain.
+- Pin releases only. The plugin pin (`extraKnownMarketplaces.dev-brain.source.ref` in
+  `.claude/settings.json`) is the commit a dev-brain `v*` tag points at
+  (`git rev-parse 'v<x.y.z>^{commit}'`), never an arbitrary `main` commit: Claude Code installs a
+  new copy of a plugin only when its `plugin.json` version changes, so a pin moved within one
+  version leaves every local install (hooks, wait-green) on the old code while CI fetches the
+  new SHA. Bump `ref` and `DEV_BRAIN_VERSION` in `.claude/guard.conf` together, in one PR;
+  `plan-lint-ci.sh` is RED when the pin is not its version's release tag or the two disagree.
+  After the merge, each session runs `claude plugin update dev-brain@dev-brain --scope project`
+  and restarts (`claude plugin install` does not upgrade an installed plugin); the SessionStart
+  hook warns while the loaded version differs from `DEV_BRAIN_VERSION`.
 - Semgrep is ONE reusable workflow, `.github/workflows/semgrep.yml`, called with `target`, `packs`
   and `advisory`; edit the scan there, never copy it back into a caller. It runs
   `semgrep scan ... --metrics=off` (CE, no app token). It is NOT offline: the rule packs are

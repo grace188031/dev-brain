@@ -53,6 +53,9 @@ E=$(mkrepo feat/root/story-99-1-example "$PLUGIN/hooks/guard.conf.example")
 check "example: eight required rows, two components, three must-pass rules" '[ "$(sed -n 1p "$TMPROOT/ex.out")" = 8 ] && [ "$(sed -n 2p "$TMPROOT/ex.out")" = "frontend backend " ] && [ "$(sed -n 3p "$TMPROOT/ex.out")" = frontend/app ] && [ "$(sed -n 4p "$TMPROOT/ex.out")" = 3 ]'
 check "example: no warnings while loading"        '[ ! -s "$TMPROOT/ex.err" ]'
 check "the fixture conf IS the example (one documented shape)" 'cmp -s "$FIXTURE_CONF" "$PLUGIN/hooks/guard.conf.example"'
+check "the example's DEV_BRAIN_VERSION is .claude-plugin/plugin.json's version (a release bump updates both)" \
+  '[ -n "$(jq -r .version "$PLUGIN/.claude-plugin/plugin.json")" ] && [ "$(sed -nE "s/^DEV_BRAIN_VERSION=//p" "$PLUGIN/hooks/guard.conf.example")" = "$(jq -r .version "$PLUGIN/.claude-plugin/plugin.json")" ]' \
+  "example=$(sed -nE 's/^DEV_BRAIN_VERSION=//p' "$PLUGIN/hooks/guard.conf.example") plugin.json=$(jq -r .version "$PLUGIN/.claude-plugin/plugin.json")"
 check "every key the hooks read is documented in the example" '(
   for k in $(grep -ohE "guard_conf_(get|all) GUARD_[A-Z_]+" "$HOOKS"/*.sh "$HOOKS/lib/guard.sh" "$WAIT_GREEN" | awk "{print \$2}" | sort -u); do
     grep -qE "^#?[[:space:]]*$k=" "$PLUGIN/hooks/guard.conf.example" || { echo "undocumented: $k" >&2; exit 1; }
@@ -79,6 +82,12 @@ conf_set "$K" GUARD_APPROVAL_DIR_ROOTS 'frontend/app(/.*)?'
 OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
 check "check-conf rejects a malformed GUARD_APPROVAL_DIR_ROOTS" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "GUARD_APPROVAL_DIR_ROOTS"' "rc=$RC: $OUT"
 conf_set "$K" GUARD_APPROVAL_DIR_ROOTS 'frontend/app'
+for bad in 'v0.1.4' '0.1' '0.1.4-rc1' 'latest'; do
+  conf_set "$K" DEV_BRAIN_VERSION "$bad"
+  OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+  check "check-conf rejects DEV_BRAIN_VERSION='$bad' (x.y.z only)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "DEV_BRAIN_VERSION"' "rc=$RC: $OUT"
+done
+conf_set "$K" DEV_BRAIN_VERSION '0.1.4'
 conf_set "$K" GUARD_EXTRA_APPROVAL_PATHS_ERE "\.github/workflows(/[^[:space:]']*)?([^[:alnum:]_.-]|\$)"
 OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
 check "check-conf still accepts the v0.1.3 hand-written directory form, with a note" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "GUARD_APPROVAL_DIRS"' "rc=$RC: $OUT"
@@ -120,6 +129,35 @@ OUT=$(cd "$N" && printf '{"session_id":"s2","cwd":"%s"}' "$N" | bash "$HOOKS/on-
 check "no guard.conf: exits 0 and warns"          '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "WARNING: no .claude/guard.conf"'
 OUT=$(cd "$S" && printf 'not json' | bash "$HOOKS/on-session-start.sh" 2>/dev/null); RC=$?
 check "bad input: still exits 0 (never blocks)"   '[ "$RC" -eq 0 ]'
+
+echo "## on-session-start.sh: the loaded plugin's version against DEV_BRAIN_VERSION"
+PV=$(jq -r .version "$PLUGIN/.claude-plugin/plugin.json")
+V=$(mkrepo feat/root/story-99-1-version)
+ss() { OUT=$(cd "$V" && printf '{"session_id":"sv","cwd":"%s"}' "$V" | bash "$HOOKS/on-session-start.sh" 2>/dev/null); RC=$?; }
+ss
+check "DEV_BRAIN_VERSION equal to the loaded plugin's version: silent" '[ "$RC" -eq 0 ] && ! printf "%s" "$OUT" | grep -qi "DEV_BRAIN_VERSION"' "$(printf '%s' "$OUT" | grep -i version)"
+conf_set "$V" DEV_BRAIN_VERSION 9.9.9
+# No jq and no python on PATH: the hook reads plugin.json and guard.conf with sed.
+mkdir -p "$TMPROOT/nojq"
+for d in $(printf '%s' "$PATH" | tr ':' ' '); do
+  for b in "$d"/*; do
+    n=${b##*/}
+    case $n in jq|python|python3*) continue ;; esac
+    [ -x "$b" ] && [ ! -e "$TMPROOT/nojq/$n" ] && ln -s "$b" "$TMPROOT/nojq/$n" 2>/dev/null
+  done
+done
+OUT=$(cd "$V" && printf '{"session_id":"sv","cwd":"%s"}' "$V" | PATH="$TMPROOT/nojq" bash "$HOOKS/on-session-start.sh" 2>/dev/null); RC=$?
+check "a different DEV_BRAIN_VERSION: a loud multi-line WARNING naming both versions (no jq, no python)" \
+  '[ "$RC" -eq 0 ] && [ "$(printf "%s\n" "$OUT" | grep -c "WARNING")" -ge 1 ] && printf "%s" "$OUT" | grep -q "loaded plugin is $PV" && printf "%s" "$OUT" | grep -q "DEV_BRAIN_VERSION=9.9.9" && [ "$(printf "%s\n" "$OUT" | sed -n "/WARNING: dev-brain version mismatch/,/^\$/p" | grep -c .)" -ge 3 ]' "$(printf '%s' "$OUT" | head -12)"
+check "... with the fix: claude plugin update dev-brain@dev-brain --scope project, then restart; install does not upgrade" \
+  'printf "%s" "$OUT" | grep -qF "claude plugin update dev-brain@dev-brain --scope project" && printf "%s" "$OUT" | grep -qi "restart" && printf "%s" "$OUT" | grep -qF "claude plugin install"'
+conf_set "$V" DEV_BRAIN_VERSION '1.0.0$(touch /tmp/pwned-by-dbv)'
+ss
+check "a hostile DEV_BRAIN_VERSION is printed reduced to safe characters, never run" '[ "$RC" -eq 0 ] && [ ! -e /tmp/pwned-by-dbv ] && ! printf "%s" "$OUT" | grep -qF "\$(touch"'
+rm -f /tmp/pwned-by-dbv
+conf_del "$V" DEV_BRAIN_VERSION
+ss
+check "no DEV_BRAIN_VERSION: a one-line note asking to add it, not a WARNING" '[ "$RC" -eq 0 ] && [ "$(printf "%s\n" "$OUT" | grep -c "DEV_BRAIN_VERSION")" -eq 1 ] && printf "%s" "$OUT" | grep -q "add DEV_BRAIN_VERSION=$PV" && ! printf "%s" "$OUT" | grep -q "version mismatch"' "$(printf '%s' "$OUT" | grep DEV_BRAIN)"
 
 echo "## on-pre-compact.sh"
 echo changed >> "$S/README"   # a tracked change shows in the diff against the integration branch
