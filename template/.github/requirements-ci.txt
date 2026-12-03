@@ -1,5 +1,6 @@
 # CI-only tool pins (story-52-7). Not a project dependency: nothing here is
 # installed by the app or by any hosting build. Read by .github/workflows/semgrep.yml
-# (pip install -r) and kept fresh by the `pip` block for /.github in
-# .github/dependabot.yml. Exact pins only.
-semgrep==1.185.0
+# (pip install -r). Exact pins only. Owned by dev-brain: this file arrives by
+# sync-brain and dev-brain's own Dependabot keeps it fresh, so a consumer never
+# bumps it by hand; it bumps the dev-brain pin and re-syncs.
+semgrep==1.186.0
