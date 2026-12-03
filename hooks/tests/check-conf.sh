@@ -6,7 +6,10 @@
 #   - every GUARD_STOP_COMPONENT has a DIR that exists;
 #   - every GUARD_MUST_PASS rule's paths can be read (a literal ERE, or a
 #     @workflow:VAR reference that resolves in this checkout);
-#   - every ERE compiles.
+#   - every ERE compiles;
+#   - GUARD_APPROVAL_DIRS / GUARD_APPROVAL_DIR_ROOTS list plain repo-relative
+#     directories (a note, not a problem, for a v0.1.3 hand-written directory
+#     ERE that GUARD_APPROVAL_DIRS now replaces).
 # Exit 0 = valid; 1 = problems (listed); 2 = usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
@@ -27,6 +30,21 @@ else
   for v in GUARD_LOCKED_PATHS_ERE GUARD_LOCKED_BASENAMES_ERE GUARD_EXTRA_APPROVAL_PATHS_ERE GUARD_RELEASE_TAG_ERE GUARD_THEIRS_FILES_ERE GUARD_TEST_PATH_ERE GUARD_TEST_FILE_TEXT_ERE GUARD_SCOPE_ALWAYS_ERE; do
     val=${!v}
     [ -z "$val" ] || ere_ok "$val" || problem "$v is not a valid ERE: $val"
+  done
+  for v in GUARD_APPROVAL_DIRS GUARD_APPROVAL_DIR_ROOTS; do
+    set -f
+    for d in ${!v}; do
+      n=$(guard_norm_dir "$d")
+      if ! printf '%s' "$n" | grep -qE '^[A-Za-z0-9_.@+-]+(/[A-Za-z0-9_.@+-]+)*$' || printf '/%s/' "$n" | grep -qE '/\.\.?/'; then
+        problem "$v entry '$d' is not a repo-relative directory (names of letters, digits and _ . - @ +, joined by /; no leading /, no . or .. part, no ERE)"
+      fi
+    done
+    set +f
+  done
+  for v in GUARD_EXTRA_APPROVAL_PATHS_ERE GUARD_LOCKED_BASENAMES_ERE; do
+    case ${!v} in *'[^[:alnum:]_.-]'*)
+      echo "check-conf: note: $v hand-writes a directory terminator; list the directory in GUARD_APPROVAL_DIRS (and its app root in GUARD_APPROVAL_DIR_ROOTS) instead, see hooks/guard.conf.example" ;;
+    esac
   done
   for c in $(guard_components); do
     d=$(guard_component "$c" DIR)

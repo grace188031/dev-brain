@@ -308,7 +308,7 @@ For each story in the parallel work group:
 
 ### 1c1. Locked and migration queue
 
-A task whose Files Likely Touched (or Affected Files) names a locked core path (`GUARD_LOCKED_PATHS_ERE` in `.claude/guard.conf`; for example the ORM models, the auth middleware and config, the schema source of truth), the schema tool's migrations directory, a guard file (`.claude/guard.conf`, `.claude/settings.json`, `GUARD_EXTRA_APPROVAL_PATHS_ERE`) or the installed plugin's own files (its hooks and `wait-green.sh`) is NOT started. It is listed in the cycle summary as "queued for the user" (`awaiting_user` in the state file). The queue is the only path. No task may reach such a file by any other route:
+A task whose Files Likely Touched (or Affected Files) names a locked core path (`GUARD_LOCKED_PATHS_ERE` in `.claude/guard.conf`; for example the ORM models, the auth middleware and config, the schema source of truth), the schema tool's migrations directory, a guard file (`.claude/guard.conf`, `.claude/settings.json`, `GUARD_EXTRA_APPROVAL_PATHS_ERE`, any file under a `GUARD_APPROVAL_DIRS` directory) or the installed plugin's own files (its hooks and `wait-green.sh`) is NOT started. It is listed in the cycle summary as "queued for the user" (`awaiting_user` in the state file). The queue is the only path. No task may reach such a file by any other route:
 - a Bash write (`sed -i`, a redirect, `python -c`, `tee`, `git checkout <ref> -- <path>`);
 - a push whose refspec names `main` or `staging` in any spelling (a `HEAD:` prefix, a full `refs/heads/` name, `git -c ... push`);
 - a merge through `gh api` (the pull-request merge endpoint or `/merges`) or a GraphQL merge mutation;
