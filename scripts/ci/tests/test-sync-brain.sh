@@ -138,6 +138,20 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
   T0=$(date +%s)
   (cd "$R" && bash "$SB" >/dev/null 2>&1)
   check "... in under 10 seconds" '[ $(( $(date +%s) - T0 )) -lt 10 ]'
+  # A project's own Locked Core cases live in a keep block of the synced
+  # self-test, so a sync keeps them and the script still runs them.
+  TDC=.github/scripts/test-detect-changes.sh
+  check "the shipped $TDC has the project-locked-cases keep block" \
+    'grep -q "sync-brain:keep project-locked-cases" "$PLUGIN/template/$TDC"'
+  awk '/sync-brain:end project-locked-cases/ { print "PROJECT_LOCKED=\"$PROJECT_LOCKED extra/own-locked.txt\"" } { print }' \
+    "$R/$TDC" > "$TMP/tdc" && cat "$TMP/tdc" > "$R/$TDC"
+  sed "s|LOCKED_RE='|LOCKED_RE='^extra/own-locked\\\\.txt\$\||" "$R/.github/workflows/locked-core.yml" > "$TMP/lc" \
+    && cat "$TMP/lc" > "$R/.github/workflows/locked-core.yml"
+  (cd "$R" && bash "$SB" >/dev/null 2>&1)
+  OUT=$(bash "$R/$TDC" 2>&1); RC=$?
+  check "a project's own locked case survives a sync and runs" \
+    'grep -q "extra/own-locked.txt" "$R/$TDC" && [ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "^PASS  project locked: extra/own-locked.txt "' \
+    "rc=$RC $(printf '%s' "$OUT" | grep -E '^FAIL|own-locked' | head -3)"
 fi
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"

@@ -141,15 +141,31 @@ for p in plan_sync/board.config.json.bak plan_sync/BOARD.md .claude/agentsx/a.md
   check "FU-1 not locked: $p" "empty" "$(lc_hit "$p")"
 done
 
-# ---- Locked Core: the preview-smoke files that send the Vercel bypass secret (release-1966 F1) ----
-for p in frontend/app/tests/e2e/bypass.ts frontend/app/tests/e2e/fixtures.ts frontend/app/tests/e2e/results.smoke.ts \
-         frontend/app/playwright.config.ts; do
-  check "F1 locked: $p" "hit" "$(lc_hit "$p")"
+# ---- Locked Core: this project's own paths ----------------------------------
+# The cases above cover the shared CI/guard surface every consumer locks. The
+# paths a project adds to its own LOCKED_RE (the locked-re keep block of
+# locked-core.yml) are listed in the keep block below, which a sync preserves:
+# PROJECT_LOCKED must hit LOCKED_RE, PROJECT_NOT_LOCKED must not (whitespace-
+# separated paths; neighbours belong in the second list, so a widened regex
+# that would ask for the label on ordinary PRs turns red). For example:
+#   PROJECT_LOCKED="src/auth/session.ts db/schema.sql"
+#   PROJECT_NOT_LOCKED="src/auth/session.ts.bak src/authx/a.ts"
+# The default is the template's own project shape: the preview-smoke files
+# that send the hosting bypass secret (release-1966 F1).
+# sync-brain:keep project-locked-cases
+PROJECT_LOCKED="frontend/app/tests/e2e/bypass.ts frontend/app/tests/e2e/fixtures.ts
+  frontend/app/tests/e2e/results.smoke.ts frontend/app/playwright.config.ts"
+PROJECT_NOT_LOCKED="frontend/app/tests/unit/x.test.ts frontend/app/tests/e2ex/a.ts x/frontend/app/tests/e2e/a.ts
+  frontend/app/playwright.config.ts.bak frontend/app/vitest.config.ts"
+# sync-brain:end project-locked-cases
+set -f # the lists are split on whitespace only, never globbed
+for p in $PROJECT_LOCKED; do
+  check "project locked: $p" "hit" "$(lc_hit "$p")"
 done
-for p in frontend/app/tests/unit/x.test.ts frontend/app/tests/e2ex/a.ts x/frontend/app/tests/e2e/a.ts \
-         frontend/app/playwright.config.ts.bak frontend/app/vitest.config.ts; do
-  check "F1 not locked: $p" "empty" "$(lc_hit "$p")"
+for p in $PROJECT_NOT_LOCKED; do
+  check "project not locked: $p" "empty" "$(lc_hit "$p")"
 done
+set +f
 
 # ---- Plan lint trigger covers the plans, plan_sync/ and the schema source (batch-2026-11-21 A2) ----
 PLAN_TRIGGER_RE=$(sed -n "s/^ *PLAN=\$(grep -E '\(.*\)' <<< \"\$CHANGED\" || true)$/\1/p" "$LC")
