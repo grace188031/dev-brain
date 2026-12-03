@@ -67,7 +67,9 @@ Docs:
   Claude Code cloud session run without the plugin's guards until the plugin is installed.
   `claude plugin install` does not upgrade; `claude plugin update dev-brain@dev-brain --scope
   project` does.
-- CONTRIBUTING "Cutting a release". The stale "fetched with the operator's login" wording is
+- Lessons C26 (pin a release, not a commit), S31 (a command guard must not split on shell
+  characters inside quotes) and S32 (a fail-closed hook is only as closed as its wrapper).
+- CONTRIBUTING "Cutting a release". It ends with publishing a GitHub Release from the entry. The stale "fetched with the operator's login" wording is
   gone: the repository is public and fetched with no token.
 
 Upgrading from v0.1.4, in the pin-bump PR:
