@@ -1,23 +1,94 @@
 # Changelog
 
-Consumers pin commits, not versions: a tag here is a label for humans. Each entry names the
-merge commit it was tagged on.
+Consumers pin a release: the full SHA of the commit a `v<version>` tag points at (from v0.1.5 a
+consumer's CI checks this). Each entry names the merge commit it was tagged on, added in the
+following release.
 
-## Unreleased
+## v0.1.5
 
-- **App-neutral keep-block defaults.** A fresh consumer's first sync no longer gets the origin
-  project's values: `backend-ci.yml` `spacy-model` is empty (a comment shows a step's shape),
-  `strip-local-version-step` strips the packages in an empty `STRIP=(...)` list (a no-op that
-  passes, so the `strip-local-version-gate` line stays valid), `pip-audit-ignores` is an empty
-  `IGNORES=(...)` (no `--ignore-vuln` flag), `readiness-health` reports `database` only, and the
-  `pytest` env has one neutral placeholder. `preview-smoke.yml` `smoke-env` is empty, and
-  `.semgrepignore` `project-paths` keeps only `plan_sync/` and the test fixture directories.
-  An existing consumer keeps its own block contents. `test-check-health-ready.sh` (no keep block)
-  uses neutral check keys, so a sync rewrites that self-test's data lines.
-- `test-literals.sh` section 10: a deny-list of origin values in template keep-block defaults,
-  bare bug ids there, and the origin's domain words anywhere under `template/`.
+A slim release before the app template (user rulings 2026-12-03): the fail-closed check moves
+into the synced template, template defaults are app-neutral, and a pin must be a release.
+**An existing consumer reads "Upgrading from v0.1.4" below before it bumps its pin.**
+
+brain-guard (the consumer-side fail-closed check):
+
+- `.claude/scripts/brain-guard.sh` and `.claude/scripts/tests/test-brain-guard.sh` are synced
+  template files (one copy, in the manifest). `template/.claude/settings.example.json` holds the
+  hook registration a consumer copies by hand; sync-brain does not own `.claude/settings.json`.
+- Without the plugin's guards-loaded marker it now also denies (origin project #1991 review H3):
+  adding the review label (`gh pr|issue edit|create`, REST label writes, `addLabelsToLabelable`),
+  the `mergeBranch` mutation, tag deletes and force moves (`git push`, `git tag -d/-f`,
+  `gh release delete`, REST on `git/refs/tags`), force or delete pushes to a protected branch,
+  and any command or `Write|Edit|MultiEdit|NotebookEdit` call naming an approval, GREEN or
+  guards-loaded marker (new `edit` mode). The label, release-tag pattern and protected branches
+  come from `.claude/guard.conf`, read with sed and never sourced.
+- Fail-open paths closed: a large hook input (a `printf | grep -q` pipe could end in SIGPIPE and
+  read as "no match"), a merge split over a backslash-newline, a quoted argument holding
+  `;`, `&`, `|` or a newline before the label flag, `gh pr -R o/r merge`, a branch name glued to
+  `)` or a redirect, a zero-byte or failing script, an invalid ERE or a comment-only value in
+  `guard.conf`. The registration treats an empty script as missing, maps any failure to a deny
+  and says how to restore the script; its missing-script fallback covers every class the script
+  denies.
+- With the guards loaded the script exits before any matching (a 500-line heredoc took 12 s per
+  call, now 0.07 s).
+- The template `locked-core.yml` runs the brain-guard self-test from a fixed line outside the
+  `guard-tests` keep block; the default `LOCKED_RE` gains `^\.claude/scripts/`.
+- `check-conf.sh` rejects a `GUARD_REVIEW_LABEL` with whitespace or `#` (an unquoted trailing
+  comment silently disabled the label rule in the plugin's own guard too).
+
+A pin is a release:
+
+- `plan-lint-ci.sh` (check 4): the pinned commit's `plugin.json` version must be x.y.z,
+  `.claude/guard.conf` must say `DEV_BRAIN_VERSION=<that version>`, and the tag `v<version>` must
+  name exactly the pinned commit. Claude Code installs a new copy of a plugin only when its
+  version changes, so a pin on a later `main` commit with the same version left local installs
+  on old code while CI certified the new SHA.
+- The SessionStart hook prints a WARNING when the loaded plugin's version differs from
+  `DEV_BRAIN_VERSION` (a note when the key is missing). `guard.conf.example` carries the key and
+  a test keeps it equal to `plugin.json`.
+
+Template defaults:
+
+- App-neutral keep-block defaults for a fresh consumer: `backend-ci.yml` `spacy-model` is empty
+  (a comment shows a step's shape), `strip-local-version-step` loops over an empty `STRIP=(...)`
+  list, `pip-audit-ignores` is an empty `IGNORES=(...)`, `readiness-health` checks `database`
+  only, and the `pytest` env has one neutral placeholder. `preview-smoke.yml` `smoke-env` is
+  empty and `.semgrepignore` `project-paths` keeps only `plan_sync/` and the fixture directories.
+  The component layout paths (`LOCKED_RE`, `plan-lint-paths`, `project-locked-cases`) are
+  unchanged. An existing consumer keeps its own block contents.
+- `test-literals.sh` section 10: a deny-list of origin values in template keep-block defaults.
+- `test-detect-changes.sh` reads `${PROJECT_LOCKED:-}` / `${PROJECT_NOT_LOCKED:-}`, so an
+  emptied `project-locked-cases` block no longer aborts under `set -u`.
+
+Docs:
+
+- README "New consumer bootstrap" (what GitHub's "Use this template" does not copy, ten steps,
+  ending with `sync-brain.sh --check`), "Bumping the pin", and the note that a fresh clone and a
+  Claude Code cloud session run without the plugin's guards until the plugin is installed.
+  `claude plugin install` does not upgrade; `claude plugin update dev-brain@dev-brain --scope
+  project` does.
+- CONTRIBUTING "Cutting a release". The stale "fetched with the operator's login" wording is
+  gone: the repository is public and fetched with no token.
+
+Upgrading from v0.1.4, in the pin-bump PR:
+
+1. `.claude/settings.json`: set `ref` to the v0.1.5 release commit, and replace the brain-guard
+   hook commands with the five in `template/.claude/settings.example.json` (the
+   `Write|Edit|MultiEdit|NotebookEdit` entry is new; the other four changed).
+2. `.claude/guard.conf`: add `DEV_BRAIN_VERSION=0.1.5`. Remove any trailing comment from an
+   unquoted `GUARD_REVIEW_LABEL` line.
+3. `claude plugin update dev-brain@dev-brain --scope project`, restart the session, then run
+   `sync-brain.sh --check` and the sync. Whole files change (no keep block is defaulted or
+   dropped): `locked-core.yml`, `plan-lint-ci.sh`, `test-plan-lint-ci.sh`,
+   `test-detect-changes.sh`, `test-check-health-ready.sh`, and the two brain-guard files, which
+   replace a consumer's own copies.
+4. `locked-core.yml` keep blocks: `locked-re` must cover `^\.claude/scripts/` (the synced
+   `test-detect-changes.sh` expects it); a `guard-tests` block that ran the brain-guard
+   self-test drops that line (it now runs from the fixed line above the block).
 
 ## v0.1.4
+
+Tagged on `352f58aea878e41e996467efade39eefca38abda`.
 
 From a `/code-review high` of the IELTS consumer's sync plan (2026-12-03), which ran
 `sync-brain.sh` v0.1.3 against a scratch copy of the consumer, and the consumer reviews of its
