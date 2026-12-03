@@ -1,7 +1,7 @@
 name: CI
 
 # The plugin's own gates, required on main: the hook self-tests, the Python
-# tools' and release scripts' tests plus plan_lint on the fixture consumer, the sync-brain and
+# tools' and release scripts' tests plus plan_lint on the fixture consumer, the sync-brain, new-app and
 # template CI-script self-tests, the command pins, the generalisation
 # contract, shellcheck and the manifest checks. No secret and no token: every
 # job reads only its own checkout.
@@ -78,7 +78,7 @@ jobs:
           git config --global user.email ci@example.invalid
           git config --global user.name ci
           rc=0
-          for t in scripts/ci/tests/test-sync-brain.sh scripts/ci/tests/autopilot-pins.sh scripts/ci/tests/test-literals.sh \
+          for t in scripts/ci/tests/test-sync-brain.sh scripts/ci/tests/test-new-app.sh scripts/ci/tests/autopilot-pins.sh scripts/ci/tests/test-literals.sh \
                    template/.github/scripts/test-detect-changes.sh template/.github/scripts/test-pr-body-check.sh \
                    template/.github/scripts/tests/test-check-health-ready.sh template/.github/scripts/tests/test-preview-smoke-guard.sh \
                    template/.github/scripts/tests/test-plan-lint-ci.sh; do
@@ -119,7 +119,7 @@ jobs:
           shellcheck --version
           # -x follows the `# shellcheck source=` directives; -P SCRIPTDIR
           # resolves them relative to each script.
-          shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh \
+          shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh \
             template/.github/scripts/*.sh template/.github/scripts/tests/*.sh \
             template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
 
