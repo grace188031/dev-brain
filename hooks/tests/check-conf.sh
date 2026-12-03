@@ -31,6 +31,11 @@ else
     val=${!v}
     [ -z "$val" ] || ere_ok "$val" || problem "$v is not a valid ERE: $val"
   done
+  # One label name: an unquoted value with a trailing comment reads back whole,
+  # and a label rule comparing against it would never match.
+  case $GUARD_REVIEW_LABEL in
+    ''|*[[:space:]]*|*'#'*) problem "GUARD_REVIEW_LABEL must be one label name with no whitespace or '#' (quote the value; put a comment on its own line): '$GUARD_REVIEW_LABEL'" ;;
+  esac
   for v in GUARD_APPROVAL_DIRS GUARD_APPROVAL_DIR_ROOTS; do
     set -f
     for d in ${!v}; do

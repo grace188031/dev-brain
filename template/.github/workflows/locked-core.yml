@@ -158,12 +158,15 @@ jobs:
           # 2. The synced CI scripts' own self-tests (project checkout).
           bash .github/scripts/test-detect-changes.sh || rc=1
           bash .github/scripts/tests/test-plan-lint-ci.sh || rc=1
-          # 3. This project's own extra self-tests, last.
-          # sync-brain:keep guard-tests
-          # The synced fail-closed check's self-test (it denies a merge while
-          # the plugin's guards-loaded marker is absent, and reads this
-          # repository's .claude/settings.json registrations).
+          # 3. The synced fail-closed check's self-test (it denies a merge
+          #    while the plugin's guards-loaded marker is absent, and reads
+          #    this repository's .claude/settings.json registrations). A fixed
+          #    line, outside the keep block, so a project cannot drop it.
           bash .claude/scripts/tests/test-brain-guard.sh || rc=1
+          # 4. This project's own extra self-tests, last.
+          # sync-brain:keep guard-tests
+          # For example a project test of its own guard script:
+          #   bash scripts/ci/tests/test-my-guard.sh || rc=1
           # sync-brain:end guard-tests
           [ "$rc" -eq 0 ] || echo "::error::Guard self-tests step failed (see the FAIL lines above)."
           exit "$rc"

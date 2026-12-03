@@ -6,6 +6,7 @@
 # BRAIN_GUARD_SETTINGS overrides the settings file checked (default: the
 # consumer's .claude/settings.json; dev-brain's CI points it at
 # template/.claude/settings.example.json).
+# shellcheck disable=SC2016  # commands under test are literal text in single quotes
 set -u
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SCRIPT=$(cd "$HERE/.." && pwd)/brain-guard.sh
@@ -42,6 +43,16 @@ check() {
   got=$?
   if [ "$got" = "$want" ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: $name (exit $got, want $want)"; fi
 }
+# checkx <name> <expected exit> <mode> <stdin> [VAR=value...]: check with extra environment.
+checkx() {
+  local name=$1 want=$2 mode=$3 input=$4 got
+  shift 4
+  printf '%s' "$input" | env "$@" bash "$SCRIPT" "$mode" >/dev/null 2>&1
+  got=$?
+  if [ "$got" = "$want" ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: $name (exit $got, want $want)"; fi
+}
+# ok_if <name> <condition...>: one PASS or FAIL from a test command.
+ok_if() { local name=$1; shift; if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: $name"; fi; }
 
 bash_in() { jq -cn --arg c "$1" --arg s "${2:-s1}" --arg d "${3:-$REPO}" --arg desc "${4:-}" '{session_id:$s, cwd:$d, tool_name:"Bash", tool_input:{command:$c, description:$desc}}'; }
 prompt_in() { jq -cn --arg p "$1" --arg s "${2:-s1}" --arg d "${3:-$REPO}" '{session_id:$s, cwd:$d, prompt:$p}'; }
@@ -141,6 +152,49 @@ check "writing a GREEN marker denied" 2 bash "$(bash_in "printf 'sha=x' > /repo/
 check "writing a guards-loaded marker by hand denied" 2 bash "$(bash_in "mkdir -p .git/dev-brain && echo plugin_root=/x > .git/dev-brain/guards-s1")"
 check "a .claude path that is not a marker allowed" 0 bash "$(bash_in 'cat .claude/guard.conf')"
 check "unparseable input naming a marker denied" 2 bash 'not json touch .claude/.green-5'
+# Review fix round (origin project #1991 follow-up): spellings the first version missed.
+# Label rules read the whole command: quoting can put the flag in another "segment".
+check "label after a multi-line heredoc body denied" 2 bash "$(bash_in "$(printf '%s\n' 'gh pr create --title "x" --body "$(cat <<'"'"'EOF'"'"'' 'line one' 'line two' 'EOF' ')" --label security-reviewed')")"
+check "label after a body holding ; denied" 2 bash "$(bash_in 'gh pr create --title x --body "fix a; b" --label security-reviewed')"
+check "label after a body holding & denied" 2 bash "$(bash_in 'gh pr edit 5 --body "a & b" --add-label security-reviewed')"
+check "REST label after a field holding | denied" 2 bash "$(bash_in 'gh api repos/o/r/issues/5/labels -f "note=a|b" -f "labels[]=security-reviewed"')"
+check "glued -l<label> denied" 2 bash "$(bash_in 'gh pr create -t x -b y -lsecurity-reviewed')"
+check "REST label write with a variable PR id denied" 2 bash "$(bash_in 'gh api "repos/o/r/issues/$PR/labels" -f "labels[]=security-reviewed"')"
+check "gh pr -R o/r merge denied" 2 bash "$(bash_in 'gh pr -R o/r merge 12')"
+check "gh pr --repo o/r merge denied" 2 bash "$(bash_in 'gh pr --repo o/r merge 5')"
+check "force-push to main inside a subshell denied" 2 bash "$(bash_in '(cd /x && git push --force origin main)')"
+check "force-push to main glued to a redirect denied" 2 bash "$(bash_in 'git push --force origin main>/tmp/log')"
+check "a merge inside \$( ) denied" 2 bash "$(bash_in 'out=$(gh pr merge 12 --merge)')"
+check "a label add inside \$( ) denied" 2 bash "$(bash_in 'x=$(gh pr edit 5 --add-label security-reviewed)')"
+check "force-push to main in a backtick denied" 2 bash "$(bash_in 'echo `git push -f origin main`')"
+check "the remote word is not a branch (git push -f staging feat/x)" 0 bash "$(bash_in 'git push -f staging feat/x')"
+check "a branch path holding -v0.1.4 is not a release tag" 0 bash "$(bash_in 'git push --force-with-lease origin chore/release-v0.1.4')"
+check "git push -o value is not a ref" 0 bash "$(bash_in 'git push -f -o ci.skip origin feat/x')"
+# Cost: prose that only contains the letters gh/git ("through", "github") is not inspected word by word.
+PROSE=$(awk 'BEGIN { print "cat > notes.md <<'"'"'EOF'"'"'"; for (i = 0; i < 2000; i++) print "line " i " goes through the github docs"; print "EOF" }')
+T0=$(date +%s); check "a 2000-line prose heredoc is allowed" 0 bash "$(printf '%s' "$PROSE" | jq -Rsc --arg d "$REPO" '{session_id:"s1", cwd:$d, tool_input:{command:.}}')"; T1=$(date +%s)
+ok_if "... in under 10 seconds without the guards (took $((T1 - T0)) s)" [ $((T1 - T0)) -lt 10 ]
+# Fail closed on a broken pattern: an ERE grep cannot compile counts as a match.
+IREPO="$TMPROOT/invalid-ere-repo"
+g init -q -b main "$IREPO"; mkdir -p "$IREPO/.claude"
+printf "GUARD_RELEASE_TAG_ERE='^(v[0-9]+'\n" > "$IREPO/.claude/guard.conf"
+check "an invalid GUARD_RELEASE_TAG_ERE still denies a tag delete" 2 bash "$(bash_in 'git push --delete origin v1.2.3' s1 "$IREPO")"
+# guard.conf: an unquoted value with a trailing comment; a glob value is not expanded.
+TREPO="$TMPROOT/trailing-comment-repo"
+g init -q -b main "$TREPO"; mkdir -p "$TREPO/.claude"
+printf 'GUARD_REVIEW_LABEL=security-reviewed   # only the user adds it\nGUARD_PROTECTED_BRANCHES=main *\n' > "$TREPO/.claude/guard.conf"
+check "an unquoted label with a trailing comment still denies" 2 bash "$(bash_in 'gh pr edit 5 --add-label security-reviewed' s1 "$TREPO")"
+GLOBDIR="$TMPROOT/globdir"; mkdir -p "$GLOBDIR"; : > "$GLOBDIR/feat-glob"
+got=$(cd "$GLOBDIR" && printf '%s' "$(bash_in 'git push -f origin feat-glob' s1 "$TREPO")" | bash "$SCRIPT" bash >/dev/null 2>&1; echo $?)
+ok_if "a * in GUARD_PROTECTED_BRANCHES is not globbed against the cwd (exit $got)" [ "$got" = 0 ]
+# The hook cwd outside the repository (after a cd): the project dir is the checkout.
+loaded s1
+checkx "guards loaded, cwd outside the repo, CLAUDE_PROJECT_DIR set: allowed" 0 bash "$(bash_in 'gh pr merge 12' s1 "$TMPROOT")" CLAUDE_PROJECT_DIR="$REPO"
+T0=$(date +%s); check "a 2000-line prose heredoc with the guards loaded" 0 bash "$(printf '%s' "$PROSE" | jq -Rsc --arg d "$REPO" '{session_id:"s1", cwd:$d, tool_input:{command:.}}')"; T1=$(date +%s)
+ok_if "... in under 10 seconds with the guards loaded (took $((T1 - T0)) s)" [ $((T1 - T0)) -lt 10 ]
+unload
+checkx "guards not loaded, cwd outside the repo: still denied" 2 bash "$(bash_in 'gh pr merge 12' s1 "$TMPROOT")" CLAUDE_PROJECT_DIR="$REPO"
+
 # With the guards loaded, the plugin's own Bash hook is the guard: brain-guard steps aside.
 loaded s1
 check "review-label write allowed with marker" 0 bash "$(bash_in 'gh pr edit 5 --add-label security-reviewed')"
@@ -244,26 +298,55 @@ if [ "$rc" = 0 ] && [ -z "$out" ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 
 check "unknown mode refused" 2 nope "$(bash_in 'ls')"
 
 # ── the settings.json registrations: every mode is wired, and a missing script fails closed ──
-for mode in session prompt bash tool edit; do
-  n=$(jq --arg m "\"\$f\" $mode;" '[.hooks[][].hooks[].command | select(contains("brain-guard.sh") and contains($m))] | length' "$SETTINGS")
-  if [ "$n" = 1 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: settings.json registers brain-guard $mode $n times, want 1"; fi
+# brain_cmds <settings>: every hook command naming brain-guard.sh (hooks without a command,
+# such as a prompt hook, are skipped).
+brain_cmds() { jq -r '[.hooks[]?[]?.hooks[]? | (.command? // "") | select(contains("brain-guard.sh"))] | .[]' "$1"; }
+# reg_check <settings> <label>: each of the five modes registered exactly once.
+reg_check() {
+  local mode n
+  for mode in session prompt bash tool edit; do
+    n=$(jq --arg m "\"\$f\" $mode;" '[.hooks[]?[]?.hooks[]? | (.command? // "") | select(contains("brain-guard.sh") and contains($m))] | length' "$1" 2>&1)
+    if [ "$n" = 1 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: $2 registers brain-guard $mode '$n' times, want 1"; fi
+  done
+}
+reg_check "$SETTINGS" "settings.json"
+# A consumer's settings.json may hold other hooks, some with no command at all.
+jq '.hooks.PreToolUse += [{"matcher": "Bash", "hooks": [{"type": "prompt", "prompt": "check"}]}]' "$SETTINGS" > "$TMPROOT/settings-extra.json"
+reg_check "$TMPROOT/settings-extra.json" "settings.json with a command-less hook"
+# One fallback grep, the same in all five entries.
+FALLBACKS=$(brain_cmds "$SETTINGS" | sed -n "s/.*elif grep -Eqi '\([^']*\)'.*/\1/p" | sort -u)
+one_fallback() { [ "$(printf '%s\n' "$FALLBACKS" | grep -c .)" = 1 ] && [ "$(brain_cmds "$SETTINGS" | grep -cF "elif grep -Eqi '$FALLBACKS'")" = 5 ]; }
+ok_if "all five entries carry one and the same fallback grep" one_fallback
+ok_if "every entry treats a zero-byte script as missing ([ -s ])" [ "$(brain_cmds "$SETTINGS" | grep -c 'if \[ -s "\$f" \]')" = 5 ]
+cmd_for() { jq -r --arg m "$1" '.hooks.PreToolUse[]? | select(.matcher == $m) | .hooks[]? | (.command? // "") | select(contains("brain-guard.sh"))' "$SETTINGS"; }
+cmd_event() { jq -r --arg e "$1" '.hooks[$e][]? | .hooks[]? | (.command? // "") | select(contains("brain-guard.sh"))' "$SETTINGS"; }
+HOOKCMD=$(cmd_for 'Bash|Monitor')
+EDITCMD=$(cmd_for 'Write|Edit|MultiEdit|NotebookEdit')
+PROMPTCMD=$(cmd_event UserPromptSubmit)
+# run_hook <project dir> <command> <stdin>: the hook command's exit code.
+run_hook() { printf '%s' "$3" | CLAUDE_PROJECT_DIR=$1 bash -c "$2" >/dev/null 2>&1; echo $?; }
+EMPTY="$TMPROOT/no-script"; mkdir -p "$EMPTY"
+ZERO="$TMPROOT/zero-byte"; mkdir -p "$ZERO/.claude/scripts"; : > "$ZERO/.claude/scripts/brain-guard.sh"
+ONE="$TMPROOT/exit-one"; mkdir -p "$ONE/.claude/scripts"; printf 'exit 1\n' > "$ONE/.claude/scripts/brain-guard.sh"
+GOOD="$TMPROOT/exit-zero"; mkdir -p "$GOOD/.claude/scripts"; printf 'cat >/dev/null; exit 0\n' > "$GOOD/.claude/scripts/brain-guard.sh"
+for c in 'gh pr merge 12' 'gh pr edit 5 --add-label security-reviewed' 'git push --delete origin v1.2.3' \
+         'git push --force origin main' 'git push origin +main' 'touch .claude/.green-5' 'git tag -d v1.2.3' 'gh release delete v1.2.3'; do
+  ok_if "missing script: the Bash entry denies '$c'" [ "$(run_hook "$EMPTY" "$HOOKCMD" "$(bash_in "$c")")" = 2 ]
 done
-HOOKCMD=$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Bash|Monitor") | .hooks[].command | select(contains("brain-guard.sh"))' "$SETTINGS")
-EMPTY="$TMPROOT/no-script"
-mkdir -p "$EMPTY"
-printf '%s' "$(bash_in 'gh pr merge 12')" | CLAUDE_PROJECT_DIR=$EMPTY bash -c "$HOOKCMD" >/dev/null 2>&1; rc=$?
-if [ "$rc" = 2 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: missing script must deny a merge (exit $rc)"; fi
-printf '%s' "$(bash_in 'ls')" | CLAUDE_PROJECT_DIR=$EMPTY bash -c "$HOOKCMD" >/dev/null 2>&1; rc=$?
-if [ "$rc" = 0 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: missing script must allow other commands (exit $rc)"; fi
-EDITCMD=$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Write|Edit|MultiEdit|NotebookEdit") | .hooks[].command | select(contains("brain-guard.sh"))' "$SETTINGS")
+ok_if "missing script: the Bash entry allows ls" [ "$(run_hook "$EMPTY" "$HOOKCMD" "$(bash_in 'ls')")" = 0 ]
+ok_if "missing script: the Bash entry allows a feature-branch push" [ "$(run_hook "$EMPTY" "$HOOKCMD" "$(bash_in 'git push -u origin feat/x')")" = 0 ]
+ok_if "zero-byte script: a merge is denied" [ "$(run_hook "$ZERO" "$HOOKCMD" "$(bash_in 'gh pr merge 12')")" = 2 ]
+ok_if "a script exiting 1: denied" [ "$(run_hook "$ONE" "$HOOKCMD" "$(bash_in 'ls')")" = 2 ]
+ok_if "a script exiting 0: allowed" [ "$(run_hook "$GOOD" "$HOOKCMD" "$(bash_in 'ls')")" = 0 ]
+ok_if "missing script: the prompt entry blocks a /autopilot prompt" [ "$(run_hook "$EMPTY" "$PROMPTCMD" "$(prompt_in '/autopilot')")" = 2 ]
 if [ -n "$EDITCMD" ]; then
-  printf '%s' "$(tool_in Write file_path "$REPO/.claude/.approval-x")" | CLAUDE_PROJECT_DIR=$EMPTY bash -c "$EDITCMD" >/dev/null 2>&1; rc=$?
-  if [ "$rc" = 2 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: missing script must deny a marker edit (exit $rc)"; fi
-  printf '%s' "$(tool_in Write file_path "$REPO/src/a.ts")" | CLAUDE_PROJECT_DIR=$EMPTY bash -c "$EDITCMD" >/dev/null 2>&1; rc=$?
-  if [ "$rc" = 0 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: missing script must allow an ordinary edit (exit $rc)"; fi
+  ok_if "missing script: the edit entry denies a marker edit" [ "$(run_hook "$EMPTY" "$EDITCMD" "$(tool_in Write file_path "$REPO/.claude/.approval-x")")" = 2 ]
+  ok_if "missing script: the edit entry allows an ordinary edit" [ "$(run_hook "$EMPTY" "$EDITCMD" "$(tool_in Write file_path "$REPO/src/a.ts")")" = 0 ]
 else
   FAIL=$((FAIL + 1)); echo "FAIL: no PreToolUse Write|Edit|MultiEdit|NotebookEdit entry runs brain-guard.sh"
 fi
+out=$(printf '%s' "$(bash_in 'gh pr merge 1')" | CLAUDE_PROJECT_DIR=$EMPTY bash -c "$HOOKCMD" 2>&1)
+ok_if "the fallback message says how to restore the script" grep -q 'sync-brain' <<< "$out"
 if jq -e '.extraKnownMarketplaces["dev-brain"].source.ref | test("^[0-9a-f]{40}$")' "$SETTINGS" >/dev/null; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: the dev-brain pin must be a full commit SHA"; fi
 
 echo "brain-guard: $PASS passed, $FAIL failed"

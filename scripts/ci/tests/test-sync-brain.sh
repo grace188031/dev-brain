@@ -200,6 +200,17 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
   check "--check reports drift in a consumer's edited brain-guard.sh" '[ "$RC" -eq 1 ] && printf "%s\n" "$OUT" | grep -q "drift: .claude/scripts/brain-guard.sh"' "rc=$RC"
   (cd "$R" && bash "$SB" >/dev/null 2>&1)
   check "... and a sync restores it byte-identical" 'cmp -s "$PLUGIN/template/.claude/scripts/brain-guard.sh" "$R/.claude/scripts/brain-guard.sh"'
+  # The brain-guard self-test runs from a fixed line of locked-core.yml, outside the
+  # guard-tests keep block: a consumer's own block cannot drop it.
+  LCY=.github/workflows/locked-core.yml
+  awk '/# sync-brain:keep guard-tests/ { print; print "          # mine"; skip = 1; next }
+       /# sync-brain:end guard-tests/ { skip = 0 } !skip' "$R/$LCY" > "$TMP/lcy" && cat "$TMP/lcy" > "$R/$LCY"
+  (cd "$R" && bash "$SB" >/dev/null 2>&1)
+  outside_keep() { awk '/sync-brain:keep/ { inb = 1; next } /sync-brain:end/ { inb = 0; next } !inb' "$1"; }
+  check "locked-core.yml runs test-brain-guard.sh outside any keep block, after a sync over a project's own guard-tests block" \
+    'grep -q "# mine" "$R/$LCY" && outside_keep "$R/$LCY" | grep -qE "^          bash \.claude/scripts/tests/test-brain-guard\.sh \|\| rc=1$"'
+  check "... and the template's guard-tests default does not name brain-guard" \
+    '! awk "/sync-brain:keep guard-tests/,/sync-brain:end guard-tests/" "$PLUGIN/template/$LCY" | grep -q brain-guard'
   T0=$(date +%s)
   (cd "$R" && bash "$SB" >/dev/null 2>&1)
   check "... in under 10 seconds" '[ $(( $(date +%s) - T0 )) -lt 10 ]'

@@ -82,26 +82,43 @@ The review label, the release-tag pattern and the protected branches come from t
 parsed, never sourced; without one the defaults lean to deny (see the script's header). With the
 plugin's guards loaded every mode exits 0: the plugin's own hooks are then the guard.
 
-Each command first resolves `"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh"`
-and runs it when the file exists. When it is missing (a branch that deleted it, a checkout
-before the first sync), the `elif grep -Eqi 'merge|autopilot'` branch reads the hook input on
-stdin and exits 2 (block) when it mentions a merge or autopilot at all, so a missing script
-fails closed for those, while every other call still runs. The `edit` entry's grep also names
-the marker prefixes (`'merge|autopilot|\.approval-|\.green-|dev-brain/guards-'`); the other four
-keep `'merge|autopilot'`. `test-brain-guard.sh` checks that each of the five modes is registered
-exactly once and that the Bash and edit entries deny with the script missing; it reads
-`.claude/settings.json` (or `BRAIN_GUARD_SETTINGS`; dev-brain's CI points it at the example).
+Each command first resolves `"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh"`.
+When that file exists and is not empty (`[ -s "$f" ]`), it runs it and turns any non-zero exit
+into exit 2 (block), so a broken or half-written script denies instead of allowing. When it is
+missing or empty (a branch that deleted it, a checkout before the first sync), the
+`elif grep -Eqi '...'` branch matches the WHOLE raw hook input (the JSON on stdin: command,
+prompt, file path, cwd, everything) against one fallback pattern, the same in all five entries:
 
-The `edit` entry is new in the version after v0.1.4: every existing consumer adds it to its
-`.claude/settings.json` in the same PR as that pin bump. The synced `test-brain-guard.sh`
-requires it, so the consumer's Guard self-tests job is red until it is there.
+```
+merge|autopilot|\.approval-|\.green-|dev-brain/guards-|label|--force|--delete|--mirror|--prune|push.*[[:space:]](-[a-z]*[fd]|[+:])|tag[[:space:]](.*[[:space:]])?-[a-z]*[df]|release[[:space:]]+delete|refs/tags
+```
+
+and exits 2 on a match, with a message saying how to restore the script (run the plugin's
+`sync-brain.sh`, or `git checkout -- .claude/scripts/brain-guard.sh`). So with the script missing,
+merges, `/autopilot`, anything naming a label, force, delete, prune and mirror pushes, `git tag
+-d/-f`, `gh release delete`, tag refs and marker files are all denied, and so is any other call
+whose input merely contains one of those words: a prompt that says "merge", or a session whose
+cwd is `/Users/u/emergency-app`, is blocked too. A new consumer therefore runs its first sync
+(which creates the script) before starting a Claude session in the repository, or expects those
+denials until the script exists. `test-brain-guard.sh` checks that each of the five modes is
+registered exactly once (other hooks, with or without a `command`, are ignored), that all five
+carry the same fallback, that the missing, zero-byte and failing-script cases deny, and that an
+ordinary call still runs; it reads `.claude/settings.json` (or `BRAIN_GUARD_SETTINGS`; dev-brain's
+CI points it at the example).
+
+The hook commands changed in the version after v0.1.4 (the `edit` entry is new, and all five use
+`[ -s ]`, the exit-code mapping and the wider fallback): every existing consumer copies the five
+entries from `template/.claude/settings.example.json` into its `.claude/settings.json` in the
+same PR as that pin bump. The synced `test-brain-guard.sh` requires them, so the consumer's Guard
+self-tests job is red until they are there.
 
 Consumer impact: a consumer that already keeps its own `brain-guard.sh` and
 `test-brain-guard.sh` gets them replaced by the synced copies at its next pin bump (they have no
 keep blocks, so they are byte-identical to the template afterwards and `--check` reports any
 local edit as drift). Both paths belong in `locked-core.yml` `LOCKED_RE` (the template default
-has `^\.claude/scripts/`) and in CODEOWNERS, and the template's `guard-tests` keep block runs the
-self-test by default.
+has `^\.claude/scripts/`) and in CODEOWNERS. `locked-core.yml` runs the self-test from a fixed
+line just above the `guard-tests` keep block, so a consumer that already runs it inside that
+block removes its own line there (else it runs twice).
 
 Bumping the pin is a PR in the consumer like any dependency bump; its body carries
 `git diff <old>..<new> -- .claude-plugin/ hooks/ agents/ commands/ skills/ scripts/ template/`

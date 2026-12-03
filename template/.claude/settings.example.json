@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -f \"$f\" ]; then bash \"$f\" session; elif grep -Eqi 'merge|autopilot'; then echo 'brain-guard.sh not found: merge and autopilot denied (fail closed)' >&2; exit 2; fi"
+            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -s \"$f\" ]; then bash \"$f\" session; rc=$?; [ \"$rc\" -eq 0 ] || exit 2; elif grep -Eqi 'merge|autopilot|\\.approval-|\\.green-|dev-brain/guards-|label|--force|--delete|--mirror|--prune|push.*[[:space:]](-[a-z]*[fd]|[+:])|tag[[:space:]](.*[[:space:]])?-[a-z]*[df]|release[[:space:]]+delete|refs/tags'; then echo 'brain-guard.sh is missing or empty: merges, /autopilot, review-label writes, tag deletes, force-pushes and marker writes are denied (fail closed). Restore it: run the dev-brain sync-brain.sh, or git checkout -- .claude/scripts/brain-guard.sh' >&2; exit 2; fi"
           }
         ]
       }
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -f \"$f\" ]; then bash \"$f\" prompt; elif grep -Eqi 'merge|autopilot'; then echo 'brain-guard.sh not found: merge and autopilot denied (fail closed)' >&2; exit 2; fi"
+            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -s \"$f\" ]; then bash \"$f\" prompt; rc=$?; [ \"$rc\" -eq 0 ] || exit 2; elif grep -Eqi 'merge|autopilot|\\.approval-|\\.green-|dev-brain/guards-|label|--force|--delete|--mirror|--prune|push.*[[:space:]](-[a-z]*[fd]|[+:])|tag[[:space:]](.*[[:space:]])?-[a-z]*[df]|release[[:space:]]+delete|refs/tags'; then echo 'brain-guard.sh is missing or empty: merges, /autopilot, review-label writes, tag deletes, force-pushes and marker writes are denied (fail closed). Restore it: run the dev-brain sync-brain.sh, or git checkout -- .claude/scripts/brain-guard.sh' >&2; exit 2; fi"
           }
         ]
       }
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -f \"$f\" ]; then bash \"$f\" bash; elif grep -Eqi 'merge|autopilot'; then echo 'brain-guard.sh not found: merge and autopilot denied (fail closed)' >&2; exit 2; fi"
+            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -s \"$f\" ]; then bash \"$f\" bash; rc=$?; [ \"$rc\" -eq 0 ] || exit 2; elif grep -Eqi 'merge|autopilot|\\.approval-|\\.green-|dev-brain/guards-|label|--force|--delete|--mirror|--prune|push.*[[:space:]](-[a-z]*[fd]|[+:])|tag[[:space:]](.*[[:space:]])?-[a-z]*[df]|release[[:space:]]+delete|refs/tags'; then echo 'brain-guard.sh is missing or empty: merges, /autopilot, review-label writes, tag deletes, force-pushes and marker writes are denied (fail closed). Restore it: run the dev-brain sync-brain.sh, or git checkout -- .claude/scripts/brain-guard.sh' >&2; exit 2; fi"
           }
         ]
       },
@@ -37,7 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -f \"$f\" ]; then bash \"$f\" tool; elif grep -Eqi 'merge|autopilot'; then echo 'brain-guard.sh not found: merge and autopilot denied (fail closed)' >&2; exit 2; fi"
+            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -s \"$f\" ]; then bash \"$f\" tool; rc=$?; [ \"$rc\" -eq 0 ] || exit 2; elif grep -Eqi 'merge|autopilot|\\.approval-|\\.green-|dev-brain/guards-|label|--force|--delete|--mirror|--prune|push.*[[:space:]](-[a-z]*[fd]|[+:])|tag[[:space:]](.*[[:space:]])?-[a-z]*[df]|release[[:space:]]+delete|refs/tags'; then echo 'brain-guard.sh is missing or empty: merges, /autopilot, review-label writes, tag deletes, force-pushes and marker writes are denied (fail closed). Restore it: run the dev-brain sync-brain.sh, or git checkout -- .claude/scripts/brain-guard.sh' >&2; exit 2; fi"
           }
         ]
       },
@@ -46,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -f \"$f\" ]; then bash \"$f\" edit; elif grep -Eqi 'merge|autopilot|\\.approval-|\\.green-|dev-brain/guards-'; then echo 'brain-guard.sh not found: merge, autopilot and marker writes denied (fail closed)' >&2; exit 2; fi"
+            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -s \"$f\" ]; then bash \"$f\" edit; rc=$?; [ \"$rc\" -eq 0 ] || exit 2; elif grep -Eqi 'merge|autopilot|\\.approval-|\\.green-|dev-brain/guards-|label|--force|--delete|--mirror|--prune|push.*[[:space:]](-[a-z]*[fd]|[+:])|tag[[:space:]](.*[[:space:]])?-[a-z]*[df]|release[[:space:]]+delete|refs/tags'; then echo 'brain-guard.sh is missing or empty: merges, /autopilot, review-label writes, tag deletes, force-pushes and marker writes are denied (fail closed). Restore it: run the dev-brain sync-brain.sh, or git checkout -- .claude/scripts/brain-guard.sh' >&2; exit 2; fi"
           }
         ]
       }

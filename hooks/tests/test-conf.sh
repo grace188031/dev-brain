@@ -82,6 +82,18 @@ conf_set "$K" GUARD_APPROVAL_DIR_ROOTS 'frontend/app'
 conf_set "$K" GUARD_EXTRA_APPROVAL_PATHS_ERE "\.github/workflows(/[^[:space:]']*)?([^[:alnum:]_.-]|\$)"
 OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
 check "check-conf still accepts the v0.1.3 hand-written directory form, with a note" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "GUARD_APPROVAL_DIRS"' "rc=$RC: $OUT"
+# GUARD_REVIEW_LABEL is one label name: an unquoted value with a trailing comment
+# reads back as the whole string (guard_conf_get keeps it), which no label equals.
+conf_del "$K" GUARD_REVIEW_LABEL
+printf 'GUARD_REVIEW_LABEL=security-reviewed   # only the user adds it\n' >> "$K/.claude/guard.conf"
+OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+check "check-conf rejects a GUARD_REVIEW_LABEL with a trailing comment" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "GUARD_REVIEW_LABEL"' "rc=$RC: $OUT"
+conf_set "$K" GUARD_REVIEW_LABEL 'security reviewed'
+OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+check "check-conf rejects a GUARD_REVIEW_LABEL with whitespace" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "GUARD_REVIEW_LABEL"' "rc=$RC: $OUT"
+conf_set "$K" GUARD_REVIEW_LABEL 'security-reviewed'
+OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+check "check-conf accepts a one-word GUARD_REVIEW_LABEL" '[ "$RC" -eq 0 ]' "rc=$RC: $OUT"
 ( . "$HOOKS/lib/guard.sh"; guard_load_conf "$K"; printf '%s\n' "$GUARD_LOCKED_TEXT_ERE" ) > "$TMPROOT/dirs.ere" 2>"$TMPROOT/dirs.err"
 check "the derived command ERE compiles"           'printf "" | grep -qE -- "$(cat "$TMPROOT/dirs.ere")"; [ $? -ne 2 ] && [ ! -s "$TMPROOT/dirs.err" ]'
 
