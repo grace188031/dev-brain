@@ -3,6 +3,20 @@
 Consumers pin commits, not versions: a tag here is a label for humans. Each entry names the
 merge commit it was tagged on.
 
+## Unreleased
+
+- **App-neutral keep-block defaults.** A fresh consumer's first sync no longer gets the origin
+  project's values: `backend-ci.yml` `spacy-model` is empty (a comment shows a step's shape),
+  `strip-local-version-step` strips the packages in an empty `STRIP=(...)` list (a no-op that
+  passes, so the `strip-local-version-gate` line stays valid), `pip-audit-ignores` is an empty
+  `IGNORES=(...)` (no `--ignore-vuln` flag), `readiness-health` reports `database` only, and the
+  `pytest` env has one neutral placeholder. `preview-smoke.yml` `smoke-env` is empty, and
+  `.semgrepignore` `project-paths` keeps only `plan_sync/` and the test fixture directories.
+  An existing consumer keeps its own block contents. `test-check-health-ready.sh` (no keep block)
+  uses neutral check keys, so a sync rewrites that self-test's data lines.
+- `test-literals.sh` section 10: a deny-list of origin values in template keep-block defaults,
+  bare bug ids there, and the origin's domain words anywhere under `template/`.
+
 ## v0.1.4
 
 From a `/code-review high` of the IELTS consumer's sync plan (2026-12-03), which ran

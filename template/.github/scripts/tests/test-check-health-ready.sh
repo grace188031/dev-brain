@@ -22,11 +22,11 @@ expect() {
 }
 
 # ---- a project with three checks keys (the shipped backend-ci.yml default) ----
-export HEALTH_CHECK_KEYS="database,scoring_enabled,dead_scoring_jobs"
-READY='{"status":"ready","checks":{"database":true,"scoring_enabled":true,"dead_scoring_jobs":0}}'
+export HEALTH_CHECK_KEYS="database,queue_enabled,dead_jobs"
+READY='{"status":"ready","checks":{"database":true,"queue_enabled":true,"dead_jobs":0}}'
 expect "ready, real shape" 0 200 "$READY"
-expect "ready, dead_scoring_jobs absent" 0 200 '{"status":"ready","checks":{"database":true,"scoring_enabled":true}}'
-expect "not_ready" 1 200 '{"status":"not_ready","checks":{"database":false,"scoring_enabled":true,"dead_scoring_jobs":-1}}'
+expect "ready, dead_jobs absent" 0 200 '{"status":"ready","checks":{"database":true,"queue_enabled":true}}'
+expect "not_ready" 1 200 '{"status":"not_ready","checks":{"database":false,"queue_enabled":true,"dead_jobs":-1}}'
 expect "HTTP 404 (wrong path)" 1 404 '{"detail":"Not Found"}'
 expect "HTTP 503" 1 503 "$READY"
 expect "not JSON" 1 200 '<html>oops</html>'
@@ -37,7 +37,7 @@ expect "free-text status" 1 200 '{"status":"db at 10.0.0.5 down","checks":{}}'
 expect "array body" 1 200 '[1,2]'
 
 # ---- spaces around the commas are tolerated; an empty entry adds no key ----
-HEALTH_CHECK_KEYS=" database , scoring_enabled,, dead_scoring_jobs " expect "keys list with spaces and an empty entry" 0 200 "$READY"
+HEALTH_CHECK_KEYS=" database , queue_enabled,, dead_jobs " expect "keys list with spaces and an empty entry" 0 200 "$READY"
 
 # ---- the default: HEALTH_CHECK_KEYS unset allows `database` only ----
 unset HEALTH_CHECK_KEYS
@@ -45,7 +45,7 @@ expect "default keys: database only, ready" 0 200 '{"status":"ready","checks":{"
 expect "default keys: a project-specific key is unknown" 1 200 "$READY"
 expect "default keys: checks absent, ready" 0 200 '{"status":"ready"}'
 HEALTH_CHECK_KEYS="" expect "empty keys list falls back to the default (database)" 0 200 '{"status":"ready","checks":{"database":true}}'
-HEALTH_CHECK_KEYS="" expect "empty keys list falls back to the default (other key unknown)" 1 200 '{"status":"ready","checks":{"scoring_enabled":true}}'
+HEALTH_CHECK_KEYS="" expect "empty keys list falls back to the default (other key unknown)" 1 200 '{"status":"ready","checks":{"queue_enabled":true}}'
 
 # A failing body must never be echoed (it may hold what the shape check rejected).
 printf '%s' '{"status":"ready","checks":{"database":"postgresql://u:pw@h/db"}}' > "$TMP/body.json"

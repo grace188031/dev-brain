@@ -259,5 +259,25 @@ report "$H" "locked-core.yml report step: names decide/fetch/plans/guards failur
 H=$(grep -rniE 'ielts|band score|transcript' template/ hooks/guard.conf.example | grep -viE 'for example|e\.g\.' | cut -c1-160 || true)
 report "$H" "template/ and guard.conf.example name the origin app only in a line marked as an example" "the origin app's name, result or output as fact in a consumer-bound file"
 
+# 10. a fresh consumer gets each keep block's template default on its first sync, so a default is
+# app-neutral: no origin ML library or model, advisory id, domain word, product env name or
+# product path (a project's own values arrive in its own copy of the block), and an origin bug id
+# there is cited as "origin project bug-N". A line marked "for example" / "e.g." may name one.
+ORIGIN='torch|transformers|spacy|en_core_web|\+cpu|PYSEC-[0-9]|GHSA-|scoring|examiner|calibration|webapp|huggingface|sample_sets|SMOKE_RESULTS|\.sprint/|\.autoloop/|frontend/template/'
+# A marker is a whole comment line (a header that only mentions the syntax is not one).
+keep_lines() { awk '/^[[:space:]]*#[[:space:]]*sync-brain:keep [a-z0-9-]+[[:space:]]*$/ { inb = 1; next } /^[[:space:]]*#[[:space:]]*sync-brain:end [a-z0-9-]+[[:space:]]*$/ { inb = 0; next } inb { print FILENAME ":" FNR ": " $0 }' "$1"; }
+H=""
+for f in template/.github/workflows/*.yml template/.github/dependabot.yml template/.semgrepignore template/.github/requirements-ci.txt template/.github/scripts/*.sh template/.github/scripts/*.py template/.github/scripts/tests/*.sh; do
+  [ -f "$f" ] || continue
+  h=$(keep_lines "$f" | grep -iE "$ORIGIN" | grep -viE 'for example|e\.g\.' || true)
+  [ -n "$h" ] && H="$H$h"$'\n'
+  h=$(keep_lines "$f" | grep -E 'bug-[0-9]' | grep -vE 'origin project (bug|#)' || true)
+  [ -n "$h" ] && H="$H$h (bug id without 'origin project')"$'\n'
+done
+report "$H" "template keep-block defaults are app-neutral (no origin library, model, advisory id, domain word, env name or product path; bug ids cited as origin project)" "an origin-app value in a template keep-block default"
+# 10b. the origin's domain words nowhere in a consumer-bound file as fact (the self-tests' data too).
+H=$(grep -rniE 'scoring|examiner' template/ hooks/guard.conf.example | grep -viE 'for example|e\.g\.' | cut -c1-160 || true)
+report "$H" "template/ and guard.conf.example use no origin domain word (scoring, examiner) outside an example" "an origin domain word in a consumer-bound file"
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -134,9 +134,9 @@ jobs:
           PREVIEW_BASE_URL: ${{ steps.guard.outputs.base_url }}
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
           # sync-brain:keep smoke-env
-          # Repo variables the smoke specs read (the origin project's default: a session
-          # id for the results flow; a spec without its variable skips).
-          SMOKE_RESULTS_SESSION_ID: ${{ vars.SMOKE_RESULTS_SESSION_ID }}
+          # Repo variables the smoke specs read, one per line (none by default;
+          # a spec without its variable should skip). Shape:
+          #   SMOKE_<NAME>: ${{ vars.SMOKE_<NAME> }}
           # sync-brain:end smoke-env
         run: |
           set -uo pipefail
