@@ -87,6 +87,10 @@ convention, not an app path, and `app-template` ships it.
 3. Put the annotated tag `v<version>` on exactly the merge commit on `main` that carries that
    version. Consumers' CI requires the tag to name the pinned commit.
 4. Never move a tag. A wrong release is answered by the next patch release.
+5. Publish a GitHub Release for the tag, with the version's `CHANGELOG.md` entry as its notes:
+   `gh release create v<version> --verify-tag --title v<version> --notes-file <entry>`. The
+   Release is a notes page for people (watchers are notified, and a pin-bump PR can link it);
+   Claude Code and consumers' CI read the tag and `plugin.json`, never the Release.
 
 ## Checks before a PR
 
