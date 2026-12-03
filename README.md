@@ -17,7 +17,7 @@ guard, command and lesson, enforced by hooks and CI rather than remembered.
 | Agents | `agents/` | `dev-brain:security-reviewer` (the per-user ownership check is an unconditional P0; the tenant half applies only with a tenant module), `dev-brain:schema-guard` (read-only three-way schema compare), `dev-brain:autopilot-task`. |
 | Skills | `skills/` | Path-scoped rules that load with matching files (`ci`, `tests`, `backend`, `frontend`, `monitoring`, `plan-docs`, `schema`), the plan templates and `plan.schema.json` (`plan-templates`), and the shared `lessons` (180 rows). |
 | Scripts | `scripts/` | `ci/wait-green.sh` (waits for a PR's required rows, writes the GREEN marker), `ci/sync-brain.sh` (refreshes the consumer files GitHub cannot load from a plugin), `plan_lint.py`, `plan_migrate.py`, `plan_board.py`, `docs/prisma_to_mermaid.py`, `docs/openapi_to_table.py`, the release scripts `release/release_bump.py` (computes and writes the next version per component and the CHANGELOG section), `release/release_tag.py` (the fail-closed gates around a promotion and its tags) and `release/dependabot_check.py` (may Claude merge this Dependabot PR), with `release/release_config.py` (their config contract) and `release/release.config.example.json`, all stdlib. |
-| Template | `template/` | What `sync-brain.sh` copies into a consumer: the CI workflows and scripts, `dependabot.yml`, `requirements-ci.txt`, `.semgrepignore`, the always-on rules `merge-gates.md` and `consoles.md`, and the CLAUDE.md core. |
+| Template | `template/` | What `sync-brain.sh` copies into a consumer: the CI workflows and scripts, `dependabot.yml`, `requirements-ci.txt`, `.semgrepignore`, the always-on rules `merge-gates.md` and `consoles.md`, the fail-closed check `.claude/scripts/brain-guard.sh` and its self-test `.claude/scripts/tests/test-brain-guard.sh`, and the CLAUDE.md core. Not synced: `template/.claude/settings.example.json`, which a consumer copies by hand into its `.claude/settings.json` once. |
 
 This repository is public (since 2026-12-01): it holds no secrets, no credentials and no project
 data (a history scan with gitleaks and the contract test ran before it was opened). Anyone can
@@ -137,18 +137,51 @@ Pin releases only. `plan-lint-ci.sh` also requires the pinned
 commit to be the target of the `v<version>` tag that matches its `.claude-plugin/plugin.json`
 version, and `.claude/guard.conf` to say `DEV_BRAIN_VERSION=<x.y.z>` with that same version. The
 plugin's SessionStart hook prints a WARNING when the loaded plugin's version differs from
-`DEV_BRAIN_VERSION`. So, for every bump:
+`DEV_BRAIN_VERSION`.
 
-1. set `source.ref` to `git rev-parse 'v<version>^{commit}'` and `DEV_BRAIN_VERSION` to
-   `<version>`, in the same PR;
-2. after the merge, update the installed plugin in each clone:
-   `claude plugin update dev-brain@dev-brain --scope project`, then restart the session (or run
-   `/reload-plugins`). `claude plugin install` does not upgrade an installed plugin.
+An existing consumer bumps in ONE PR, in this order:
+
+1. Set `source.ref` in `.claude/settings.json` to the release commit,
+   `git rev-parse 'v<version>^{commit}'`, and `DEV_BRAIN_VERSION` in `.claude/guard.conf` to
+   `<version>`.
+2. Run `claude plugin update dev-brain@dev-brain --scope project` and restart the session, so
+   the new plugin root exists locally. The SessionStart line prints it ("dev-brain plugin
+   <version> loaded from <plugin root>"). `claude plugin install` does not upgrade an installed
+   plugin.
+3. Run `bash <plugin root>/scripts/ci/sync-brain.sh --root . --check`, read the keep-block
+   report, then run the sync (the same command without `--check`).
+4. Apply the release's upgrade steps from `CHANGELOG.md` (and the subsection below). The sync
+   never edits a keep block or `.claude/settings.json`; those edits are yours.
+5. Run the synced self-tests the Guard self-tests job runs:
+   `bash .github/scripts/test-detect-changes.sh`,
+   `bash .github/scripts/tests/test-plan-lint-ci.sh`,
+   `bash .claude/scripts/tests/test-brain-guard.sh`, and
+   `DEV_BRAIN_ROOT=<plugin root> bash .github/scripts/plan-lint-ci.sh guards`.
+6. Open the PR. It touches locked files, so it needs the user's review label.
+
+No template workflow runs `sync-brain.sh --check`, so CI does not flag a bumped pin with stale
+synced files. Step 3 is the only check.
 
 Claude Code installs a new copy of a plugin only when its version changes, and it reads the
 `plugin.json` `version` first. A pin moved to a later commit with the same version would leave
 every local install on the old code while CI certifies the new one. That is why a pin must be
 a release.
+
+#### Upgrading to v0.1.5 from v0.1.4
+
+- `.claude/guard.conf`: add `DEV_BRAIN_VERSION=0.1.5`.
+- `.claude/settings.json`: replace the brain-guard hook commands with the five from
+  `template/.claude/settings.example.json`. The fifth entry (`Write|Edit|MultiEdit|NotebookEdit`)
+  is new, and the four existing commands changed.
+- `.github/workflows/locked-core.yml`: in the `locked-re` keep block, add `|^\.claude/scripts/`
+  to `LOCKED_RE` unless it already covers that directory. The sync does not touch that block,
+  and the synced `test-detect-changes.sh` expects `.claude/scripts/brain-guard.sh` to be locked
+  (otherwise: `FAIL B2 locked: .claude/scripts/brain-guard.sh expected=hit got=empty`).
+- `.claude/scripts/brain-guard.sh` and `.claude/scripts/tests/test-brain-guard.sh`: a
+  consumer's own copies are replaced by the synced ones.
+- The brain-guard self-test now runs from a fixed line of `locked-core.yml`, outside the
+  `guard-tests` keep block. If your `guard-tests` block runs it, remove that line, or it runs
+  twice.
 
 ## New consumer bootstrap
 
@@ -227,7 +260,7 @@ What "Use this template" does NOT copy, and the step that supplies it:
    | `BACKEND_API_BASE_URL` | `backend-ci.yml`, `Backend readiness (after deploy)` (push only) | readiness not checked (warning) |
    | `VERCEL_TEAM_SLUG` | `preview-smoke.yml` (the hosting console's team) | Preview Smoke not configured (warning), nothing sent |
    | `PREVIEW_CUSTOM_HOST` | `preview-smoke.yml` | no custom preview host |
-   | `SMOKE_RESULTS_SESSION_ID` | `preview-smoke.yml`, inside the `smoke-env` keep block | the spec that needs it skips |
+   | any `SMOKE_<NAME>` the project adds to the `smoke-env` keep block | `preview-smoke.yml` | the spec that needs it should skip |
 
    Set one with `gh variable set <NAME> --body <value>`. `preview-smoke.yml` also reads one
    optional secret, `VERCEL_AUTOMATION_BYPASS_SECRET`; without it the smoke does not run
@@ -244,6 +277,12 @@ What "Use this template" does NOT copy, and the step that supplies it:
 
    Keep `autoUpdate` `false`. The hook entries are explained in "The fail-closed hook wiring";
    do not change them.
+
+   Do steps 5 to 9 from a plain terminal, and use a Claude Code session in step 8 only to read
+   the plugin root. Until the first sync
+   (step 9) writes `brain-guard.sh`, the registered hooks' missing-script fallback denies any
+   call whose hook input mentions a merge, autopilot or a marker, prompts and file paths
+   included (see "The fail-closed hook wiring").
 
 6. **Write `.claude/guard.conf`** from `hooks/guard.conf.example`: the branches, locked files,
    release tags, review label, required rows (step 2), must-pass rules and stop-hook
@@ -268,13 +307,22 @@ What "Use this template" does NOT copy, and the step that supplies it:
      `scripts/release/release_config.py`. The backend Quality Gate runs
      `release_config.py --check` on it.
 
-8. **Install the plugin.** When you trust the folder, Claude Code adds the marketplace from the
-   repository's `.claude/settings.json`. Or add it by hand, then install:
+8. **Install the plugin.** The main path: trust the folder, and Claude Code adds the marketplace
+   declared in the repository's `.claude/settings.json` (`extraKnownMarketplaces.dev-brain`, at
+   its `ref`). Then install:
 
    ```
-   claude plugin marketplace add grace188031/dev-brain#<release sha> --scope project
    claude plugin install dev-brain@dev-brain --scope project
    ```
+
+   By hand, as an alternative, add the marketplace first:
+
+   ```
+   claude plugin marketplace add grace188031/dev-brain#<ref> --scope project
+   ```
+
+   The docs show `owner/repo#ref` for this command but give no example with a commit SHA after
+   `#`. Either way, CI checks the committed `extraKnownMarketplaces` entry, not your local add.
 
    Start a new session. The SessionStart hook prints "dev-brain plugin <version> loaded from
    <plugin root>"; that path is `<plugin root>` below. Facts to know:
@@ -328,8 +376,10 @@ claude plugin validate .
 ```
 
 The self-tests need `git`, `jq`, `bash` 3.2+ and Python 3.9+; `gh`, `pnpm`, `uv`, `ruff`,
-`osascript` and `powershell.exe` are stubbed. CI (`.github/workflows/ci.yml`) runs the same six
-checks on every PR with no secret.
+`osascript` and `powershell.exe` are stubbed. CI (`.github/workflows/ci.yml`) runs every command
+above on every PR with no secret, except `claude plugin validate .`: its `Plugin manifest` job
+checks that the JSON files parse, that `hooks.json` points at existing scripts and that every
+skill has frontmatter instead.
 
 Every change goes through a PR into `main`. `main` is protected with the five CI jobs as required
 checks (see "Protecting main" below). A release is a `v<version>` tag on a `main` commit whose

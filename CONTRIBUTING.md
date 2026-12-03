@@ -13,7 +13,8 @@ for the forbidden literals.
 | The plan.json files, board options, generator inputs (schema file, API app dir, generated docs) | `plan_sync/board.config.json` | Python tools: `load_config()`; prose: name the key |
 | Release components (their paths and version files), the changelog, the review record, the Dependabot manifests and lockfiles | `scripts/release/release.config.json` | the plugin's `scripts/release/*.py` (`release_config.load()`; keys in `scripts/release/release_config.py`; branches from `.claude/guard.conf`) |
 | Docs that owe an update per path | `plan_sync/docs-impact.json` | consumer CI (`pr-body-check`) and `/dev-brain:save` |
-| Workflows, always-on rules (`merge-gates.md`, `consoles.md`), the CLAUDE.md core | the consumer repo, refreshed by `scripts/ci/sync-brain.sh` | not read by the plugin |
+| Workflows, always-on rules (`merge-gates.md`, `consoles.md`), the fail-closed check `.claude/scripts/brain-guard.sh` and its self-test `.claude/scripts/tests/test-brain-guard.sh`, the CLAUDE.md core | the consumer repo, refreshed by `scripts/ci/sync-brain.sh` | not read by the plugin |
+| The brain-guard hook registration, the plugin pin (`extraKnownMarketplaces.dev-brain`) and `enabledPlugins` | the consumer's `.claude/settings.json`, copied by hand once from `template/.claude/settings.example.json` (not synced) | the pin by consumer CI (`plan-lint-ci.sh`); the hooks by Claude Code |
 
 `plan_sync/` is this toolkit's documentation directory, like `.claude/`: it is a
 convention, not an app path, and `app-template` ships it.
@@ -74,6 +75,18 @@ convention, not an app path, and `app-template` ships it.
   missing file or key is exit 2 naming it), the branch names come from the consumer's
   `.claude/guard.conf`, and their tests (`scripts/release/tests/`, `python3 -m unittest discover
   -s scripts/release/tests`) build throwaway consumers with their own config, guard.conf and a stub `gh`.
+
+## Cutting a release
+
+1. One release commit bumps `.claude-plugin/plugin.json` `version`, `DEV_BRAIN_VERSION` in
+   `hooks/guard.conf.example` and in `hooks/tests/fixtures/guard.conf` (a test requires the
+   example's value to equal `plugin.json`'s), and `CHANGELOG.md`.
+2. Before tagging, run the consumer job shape against a scratch consumer synced from
+   `template/` and pinned to the candidate, with `DEV_BRAIN_URL` pointing at a local clone that
+   carries the candidate tag.
+3. Put the annotated tag `v<version>` on exactly the merge commit on `main` that carries that
+   version. Consumers' CI requires the tag to name the pinned commit.
+4. Never move a tag. A wrong release is answered by the next patch release.
 
 ## Checks before a PR
 
