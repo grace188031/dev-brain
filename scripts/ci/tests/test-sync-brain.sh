@@ -190,6 +190,16 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
   check "the shipped template syncs into an empty consumer" '[ "$RC" -eq 0 ]' "rc=$RC $(printf '%s' "$OUT" | tail -2)"
   OUT=$(cd "$R" && bash "$SB" 2>&1); RC=$?
   check "... and a second run is a no-op" '[ "$RC" -eq 0 ] && [ "$OUT" = "sync-brain: no changes" ]' "$OUT"
+  # The consumer-side fail-closed check and its self-test are synced files (user ruling
+  # 2026-12-03): created byte-identical, and a differing consumer copy is drift.
+  for f in .claude/scripts/brain-guard.sh .claude/scripts/tests/test-brain-guard.sh; do
+    check "the sync creates $f byte-identical to the template" 'cmp -s "$PLUGIN/template/$f" "$R/$f"'
+  done
+  printf '# local edit\n' >> "$R/.claude/scripts/brain-guard.sh"
+  OUT=$(cd "$R" && bash "$SB" --check 2>&1); RC=$?
+  check "--check reports drift in a consumer's edited brain-guard.sh" '[ "$RC" -eq 1 ] && printf "%s\n" "$OUT" | grep -q "drift: .claude/scripts/brain-guard.sh"' "rc=$RC"
+  (cd "$R" && bash "$SB" >/dev/null 2>&1)
+  check "... and a sync restores it byte-identical" 'cmp -s "$PLUGIN/template/.claude/scripts/brain-guard.sh" "$R/.claude/scripts/brain-guard.sh"'
   T0=$(date +%s)
   (cd "$R" && bash "$SB" >/dev/null 2>&1)
   check "... in under 10 seconds" '[ $(( $(date +%s) - T0 )) -lt 10 ]'

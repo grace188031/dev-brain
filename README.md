@@ -53,9 +53,44 @@ build on any app path, vendor fact, account id or private URL; `CONTRIBUTING.md`
    the template has some (a never-synced copy whose project values would take the template
    defaults; `--force-defaults` accepts that). Run `--check` first on a new consumer.
 5. **Fail closed without the plugin**: the SessionStart hook writes
-   `<git common dir>/dev-brain/guards-<session_id>`; the consumer keeps its own check in
-   `.claude/settings.json` that denies `gh pr merge` and an `/autopilot` launch while that marker
-   is absent (story-53-4 acceptance criterion; written in the consumer, not here).
+   `<git common dir>/dev-brain/guards-<session_id>`; the consumer's `.claude/settings.json`
+   registers `.claude/scripts/brain-guard.sh`, which denies `gh pr merge` and an `/autopilot`
+   launch while that marker is absent (story-53-4 acceptance criterion). The script and its
+   self-test are synced from `template/.claude/scripts/` by step 4; the registration is the
+   project's own (see "The fail-closed hook wiring" below).
+
+### The fail-closed hook wiring
+
+`brain-guard.sh` reads no plugin file, so it runs even when the plugin did not load (a fresh
+clone before `claude plugin install`, a failed fetch, the plugin uninstalled). Claude Code only
+runs it if the consumer's `.claude/settings.json` registers it. sync-brain does not own
+`settings.json` (it holds the project's permissions and the plugin pin), so the wiring is copied
+by hand once from `template/.claude/settings.example.json`, which holds exactly the hook entries
+plus the `extraKnownMarketplaces.dev-brain` pin (its `ref` is forty zeros, a placeholder for the
+real commit SHA) and `enabledPlugins`:
+
+| Event | Matcher | Mode | What it does without the plugin's marker |
+|---|---|---|---|
+| `SessionStart` | (all) | `session` | warns (a SessionStart hook cannot block) |
+| `UserPromptSubmit` | (all) | `prompt` | blocks a `/autopilot` or `/dev-brain:autopilot` prompt |
+| `PreToolUse` | `Bash\|Monitor` | `bash` | denies `gh pr merge`, the REST merge endpoints and the GraphQL merge mutations |
+| `PreToolUse` | `Skill\|Agent\|SlashCommand` | `tool` | denies the autopilot skill or command and the `autopilot-task` agent |
+
+Each command first resolves `"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh"`
+and runs it when the file exists. When it is missing (a branch that deleted it, a checkout
+before the first sync), the `elif grep -Eqi 'merge|autopilot'` branch reads the hook input on
+stdin and exits 2 (block) when it mentions a merge or autopilot at all, so a missing script
+fails closed for those, while every other call still runs. `test-brain-guard.sh` checks that
+each mode is registered exactly once and that the Bash entry denies a merge with the script
+missing; it reads `.claude/settings.json` (or `BRAIN_GUARD_SETTINGS`; dev-brain's CI points it at
+the example).
+
+Consumer impact: a consumer that already keeps its own `brain-guard.sh` and
+`test-brain-guard.sh` gets them replaced by the synced copies at its next pin bump (they have no
+keep blocks, so they are byte-identical to the template afterwards and `--check` reports any
+local edit as drift). Both paths belong in `locked-core.yml` `LOCKED_RE` (the template default
+has `^\.claude/scripts/`) and in CODEOWNERS, and the template's `guard-tests` keep block runs the
+self-test by default.
 
 Bumping the pin is a PR in the consumer like any dependency bump; its body carries
 `git diff <old>..<new> -- .claude-plugin/ hooks/ agents/ commands/ skills/ scripts/ template/`
@@ -74,7 +109,8 @@ python3 -m unittest discover -s scripts/tests
 python3 -m unittest discover -s scripts/release/tests
 python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer      # TOTAL 0
 for t in scripts/ci/tests/*.sh template/.github/scripts/test-*.sh template/.github/scripts/tests/*.sh; do bash "$t"; done
-shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh
+BRAIN_GUARD_SETTINGS=template/.claude/settings.example.json bash template/.claude/scripts/tests/test-brain-guard.sh
+shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
 claude plugin validate .
 ```
 

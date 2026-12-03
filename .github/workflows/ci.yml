@@ -85,6 +85,9 @@ jobs:
             echo "== $t"
             bash "$t" || { echo "::error::$t failed"; rc=1; }
           done
+          echo "== template/.claude/scripts/tests/test-brain-guard.sh (against settings.example.json)"
+          BRAIN_GUARD_SETTINGS=template/.claude/settings.example.json bash template/.claude/scripts/tests/test-brain-guard.sh \
+            || { echo "::error::test-brain-guard.sh failed"; rc=1; }
           exit "$rc"
       # A consumer's Guard self-tests job exports DEV_BRAIN_ROOT (from the
       # fetch step) and GITHUB_ENV for every later step. Run the synced
@@ -117,7 +120,8 @@ jobs:
           # -x follows the `# shellcheck source=` directives; -P SCRIPTDIR
           # resolves them relative to each script.
           shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh \
-            template/.github/scripts/*.sh template/.github/scripts/tests/*.sh
+            template/.github/scripts/*.sh template/.github/scripts/tests/*.sh \
+            template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
 
   manifest:
     name: Plugin manifest

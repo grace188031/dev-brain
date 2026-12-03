@@ -160,9 +160,10 @@ jobs:
           bash .github/scripts/tests/test-plan-lint-ci.sh || rc=1
           # 3. This project's own extra self-tests, last.
           # sync-brain:keep guard-tests
-          # For example a test of the project's fail-closed check that denies
-          # a merge while the plugin's guards-loaded marker is absent:
-          #   bash .claude/scripts/tests/test-brain-guard.sh || rc=1
+          # The synced fail-closed check's self-test (it denies a merge while
+          # the plugin's guards-loaded marker is absent, and reads this
+          # repository's .claude/settings.json registrations).
+          bash .claude/scripts/tests/test-brain-guard.sh || rc=1
           # sync-brain:end guard-tests
           [ "$rc" -eq 0 ] || echo "::error::Guard self-tests step failed (see the FAIL lines above)."
           exit "$rc"
@@ -312,8 +313,10 @@ jobs:
           # preview-smoke.yml runs with the bypass secret in env.
           # sync-brain:keep locked-re
           # This project's locked core files: the auth, middleware and schema
-          # contracts (project paths), then the shared CI/guard surface.
-          LOCKED_RE='^frontend/app/middleware\.ts$|^frontend/app/lib/auth\.ts$|^frontend/app/lib/auth\.config\.ts$|^frontend/app/prisma/schema\.prisma$|^backend/apps/python-api/app/models/[^/]+\.py$|^\.github/workflows/|^\.github/scripts/|^\.github/requirements-ci\.txt$|^\.semgrepignore$|^scripts/ci/|^\.claude/guard\.conf$|^\.claude/settings\.json$|^\.gitleaks\.toml$|^\.secretlintrc\.json$|^\.secretlintignore$|^plan_sync/docs-impact\.json$|^plan_sync/board\.config\.json$|^\.claude/agents/|^plan_sync/api-auth-pins\.json$|^frontend/app/tests/e2e/|^frontend/app/playwright\.config\.ts$'
+          # contracts (project paths), then the shared CI/guard surface
+          # (.claude/scripts/: the synced fail-closed check brain-guard.sh and
+          # its self-test, which .claude/settings.json hooks run).
+          LOCKED_RE='^frontend/app/middleware\.ts$|^frontend/app/lib/auth\.ts$|^frontend/app/lib/auth\.config\.ts$|^frontend/app/prisma/schema\.prisma$|^backend/apps/python-api/app/models/[^/]+\.py$|^\.github/workflows/|^\.github/scripts/|^\.github/requirements-ci\.txt$|^\.semgrepignore$|^scripts/ci/|^\.claude/guard\.conf$|^\.claude/settings\.json$|^\.claude/scripts/|^\.gitleaks\.toml$|^\.secretlintrc\.json$|^\.secretlintignore$|^plan_sync/docs-impact\.json$|^plan_sync/board\.config\.json$|^\.claude/agents/|^plan_sync/api-auth-pins\.json$|^frontend/app/tests/e2e/|^frontend/app/playwright\.config\.ts$'
           # sync-brain:end locked-re
           # FAIL CLOSED (review of #1655, finding 7): the diff runs in its own
           # statement so a bad base ref is an error, not an empty result that

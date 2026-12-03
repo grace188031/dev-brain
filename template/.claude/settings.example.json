@@ -1,0 +1,59 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -f \"$f\" ]; then bash \"$f\" session; elif grep -Eqi 'merge|autopilot'; then echo 'brain-guard.sh not found: merge and autopilot denied (fail closed)' >&2; exit 2; fi"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -f \"$f\" ]; then bash \"$f\" prompt; elif grep -Eqi 'merge|autopilot'; then echo 'brain-guard.sh not found: merge and autopilot denied (fail closed)' >&2; exit 2; fi"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -f \"$f\" ]; then bash \"$f\" bash; elif grep -Eqi 'merge|autopilot'; then echo 'brain-guard.sh not found: merge and autopilot denied (fail closed)' >&2; exit 2; fi"
+          }
+        ]
+      },
+      {
+        "matcher": "Skill|Agent|SlashCommand",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh\"; if [ -f \"$f\" ]; then bash \"$f\" tool; elif grep -Eqi 'merge|autopilot'; then echo 'brain-guard.sh not found: merge and autopilot denied (fail closed)' >&2; exit 2; fi"
+          }
+        ]
+      }
+    ]
+  },
+  "extraKnownMarketplaces": {
+    "dev-brain": {
+      "source": {
+        "source": "github",
+        "repo": "grace188031/dev-brain",
+        "ref": "0000000000000000000000000000000000000000"
+      },
+      "autoUpdate": false
+    }
+  },
+  "enabledPlugins": {
+    "dev-brain@dev-brain": true
+  }
+}
