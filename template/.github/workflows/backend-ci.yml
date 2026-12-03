@@ -189,14 +189,15 @@ jobs:
         run: uv sync --locked --extra dev
 
       # sync-brain:keep spacy-model
-      # Assets the component installs outside the lockfile (the origin project's default:
-      # a pinned spaCy model). A project without such assets deletes this
-      # whole step. bug-054: a uv-created venv has no `pip`, so
-      # `python -m spacy download` (which shells out to `sys.executable -m pip
-      # install`) cannot work here; `uv pip install` of the pinned model
-      # artifact leaves the locked closure untouched.
-      - name: Install spaCy model
-        run: uv pip install "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0.tar.gz"
+      # Steps that install assets the component needs outside the lockfile
+      # (for example a pinned data or model package). None by default. Shape:
+      #   - name: Install <asset>
+      #     run: uv pip install "https://<host>/<asset>-<version>.tar.gz"
+      # A uv-created venv has no `pip`, so a tool that shells out to
+      # `sys.executable -m pip install` cannot work here; `uv pip install` of a
+      # pinned artifact leaves the locked closure untouched
+      # (origin project bug-054). The gates below run `uv run --no-sync`, so
+      # such an asset stays installed for them.
       # sync-brain:end spacy-model
 
       # ── Gates ──────────────────────────────────────────────────────────────
@@ -228,19 +229,27 @@ jobs:
         run: uv export --no-dev --locked --no-emit-project --format requirements-txt -o /tmp/req.txt
 
       # sync-brain:keep strip-local-version-step
-      # Rewrites of the exported closure before the audit (the origin project's default:
-      # bug-592, torch resolves from the pytorch-cpu index, so `uv export`
-      # emits `torch==X.Y.Z+cpu`; PyPI has no such release and pip-audit
+      # Rewrites of the exported closure before the audit. A package resolved
+      # from a non-PyPI index (for example a CPU-only wheel index) is exported
+      # as `pkg==X.Y.Z+<local tag>`; PyPI has no such release and pip-audit
       # --strict refuses it outright. Stripping the local version segment is
-      # exact, not a dodge: advisories are keyed on the upstream version.
-      # Do NOT "fix" this by switching the audit to `-s osv`: OSV accepts
-      # `+cpu` but returns a different finding set). A project with no local
-      # version tags deletes this whole step AND its Gate line below
+      # exact, not a dodge: advisories are keyed on the upstream version. Do
+      # NOT "fix" it by switching the audit to `-s osv`: OSV accepts the tag
+      # but returns a different finding set (origin project bug-592).
+      # STRIP lists the package names, one per line; the default list is
+      # empty, so the step strips nothing and passes. A project that will
+      # never need it may delete this whole step AND its Gate line below
       # (`strip-local-version-gate`).
-      - name: Strip local version tag from the exported closure (bug-592)
+      - name: Strip local version tags from the exported closure
         id: strip_local_version
         if: ${{ always() && steps.export.outcome == 'success' }}
-        run: sed -i -E 's/^(torch==[0-9.]+)\+cpu/\1/' /tmp/req.txt
+        run: |
+          STRIP=(
+            # one package name per line, for example: some-package
+          )
+          for pkg in "${STRIP[@]}"; do
+            sed -i -E "s/^(${pkg}==[0-9][^+[:space:]]*)\+[A-Za-z0-9.]+/\1/" /tmp/req.txt
+          done
       # sync-brain:end strip-local-version-step
 
       # Gated on the export, not on the strip step above, so that step stays
@@ -263,28 +272,14 @@ jobs:
           # its fix lands; bug-533 owns the automated guard. Every entry must
           # keep its package + fix-version note.
           # sync-brain:keep pip-audit-ignores
-          # This project's accepted advisories (the origin project's list ships as the
-          # default; an empty array `IGNORES=()` is valid).
+          # This project's accepted advisories. The default is empty (no
+          # --ignore-vuln flag reaches pip-audit, so every advisory blocks).
           IGNORES=(
             # One advisory per comment line, `pkg X.Y -> fixed in Z` or `-> no fix`,
-            # so bug-533's stale-ignore check can parse these mechanically.
-            # torch 2.10.0 -> fixed in 2.13.0 (major, CUDA wheel set changes) — owner: bug-578
-            --ignore-vuln PYSEC-2025-194
-            # torch 2.10.0 -> no fix in any version (re-check monthly) — owner: bug-578
-            --ignore-vuln PYSEC-2026-139
-            # transformers 5.2.0 -> fixed in 5.10.0 (major; the speech adapter must be re-verified) — owner: bug-578
-            --ignore-vuln PYSEC-2026-2289
-            --ignore-vuln PYSEC-2026-2290
-            --ignore-vuln PYSEC-2026-3929
-            # transformers 5.2.0 -> no fix in any version (affects <= 5.8.1) — owner: bug-578
-            # bug-599: load_custom_generate() caches a remote module BEFORE the
-            # trust_remote_code consent check, so declining still writes
-            # attacker-controlled Python into ~/.cache/huggingface/modules.
-            # NOT REACHABLE here: `grep -rn load_custom_generate app/` is empty
-            # and app/ has no direct transformers import at all (it arrives
-            # transitively). Accepted rather than bumped because no patched
-            # release exists. DELETE THIS when one ships.
-            --ignore-vuln PYSEC-2026-4174
+            # then its flag, so a stale-ignore check can parse these
+            # mechanically (origin project bug-533). Format, for example:
+            #   # some-package 1.2.0 -> fixed in 2.0.0 (major) — owner: bug-<n>
+            #   --ignore-vuln PYSEC-<year>-<n>
           )
           # sync-brain:end pip-audit-ignores
           # --no-deps --disable-pip: the exported file is already uv.lock's complete
@@ -333,14 +328,14 @@ jobs:
         # sync-brain:keep pytest
         # The marker expression and the environment the suite needs. A value
         # exported here WINS over a conftest `os.environ.setdefault`, so list
-        # only what conftest does NOT set (bug-580: AUTH_SECRET and
+        # only what conftest does NOT set (origin project bug-580: AUTH_SECRET and
         # INTERNAL_API_KEY were exported here, the admin header never matched
-        # conftest's literal, nine cases failed 401-vs-422).
+        # conftest's literal, nine cases failed 401-vs-422). Placeholders
+        # only, never real values.
         run: uv run --no-sync pytest -q -m "not network"
         env:
           DATABASE_URL: 'sqlite+aiosqlite:///test.db'
-          CALIBRATION_API_KEY: ci-placeholder-cal-key-at-least-32-characters-long
-          WEBAPP_API_KEY: ci-placeholder-web-key-at-least-32-characters-long
+          APP_API_KEY: ci-placeholder-api-key-at-least-32-characters-long
         # sync-brain:end pytest
 
       # sync-brain:keep release-scripts-step
@@ -383,9 +378,9 @@ jobs:
           check "dev-brain fetch"      "${{ steps.fetch.outcome }}"
           check "Export (uv --locked)" "${{ steps.export.outcome }}"
           # sync-brain:keep strip-local-version-gate
-          # bug-592: the +cpu strip has its own line (bug-580's "no gate hides
-          # behind another" rule). Delete it with the step.
-          check "Strip +cpu tag"       "${{ steps.strip_local_version.outcome }}"
+          # The local-tag strip has its own line (origin project bug-580: no gate
+          # hides behind another). Delete it with the step.
+          check "Strip local tags"     "${{ steps.strip_local_version.outcome }}"
           # sync-brain:end strip-local-version-gate
           check "pip-audit"            "${{ steps.audit.outcome }}"
           check "Ruff lint"            "${{ steps.ruff_lint.outcome }}"
@@ -426,7 +421,7 @@ jobs:
       # (check-health-ready.sh rejects any other key, so the body can never
       # carry a hostname or a connection string).
       HEALTH_PATH: /health/ready
-      HEALTH_CHECK_KEYS: database,scoring_enabled,dead_scoring_jobs
+      HEALTH_CHECK_KEYS: database
       # sync-brain:end readiness-health
     steps:
       - name: Checkout repository
