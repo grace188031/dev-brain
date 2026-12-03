@@ -21,7 +21,7 @@ command -v jq >/dev/null 2>&1 || { echo "jq is required to build the fixtures" >
 # The path regexes a consumer's workflows carry (the `changes` jobs' lists),
 # written into every fixture repo's workflow files.
 FIXTURE_FRONTEND_RE='^frontend/|^\.github/workflows/(ci|semgrep)\.yml$|^\.github/scripts/(test-)?detect-changes\.sh$|^\.github/requirements-ci\.txt$|^\.semgrepignore$|^\.github/dependabot\.yml$|^package(-lock)?\.json$|^CHANGELOG\.md$'
-FIXTURE_BACKEND_RE='^backend/|^\.github/workflows/(backend-ci|semgrep)\.yml$|^\.github/scripts/(test-)?detect-changes\.sh$|^\.github/requirements-ci\.txt$|^\.semgrepignore$|^\.github/dependabot\.yml$|^CHANGELOG\.md$|^scripts/release/'
+FIXTURE_BACKEND_RE='^backend/|^\.github/workflows/(backend-ci|semgrep)\.yml$|^\.github/scripts/(test-)?detect-changes\.sh$|^\.github/requirements-ci\.txt$|^\.semgrepignore$|^\.github/dependabot\.yml$|^CHANGELOG\.md$|^scripts/release/|^\.claude/settings\.json$|^\.github/scripts/plan-lint-ci\.sh$'
 FIXTURE_LOCKED_RE='^frontend/app/middleware\.ts$|^frontend/app/lib/auth\.ts$|^frontend/app/lib/auth\.config\.ts$|^frontend/app/prisma/schema\.prisma$|^backend/apps/python-api/app/models/[^/]+\.py$|^\.github/workflows/|^scripts/ci/|^\.claude/'
 # The hooks derive the plugin root from their own location unless the plugin
 # host set it; the tests pin it so a stray CLAUDE_PLUGIN_ROOT in the

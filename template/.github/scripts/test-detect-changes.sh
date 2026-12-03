@@ -167,6 +167,27 @@ for p in $PROJECT_NOT_LOCKED; do
 done
 set +f
 
+# ---- Backend gate trigger: the plugin pin and the script the gate runs -----
+# The Quality Gate (backend) job fetches the pinned dev-brain plugin through
+# plan-lint-ci.sh, so a pin bump or a change to that script must re-run it.
+# Read from backend-ci.yml's own BACKEND_RE (not the fixed '^backend/' above);
+# a project with no backend component has no such workflow.
+BCI="$REPO/.github/workflows/backend-ci.yml"
+if [ -f "$BCI" ]; then
+  BACKEND_CI_RE=$(sed -n "s/^ *BACKEND_RE='\(.*\)'$/\1/p" "$BCI")
+  rc=1; [ -n "$BACKEND_CI_RE" ] && rc=0
+  check "BACKEND_RE read from backend-ci.yml" "0" "$rc"
+  bk_hit() { M=$(grep -E "$BACKEND_CI_RE" <<< "$1" || true); [ -n "$M" ] && echo hit || echo empty; }
+  for p in .claude/settings.json .github/scripts/plan-lint-ci.sh; do
+    check "backend gate runs for: $p" "hit" "$(bk_hit "$p")"
+  done
+  for p in .claude/settings.local.json .claude/settings.json.bak; do
+    check "backend gate skips: $p" "empty" "$(bk_hit "$p")"
+  done
+else
+  echo "SKIP  backend gate trigger: no .github/workflows/backend-ci.yml (no backend component)"
+fi
+
 # ---- Plan lint trigger covers the plans, plan_sync/ and the schema source (batch-2026-11-21 A2) ----
 PLAN_TRIGGER_RE=$(sed -n "s/^ *PLAN=\$(grep -E '\(.*\)' <<< \"\$CHANGED\" || true)$/\1/p" "$LC")
 [ -n "$PLAN_TRIGGER_RE" ]
