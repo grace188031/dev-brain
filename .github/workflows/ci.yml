@@ -81,12 +81,15 @@ jobs:
       # fetch step) and GITHUB_ENV for every later step. Run the synced
       # self-test under exactly that environment, so a case that inherits
       # either cannot pass here and fail in a consumer (IELTS run 46963206100).
+      # The consumer's guards step also sets DEV_BRAIN_HOOK_SUITE (skip unless
+      # the pin changed), so the same holds for it.
       - name: test-plan-lint-ci.sh as a consumer job runs it (DEV_BRAIN_ROOT exported)
         env:
           DEV_BRAIN_ROOT: ${{ github.workspace }}
+          DEV_BRAIN_HOOK_SUITE: skip
         run: |
           set -uo pipefail
-          export DEV_BRAIN_ROOT
+          export DEV_BRAIN_ROOT DEV_BRAIN_HOOK_SUITE
           bash template/.github/scripts/tests/test-plan-lint-ci.sh
 
   shellcheck:
