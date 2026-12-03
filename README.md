@@ -183,6 +183,15 @@ An existing consumer bumps in ONE PR, in this order:
 No template workflow runs `sync-brain.sh --check`, so CI does not flag a bumped pin with stale
 synced files. Step 3 is the only check.
 
+**The settings.json rewrite.** Observed with Claude Code 2.1.331, not documented: `claude plugin
+install` can reorder the keys of `.claude/settings.json` (same content), and `claude plugin
+marketplace add --scope project` also drops `"autoUpdate": false` from the marketplace entry.
+The committed file is the reviewed, locked one, so after either command check that
+`git diff -- .claude/settings.json` shows only that, then restore it:
+`git restore .claude/settings.json`. Any other difference is not this rewrite: read it before
+restoring anything. `scripts/new-app.sh` makes this check for a new app and restores the file
+only in those two cases.
+
 Claude Code installs a new copy of a plugin only when its version changes, and it reads the
 `plugin.json` `version` first. A pin moved to a later commit with the same version would leave
 every local install on the old code while CI certifies the new one. That is why a pin must be
@@ -206,9 +215,66 @@ a release.
 
 ## New consumer bootstrap
 
-For a repository created from an app template with GitHub's "Use this template". Branch names
-here are the conventional ones (`main` default, `staging` integration); the project's are
-`GUARD_DEFAULT_BRANCH` and `GUARD_INTEGRATION_BRANCH` in `.claude/guard.conf`.
+For a repository created from an app template. Branch names here are the conventional ones
+(`main` default, `staging` integration); the project's are `GUARD_DEFAULT_BRANCH` and
+`GUARD_INTEGRATION_BRANCH` in `.claude/guard.conf`.
+
+### The one-script path: `scripts/new-app.sh`
+
+From a clone of this repository checked out at the release tag your template pins, in a plain
+terminal (not a Claude Code session) where `gh` is logged in as you, for example with the
+`grace188031/app-template` template:
+
+```
+git -C <dev-brain clone> checkout v<version>
+bash <dev-brain clone>/scripts/new-app.sh <owner>/<new-app> --template grace188031/app-template --dir ~/code
+```
+
+`--template` (or the environment variable `DEV_BRAIN_APP_TEMPLATE`) is required; there is no
+default. `--dry-run` prints every command without running any write; `--help` prints the
+script's header. The script never logs in. Each step is announced with a numbered line, and the
+first failure stops the run (exit 1; exit 2 is a usage error or a missing tool) and prints what
+was done, what was not, and the commands for the remaining steps:
+
+0. Checks that `gh`, `git`, `jq` and `claude` are on `PATH`, that `<dir>/<new-app>` and the
+   repository do not exist yet, and that the template repository has GitHub's **"Template
+   repository"** flag (`gh repo view <template> --json isTemplate`). Without the flag `gh repo
+   create --template` fails, so the script stops and prints the fix: the template's Settings ->
+   General -> tick "Template repository", or `gh repo edit <template> --template`. It never
+   changes the flag itself.
+1. `gh repo create <owner>/<new-app> --private --template <template> --clone`. A repository made
+   from a template can be empty for a few seconds; the script fetches again (10 tries, 3 seconds
+   apart) and stops if the clone still has no commit.
+2. Runs the clone's `.github/scripts/bootstrap.sh --repo <owner>/<new-app>`, then the same with
+   `--check` (manual steps 1 to 3 below). A template still on the old layout has it at
+   `scripts/bootstrap.sh`; a template with neither predates the script, and the run stops there.
+3. Installs the plugin for this clone at project scope, before the first Claude Code session, so
+   no restart is needed. The marketplace, its repository, its `ref` (the pin, which must be a
+   full 40-character SHA) and the plugin come from the clone's committed `.claude/settings.json`.
+   In a clone Claude Code has never trusted, `claude plugin install` cannot see the repository's
+   `extraKnownMarketplaces` (it fails with `Plugin "dev-brain" not found in marketplace
+   "dev-brain"`), so the script then runs `claude plugin marketplace add <repo>#<ref> --scope
+   project` and installs again. It restores the committed `.claude/settings.json` after checking
+   that the difference is only the rewrite described under "Bumping the pin", and stops with the
+   diff, restoring nothing, on any other change. Any other new or changed file in the clone also
+   stops it. It prints `claude plugin list` as a best-effort confirmation.
+4. Runs this checkout's `scripts/ci/sync-brain.sh --check --root <clone>` and prints this
+   checkout's version and commit next to the clone's pin, with a WARNING when they differ (the
+   check then compares against another template). Drift or a sync-brain error fails the run,
+   naming the exit code.
+5. Prints where the clone is and what is left for you.
+
+What the script leaves for you:
+- Open Claude Code in the clone and trust the folder.
+- Set the repository variables and secrets (step 4 below).
+- Anything step 2's `--check` or step 4's sync check reported.
+
+A re-run after a failure never destroys anything: the clone or the repository already exists,
+so it stops at step 0 and prints the commands for the remaining steps, each of which you can run
+by hand. The manual steps below are the reference for what each part sets, and the fallback for
+a template without the bootstrap script.
+
+### The manual steps
 
 > **No guards until step 8.** Until the plugin is installed, a clone of the new repository runs
 > WITHOUT the plugin's guards. An Anthropic-hosted Claude Code cloud session does not add the
@@ -225,7 +291,10 @@ here are the conventional ones (`main` default, `staging` integration); the proj
 > hook input mentions a merge, autopilot, a label, a marker, a tag or a force or delete push.
 > GitHub branch protection plus the review label remain the boundary.
 
-What "Use this template" does NOT copy, and the step that supplies it:
+What "Use this template" does NOT copy, and the step that supplies it. `bootstrap.sh` (in a
+consumer at `.github/scripts/bootstrap.sh`, synced from `template/`) does steps 1 to 3: run
+`bash .github/scripts/bootstrap.sh --repo <owner>/<repo>` yourself, then the same with `--check`
+to verify. The steps below say what it sets.
 
 | Not copied | Step |
 |---|---|
@@ -235,15 +304,16 @@ What "Use this template" does NOT copy, and the step that supplies it:
 | Repository variables (and secrets) | 4 |
 | The plugin install (it is per clone, never in git) | 8 |
 
-1. **Create the integration branch** (skip it when "Include all branches" was ticked):
+1. **Create the integration branch** (`bootstrap.sh` does this; by hand, skip it when "Include
+   all branches" was ticked):
 
    ```
    git fetch origin
    git push origin origin/main:refs/heads/staging
    ```
 
-2. **Protect `main` and `staging`.** Required status checks are the job names of the template
-   workflows: the name half of each `GUARD_EXPECTED_ROW` line (`workflow|name`) in
+2. **Protect `main` and `staging`** (`bootstrap.sh` does this; `--check` reads it back).
+   Required status checks are the job names of the template workflows: the name half of each `GUARD_EXPECTED_ROW` line (`workflow|name`) in
    `hooks/guard.conf.example`. The default two-component shape:
 
    | Workflow | Required check |
@@ -265,7 +335,7 @@ What "Use this template" does NOT copy, and the step that supplies it:
    no deletions (`.claude/rules/merge-gates.md` has the full rule). Read it back:
    `gh api repos/<owner>/<repo>/branches/<branch>/protection`.
 
-3. **Create the review label** (only the user adds it to a PR):
+3. **Create the review label** (`bootstrap.sh` does this; only the user adds it to a PR):
 
    ```
    gh label create security-reviewed --description "Security review done by the user"
@@ -358,6 +428,8 @@ What "Use this template" does NOT copy, and the step that supplies it:
    - Observed, not documented: a user-level settings `extraKnownMarketplaces.dev-brain` entry
      with an old `ref` can block the marketplace add at the new pin. Remove or update the
      user-level entry.
+   - Both commands can rewrite the committed `.claude/settings.json`: see "The settings.json
+     rewrite" under "Bumping the pin". Restore it after checking the diff.
 
 9. **Run the first sync.** Check first, from the repository root:
 
