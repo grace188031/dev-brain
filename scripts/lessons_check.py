@@ -26,12 +26,18 @@ could get wrong, so none of them depends on the model noticing:
           on stdout, JSON to --json. Exit 0 nothing missed, 1 some missed,
           2 error. A missing project file is "no project lessons file" (exit 0:
           a new app has none).
-  append  --lessons LESSONS.md --prefix P --lesson T --origin O --prevents R
+  append  --lessons LESSONS.md --prefix P --lesson T|--lesson-file F --origin O --prevents R|--prevents-file F
           Append one row to the section whose ids carry prefix P, with the next
           id never used in the file (an id named anywhere in it, prose
           included, counts as used: a dropped id is never reused). Changes no
           other line. Prints the id. Exit 2 on an unknown prefix or a
-          multi-line field.
+          multi-line field. Pass lesson text in a file: the guard hooks read a
+          command's text, and a lesson that mentions a command can trip them.
+  added-lines --diff-file F [--path P]
+          The lesson lines (table rows, bullets) a unified diff adds, as JSON
+          [{path, line, id, text}] with line numbers in the new file; used by
+          /dev-brain:save Step 11a on the merged PR's diff. Exit 2 when F is
+          not a diff.
 
 A line carrying `<!-- dev-brain:skip <reason> -->` is not a lesson for this
 script (a project-only rule, or one already covered by a dev-brain row): the
@@ -495,8 +501,83 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     return 1 if result["missed"] else 0
 
 
+def _one_of(value: str | None, path: str | None, what: str) -> str:
+    if (value is None) == (path is None):
+        raise ParseError(f"give exactly one of --{what} and --{what}-file")
+    return value if value is not None else read_text(Path(path)).rstrip("\n")
+
+
 def cmd_append(args: argparse.Namespace) -> int:
-    print(append_row(Path(args.lessons), args.prefix, args.lesson, args.origin, args.prevents))
+    lesson = _one_of(args.lesson, args.lesson_file, "lesson")
+    prevents = _one_of(args.prevents, args.prevents_file, "prevents")
+    print(append_row(Path(args.lessons), args.prefix, lesson, args.origin, prevents))
+    return 0
+
+
+def added_lines(diff: str, only: str | None) -> list[dict]:
+    """The lesson lines a unified diff adds (git diff -U0 or wider), with their
+    line numbers in the new file: table rows with a lesson cell and top-level
+    bullets with their added continuation lines; headers, separators, blank
+    lines, prose and skip-marked lines are not lessons."""
+    if not re.search(r"^@@ ", diff, re.M) and diff.strip():
+        raise ParseError("not a unified diff (an error body?)")
+    out: list[dict] = []
+    path = None
+    new_no = 0
+    cur: dict | None = None
+
+    def flush() -> None:
+        nonlocal cur
+        if cur is not None and not SKIP_MARK.search(cur["text"]):
+            cur["text"] = re.sub(r"\s+", " ", cur["text"]).strip()
+            out.append(cur)
+        cur = None
+
+    for raw in diff.splitlines():
+        if raw.startswith("+++ "):
+            flush()
+            name = raw[4:].strip()
+            path = None if name == "/dev/null" else re.sub(r"^b/", "", name)
+            continue
+        if raw.startswith(("--- ", "diff --git", "index ")):
+            continue
+        m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@", raw)
+        if m:
+            flush()
+            new_no = int(m.group(1))
+            continue
+        if path is None or (only is not None and path != only):
+            continue
+        if raw.startswith("-"):
+            continue
+        if raw.startswith("+"):
+            line = raw[1:]
+            no = new_no
+            new_no += 1
+            if line.startswith("|"):
+                flush()
+                got = row_lesson(line)
+                if got and got[1].strip() and not SKIP_MARK.search(line):
+                    out.append({"path": path, "line": no, "id": got[0], "text": got[1]})
+                continue
+            bm = re.match(r"^[-*] +(.*)$", line)
+            if bm:
+                flush()
+                cur = {"path": path, "line": no, "id": None, "text": bm.group(1)}
+                continue
+            if cur is not None and line.startswith((" ", "\t")) and line.strip():
+                cur["text"] += " " + line.strip()
+                continue
+            flush()
+            continue
+        flush()            # a context line ends a bullet
+        new_no += 1
+    flush()
+    return out
+
+
+def cmd_added(args: argparse.Namespace) -> int:
+    print(json.dumps(added_lines(read_text(Path(args.diff_file)), args.path), indent=2))
     return 0
 
 
@@ -527,12 +608,18 @@ def main(argv: list[str] | None = None) -> int:
     a = sub.add_parser("append")
     a.add_argument("--lessons", required=True)
     a.add_argument("--prefix", required=True)
-    a.add_argument("--lesson", required=True)
+    a.add_argument("--lesson")
+    a.add_argument("--lesson-file")
     a.add_argument("--origin", required=True)
-    a.add_argument("--prevents", required=True)
+    a.add_argument("--prevents")
+    a.add_argument("--prevents-file")
+    x = sub.add_parser("added-lines")
+    x.add_argument("--diff-file", required=True)
+    x.add_argument("--path")
     args = ap.parse_args(argv)
     try:
-        return {"shape": cmd_shape, "dedupe": cmd_dedupe, "sweep": cmd_sweep, "append": cmd_append}[args.cmd](args)
+        return {"shape": cmd_shape, "dedupe": cmd_dedupe, "sweep": cmd_sweep, "append": cmd_append,
+                "added-lines": cmd_added}[args.cmd](args)
     except ParseError as exc:
         print(f"lessons_check.py: {exc}", file=sys.stderr)
         return 2

@@ -371,5 +371,54 @@ class AppendTests(Tmp):
                              "--origin", "o", "--prevents", "d").returncode, 2)
 
 
+class AppendFromFilesTests(Tmp):
+    def test_lesson_and_prevents_from_files(self) -> None:
+        p = self.write("L.md", CORPUS)
+        lf = self.write("lesson.txt", "Never `cat .env`; `gh pr merge` text stays in a file.\n")
+        pf = self.write("prevents.txt", "doctrine\n")
+        r = run("append", "--lessons", str(p), "--prefix", "P", "--lesson-file", str(lf),
+                "--origin", "app, 2026-12-03", "--prevents-file", str(pf))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "P3"), r.stderr)
+        self.assertIn("| P3 | Never `cat .env`; `gh pr merge` text stays in a file. | app, 2026-12-03 | doctrine |",
+                      p.read_text(encoding="utf-8"))
+
+
+DIFF = """diff --git a/plan_sync/LESSONS.md b/plan_sync/LESSONS.md
+index 1111111..2222222 100644
+--- a/plan_sync/LESSONS.md
++++ b/plan_sync/LESSONS.md
+@@ -3,0 +4,2 @@ | # | Lesson |
++| P7 | Quote every glob in zsh scripts. | app, 2026-12-01 | doctrine |
++
+@@ -10 +12,3 @@
+-- old bullet
++- (2026-12-02, #41) Rotate every shared secret on every platform.
++  continued line.
++- Project rule. <!-- dev-brain:skip project-only -->
+@@ -20,0 +25 @@
++|---|---|---|---|
+"""
+
+
+class AddedLinesTests(Tmp):
+    def test_added_lesson_lines_with_their_new_line_numbers(self) -> None:
+        d = self.write("pr.diff", DIFF)
+        r = run("added-lines", "--diff-file", str(d))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual([(g["path"], g["line"]) for g in got], [("plan_sync/LESSONS.md", 4), ("plan_sync/LESSONS.md", 12)])
+        self.assertEqual(got[1]["text"], "(2026-12-02, #41) Rotate every shared secret on every platform. continued line.")
+
+    def test_only_the_named_path(self) -> None:
+        d = self.write("pr.diff", DIFF.replace("plan_sync/LESSONS.md", "CLAUDE.md"))
+        r = run("added-lines", "--diff-file", str(d), "--path", "plan_sync/LESSONS.md")
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []))
+
+    def test_not_a_diff_fails_closed(self) -> None:
+        d = self.write("pr.diff", '{"message": "Not Found"}')
+        self.assertEqual(run("added-lines", "--diff-file", str(d)).returncode, 2)
+        self.assertEqual(run("added-lines", "--diff-file", str(self.dir / "none")).returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
