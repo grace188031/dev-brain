@@ -58,10 +58,19 @@ H=""
 for f in commands/*.md agents/*.md skills/*/SKILL.md skills/lessons/LESSONS.md skills/plan-templates/*.md template/CLAUDE.core.md template/.claude/rules/*.md; do
   [ -f "$f" ] || continue
   h=$(prose_hits "$APP" "$f"); [ -n "$h" ] && H="$H$f: $h"$'\n'
-  h=$(grep -nE "$MOVED" "$f" | grep -vE '\$\{CLAUDE_PLUGIN_ROOT\}/|for example|e\.g\.|IELTS|dev-brain plugin.s `scripts/release/' || true)
-  [ -n "$h" ] && H="$H$f (moved path without \${CLAUDE_PLUGIN_ROOT}): $h"$'\n'
+  # A synced rule file is not a plugin file: Claude Code does not substitute ${CLAUDE_PLUGIN_ROOT}
+  # there, so it writes <plugin root>/ (the absolute root the SessionStart hook prints).
+  root='\$\{CLAUDE_PLUGIN_ROOT\}/'; case $f in template/.claude/rules/*) root='<plugin root>/' ;; esac
+  h=$(grep -nE "$MOVED" "$f" | grep -vE "$root|for example|e\\.g\\.|IELTS|dev-brain plugin.s \`scripts/release/" || true)
+  [ -n "$h" ] && H="$H$f (moved path without ${root//\\/}): $h"$'\n'
 done
-report "$H" "commands, agents, skills, templates and the core name app paths only as examples, and moved paths only behind \${CLAUDE_PLUGIN_ROOT}" "prose literal"
+report "$H" "commands, agents, skills, templates and the core name app paths only as examples, and moved paths only behind \${CLAUDE_PLUGIN_ROOT} (<plugin root> in the synced rules)" "prose literal"
+
+# 3b. the synced rule files: no ${CLAUDE_PLUGIN_ROOT}/ path (never substituted outside plugin
+# files), and no .claude/commands/ (the commands live in the plugin, so a consumer path there
+# is no trigger and no lock: IELTS #1992 review J4).
+H=$(grep -nE '\$\{CLAUDE_PLUGIN_ROOT\}/|\.claude/commands/' template/.claude/rules/*.md || true)
+report "$H" "the synced rules write <plugin root>/, never \${CLAUDE_PLUGIN_ROOT}/, and never name .claude/commands/" "a synced rule file uses \${CLAUDE_PLUGIN_ROOT}/ or names .claude/commands/"
 
 # 4. template CI files: app paths only inside keep blocks
 strip_keep() { awk '/sync-brain:keep/ { inb = 1; next } /sync-brain:end/ { inb = 0; next } !inb' "$1"; }
