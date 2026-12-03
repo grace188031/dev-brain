@@ -410,5 +410,16 @@ present 'gh pr view {pr-number} --json baseRefName --jq .baseRefName' "$SAVE"
 present 'only when that name matches `^(feat|fix|chore|refactor|docs)/[a-z0-9-]+/(story-[0-9]+-[0-9]+[a-z]?|bug-[0-9]+)-[A-Za-z0-9._-]+$`'
 absent '(frontend|backend|root)/'
 
+# Story, bug and epic files take their shape and vocabulary from the plugin's plan-templates skill
+# (consumer review, v0.1.3): find-next.md and start.md name it, never the old consumer copy, and no
+# template file is named bare (a bare STORY_TEMPLATE.md does not say where it lives).
+for f in "$PLUGIN/commands/find-next.md" "$PLUGIN/commands/start.md" "$SAVE"; do
+  present 'skills/plan-templates/' "$f"
+  absent_in 'plan_sync/templates' "$f"
+  absent_re_in '(^|[^/])(STORY|BUG|EPIC)_TEMPLATE\.md' "$f"
+done
+present '${CLAUDE_PLUGIN_ROOT}/skills/plan-templates/STORY_TEMPLATE.md' "$PLUGIN/commands/find-next.md"
+present '${CLAUDE_PLUGIN_ROOT}/skills/plan-templates/BUG_TEMPLATE.md' "$PLUGIN/commands/find-next.md"
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
