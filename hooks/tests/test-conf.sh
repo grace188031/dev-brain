@@ -62,6 +62,29 @@ check "every GUARD_STOP_<name>_KEY the hooks read is documented in the example" 
     grep -qE "^GUARD_STOP_(frontend|backend)_$k=" "$PLUGIN/hooks/guard.conf.example" || { echo "undocumented: GUARD_STOP_<name>_$k" >&2; exit 1; }
   done )'
 
+echo "## check-conf.sh: the new directory keys"
+K=$(mkrepo feat/root/story-99-1-check "$PLUGIN/hooks/guard.conf.example")
+mkdir -p "$K/frontend/app" "$K/backend/apps/python-api"
+OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+check "check-conf accepts the shipped example"     '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "check-conf: OK"' "rc=$RC: $OUT"
+check "the example protects directories with GUARD_APPROVAL_DIRS, not a hand-written terminator ERE" \
+  'grep -qE "^GUARD_APPROVAL_DIRS=" "$PLUGIN/hooks/guard.conf.example" && ! grep -E "^GUARD_(EXTRA_APPROVAL_PATHS|LOCKED_BASENAMES)_ERE=" "$PLUGIN/hooks/guard.conf.example" | grep -qF "[^[:alnum:]_.-]"'
+for bad in '/abs/dir' 'tests/../x' 'tests/e2e(/.*)?' 'tests/*' '.' "it's/dir"; do
+  conf_set "$K" GUARD_APPROVAL_DIRS "$bad"
+  OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+  check "check-conf rejects GUARD_APPROVAL_DIRS='$bad'" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "GUARD_APPROVAL_DIRS"' "rc=$RC: $OUT"
+done
+conf_set "$K" GUARD_APPROVAL_DIRS 'frontend/app/tests/e2e'
+conf_set "$K" GUARD_APPROVAL_DIR_ROOTS 'frontend/app(/.*)?'
+OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+check "check-conf rejects a malformed GUARD_APPROVAL_DIR_ROOTS" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "GUARD_APPROVAL_DIR_ROOTS"' "rc=$RC: $OUT"
+conf_set "$K" GUARD_APPROVAL_DIR_ROOTS 'frontend/app'
+conf_set "$K" GUARD_EXTRA_APPROVAL_PATHS_ERE "\.github/workflows(/[^[:space:]']*)?([^[:alnum:]_.-]|\$)"
+OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+check "check-conf still accepts the v0.1.3 hand-written directory form, with a note" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "GUARD_APPROVAL_DIRS"' "rc=$RC: $OUT"
+( . "$HOOKS/lib/guard.sh"; guard_load_conf "$K"; printf '%s\n' "$GUARD_LOCKED_TEXT_ERE" ) > "$TMPROOT/dirs.ere" 2>"$TMPROOT/dirs.err"
+check "the derived command ERE compiles"           'printf "" | grep -qE -- "$(cat "$TMPROOT/dirs.ere")"; [ $? -ne 2 ] && [ ! -s "$TMPROOT/dirs.err" ]'
+
 echo "## the plugin layout"
 check "plugin.json names the plugin"              '[ "$(jq -r .name "$PLUGIN/.claude-plugin/plugin.json")" = dev-brain ]'
 check "marketplace.json lists the plugin at ./"   '[ "$(jq -r ".plugins[0].name" "$PLUGIN/.claude-plugin/marketplace.json")" = dev-brain ] && [ "$(jq -r ".plugins[0].source" "$PLUGIN/.claude-plugin/marketplace.json")" = "./" ]'
