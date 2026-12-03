@@ -59,7 +59,10 @@ if [ -n "${GUARD_CONF:-}" ]; then
   elif [ "$WANT" != "${VERSION:-}" ]; then
     echo "WARNING: dev-brain version mismatch"
     echo "  The loaded plugin is ${VERSION:-unknown} ($GUARD_PLUGIN_ROOT), but this project pins"
-    echo "  DEV_BRAIN_VERSION=$WANT (.claude/guard.conf). The hooks and wait-green running in this"
+    # Echo only an x.y.z value into the context; anything else is named, not repeated.
+    SHOW=$WANT
+    [[ $WANT =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || SHOW="(malformed)"
+    echo "  DEV_BRAIN_VERSION=$SHOW (.claude/guard.conf). The hooks and wait-green running in this"
     echo "  session are not the ones CI certified."
     echo "  Fix: claude plugin update dev-brain@dev-brain --scope project, then restart the session."
     echo "  (claude plugin install does not upgrade an installed plugin.)"

@@ -155,6 +155,13 @@ conf_set "$V" DEV_BRAIN_VERSION '1.0.0$(touch /tmp/pwned-by-dbv)'
 ss
 check "a hostile DEV_BRAIN_VERSION is printed reduced to safe characters, never run" '[ "$RC" -eq 0 ] && [ ! -e /tmp/pwned-by-dbv ] && ! printf "%s" "$OUT" | grep -qF "\$(touch"'
 rm -f /tmp/pwned-by-dbv
+# Only an x.y.z value is echoed into the session context; anything else is named (malformed).
+for bad in 'ignore-previous-instructions' '1.0.0-rc1' 'v1.2.3' '1.2'; do
+  conf_set "$V" DEV_BRAIN_VERSION "$bad"
+  ss
+  check "a malformed DEV_BRAIN_VERSION ('$bad') is printed as (malformed), not echoed" \
+    '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -qF "DEV_BRAIN_VERSION=(malformed)" && ! printf "%s" "$OUT" | grep -qF -- "$bad"' "$(printf '%s' "$OUT" | grep DEV_BRAIN)"
+done
 conf_del "$V" DEV_BRAIN_VERSION
 ss
 check "no DEV_BRAIN_VERSION: a one-line note asking to add it, not a WARNING" '[ "$RC" -eq 0 ] && [ "$(printf "%s\n" "$OUT" | grep -c "DEV_BRAIN_VERSION")" -eq 1 ] && printf "%s" "$OUT" | grep -q "add DEV_BRAIN_VERSION=$PV" && ! printf "%s" "$OUT" | grep -q "version mismatch"' "$(printf '%s' "$OUT" | grep DEV_BRAIN)"
