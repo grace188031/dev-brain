@@ -73,17 +73,28 @@ real commit SHA) and `enabledPlugins`:
 |---|---|---|---|
 | `SessionStart` | (all) | `session` | warns (a SessionStart hook cannot block) |
 | `UserPromptSubmit` | (all) | `prompt` | blocks a `/autopilot` or `/dev-brain:autopilot` prompt |
-| `PreToolUse` | `Bash\|Monitor` | `bash` | denies `gh pr merge`, the REST merge endpoints and the GraphQL merge mutations |
+| `PreToolUse` | `Bash\|Monitor` | `bash` | denies `gh pr merge`, the REST merge endpoints and the GraphQL merge mutations; review-label writes; release-tag deletes and force-pushes, and force or delete pushes to a protected branch; any command naming a marker file |
 | `PreToolUse` | `Skill\|Agent\|SlashCommand` | `tool` | denies the autopilot skill or command and the `autopilot-task` agent |
+| `PreToolUse` | `Write\|Edit\|MultiEdit\|NotebookEdit` | `edit` | denies a Write or Edit of a marker file (`.claude/.approval-*`, `.claude/.green-*`, `dev-brain/guards-*`) |
+
+The review label, the release-tag pattern and the protected branches come from the project's
+`.claude/guard.conf` (`GUARD_REVIEW_LABEL`, `GUARD_RELEASE_TAG_ERE`, `GUARD_PROTECTED_BRANCHES`),
+parsed, never sourced; without one the defaults lean to deny (see the script's header). With the
+plugin's guards loaded every mode exits 0: the plugin's own hooks are then the guard.
 
 Each command first resolves `"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh"`
 and runs it when the file exists. When it is missing (a branch that deleted it, a checkout
 before the first sync), the `elif grep -Eqi 'merge|autopilot'` branch reads the hook input on
 stdin and exits 2 (block) when it mentions a merge or autopilot at all, so a missing script
-fails closed for those, while every other call still runs. `test-brain-guard.sh` checks that
-each mode is registered exactly once and that the Bash entry denies a merge with the script
-missing; it reads `.claude/settings.json` (or `BRAIN_GUARD_SETTINGS`; dev-brain's CI points it at
-the example).
+fails closed for those, while every other call still runs. The `edit` entry's grep also names
+the marker prefixes (`'merge|autopilot|\.approval-|\.green-|dev-brain/guards-'`); the other four
+keep `'merge|autopilot'`. `test-brain-guard.sh` checks that each of the five modes is registered
+exactly once and that the Bash and edit entries deny with the script missing; it reads
+`.claude/settings.json` (or `BRAIN_GUARD_SETTINGS`; dev-brain's CI points it at the example).
+
+The `edit` entry is new in the version after v0.1.4: every existing consumer adds it to its
+`.claude/settings.json` in the same PR as that pin bump. The synced `test-brain-guard.sh`
+requires it, so the consumer's Guard self-tests job is red until it is there.
 
 Consumer impact: a consumer that already keeps its own `brain-guard.sh` and
 `test-brain-guard.sh` gets them replaced by the synced copies at its next pin bump (they have no
