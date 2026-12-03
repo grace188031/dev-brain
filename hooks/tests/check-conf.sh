@@ -9,7 +9,9 @@
 #   - every ERE compiles;
 #   - GUARD_APPROVAL_DIRS / GUARD_APPROVAL_DIR_ROOTS list plain repo-relative
 #     directories (a note, not a problem, for a v0.1.3 hand-written directory
-#     ERE that GUARD_APPROVAL_DIRS now replaces).
+#     ERE that GUARD_APPROVAL_DIRS now replaces);
+#   - DEV_BRAIN_VERSION, when set, is x.y.z (plan-lint-ci.sh requires it and
+#     compares it with the pinned plugin.json version).
 # Exit 0 = valid; 1 = problems (listed); 2 = usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
@@ -27,6 +29,8 @@ if [ -z "${GUARD_CONF:-}" ]; then
 else
   echo "check-conf: $GUARD_CONF"
   [ -n "$(guard_expected_rows)" ] || problem "GUARD_EXPECTED_ROW is unset: wait-green.sh can never certify a PR"
+  dbv=$(guard_conf_get DEV_BRAIN_VERSION '')
+  [ -z "$dbv" ] || printf '%s' "$dbv" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || problem "DEV_BRAIN_VERSION must be x.y.z, the pinned plugin.json version (got '$dbv')"
   for v in GUARD_LOCKED_PATHS_ERE GUARD_LOCKED_BASENAMES_ERE GUARD_EXTRA_APPROVAL_PATHS_ERE GUARD_RELEASE_TAG_ERE GUARD_THEIRS_FILES_ERE GUARD_TEST_PATH_ERE GUARD_TEST_FILE_TEXT_ERE GUARD_SCOPE_ALWAYS_ERE; do
     val=${!v}
     [ -z "$val" ] || ere_ok "$val" || problem "$v is not a valid ERE: $val"
