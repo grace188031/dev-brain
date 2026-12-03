@@ -21,7 +21,7 @@ bad() { FAIL=$((FAIL + 1)); echo "FAIL  $1"; printf '%s\n' "$2" | sed 's/^/     
 report() { if [ -z "$1" ]; then ok "$2"; else bad "$3" "$1"; fi; }
 
 APP='frontend/app|python-api|backend_plan|frontend_plan'
-MOVED='scripts/ci/wait-green\.sh|\.claude/hooks/|plan_sync/ops/scripts|scripts/plan_board\.py|scripts/docs/|plan_sync/templates/|\.claude/rules/(ci|tests|backend|frontend|monitoring|plan-docs|schema)\.md|scripts/ci/tests/autopilot-pins\.sh'
+MOVED='scripts/ci/wait-green\.sh|\.claude/hooks/|plan_sync/ops/scripts|scripts/plan_board\.py|scripts/docs/|plan_sync/templates/|\.claude/rules/(ci|tests|backend|frontend|monitoring|plan-docs|schema)\.md|scripts/ci/tests/autopilot-pins\.sh|scripts/release/(release_bump|release_tag|dependabot_check|release_config)\.py'
 
 # 1. identifiers and secrets, everywhere
 H=$(grep -rnIE 'org-[a-z]+-[a-z]+-[0-9]{6,}|claude\.ai/artifact|@gmail\.com|postgres(ql)?://[^[:space:]"]+:[^[:space:]"]+@|(ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY' . --exclude-dir=.git --exclude-dir=__pycache__ --exclude=test-literals.sh \
@@ -29,10 +29,15 @@ H=$(grep -rnIE 'org-[a-z]+-[a-z]+-[0-9]{6,}|claude\.ai/artifact|@gmail\.com|post
 report "$H" "no account id, private URL, mailbox, credentialed connection string or token anywhere" "identifier or secret-shaped string"
 
 # 2. code: config-driven, no app path
-CODE="hooks/*.sh hooks/lib/guard.sh scripts/ci/wait-green.sh scripts/ci/sync-brain.sh scripts/*.py scripts/docs/*.py"
+CODE="hooks/*.sh hooks/lib/guard.sh scripts/ci/wait-green.sh scripts/ci/sync-brain.sh scripts/*.py scripts/docs/*.py scripts/release/*.py"
 # shellcheck disable=SC2086  # a fixed list of globs
 H=$(grep -nE "$APP|ielts" $CODE 2>/dev/null || true)
 report "$H" "hooks, wait-green, sync-brain and the Python tools name no app path" "app path in code"
+
+# 2b. the release scripts moved in from a consumer: nothing under scripts/release/ (code, tests,
+# the example config) names the app; its tests build neutral example consumers.
+H=$(grep -rnE "$APP|ielts" scripts/release --exclude-dir=__pycache__ 2>/dev/null || true)
+report "$H" "nothing under scripts/release/ (scripts, tests, example config) names the app" "app literal under scripts/release/"
 
 # 3. prose: app paths only as examples or provenance; moved paths only behind the plugin root
 # A hit is allowed when its own line, one of the eight lines above it, or (inside a
@@ -53,7 +58,7 @@ H=""
 for f in commands/*.md agents/*.md skills/*/SKILL.md skills/lessons/LESSONS.md skills/plan-templates/*.md template/CLAUDE.core.md template/.claude/rules/*.md; do
   [ -f "$f" ] || continue
   h=$(prose_hits "$APP" "$f"); [ -n "$h" ] && H="$H$f: $h"$'\n'
-  h=$(grep -nE "$MOVED" "$f" | grep -vE '\$\{CLAUDE_PLUGIN_ROOT\}/|for example|e\.g\.|IELTS' || true)
+  h=$(grep -nE "$MOVED" "$f" | grep -vE '\$\{CLAUDE_PLUGIN_ROOT\}/|for example|e\.g\.|IELTS|dev-brain plugin.s `scripts/release/' || true)
   [ -n "$h" ] && H="$H$f (moved path without \${CLAUDE_PLUGIN_ROOT}): $h"$'\n'
 done
 report "$H" "commands, agents, skills, templates and the core name app paths only as examples, and moved paths only behind \${CLAUDE_PLUGIN_ROOT}" "prose literal"
@@ -88,7 +93,41 @@ report "$H" "agents declare no hooks or mcpServers (ignored in plugin agents)" "
 H=$(grep -nE '(^|[^/:[:alnum:]])/(save|start|autoloop|autopilot|audit|verify|sync-plan|release-review|troubleshoot|find-next|progress|check-bugs|screenshot|fix|research|simplify|test|promote-lesson|compact-checkpoint)([^[:alnum:]_-]|$)' commands/*.md agents/*.md skills/*/SKILL.md skills/lessons/LESSONS.md template/CLAUDE.core.md template/.claude/rules/*.md | grep -vE 'dev-brain:|for example|IELTS|\$ARGUMENTS|/code-review|retired|mktemp|the app has a `/test`' || true)
 report "$H" "commands are referenced as /dev-brain:<name>" "a bare /<command> reference (should be /dev-brain:<name>)"
 
-# 7. the template Locked Core workflow's Guard self-tests job: fetch only when a step needs
+# 7. CI pins are dev-brain's (user ruling 2026-12-03): action SHAs and CI-tool pins reach a
+# consumer by sync, so this repository's Dependabot keeps them fresh and the consumer's
+# dependabot.yml names neither the github-actions ecosystem nor a pip block for /.github.
+DEP=template/.github/dependabot.yml
+H=$(grep -nE '^[[:space:]]*-?[[:space:]]*package-ecosystem:[[:space:]]*"?github-actions"?' "$DEP" || true)
+report "$H" "template dependabot.yml has no github-actions ecosystem (action pins arrive by sync)" "github-actions ecosystem in the consumer's dependabot.yml"
+H=$(grep -nE '^[[:space:]]*-?[[:space:]]*directory:[[:space:]]*"?/\.github/?"?[[:space:]]*$' "$DEP" || true)
+report "$H" "template dependabot.yml has no pip block for /.github (CI-tool pins arrive by sync)" "a /.github block in the consumer's dependabot.yml"
+OWN=.github/dependabot.yml
+if [ ! -f "$OWN" ]; then
+  bad "this repository's .github/dependabot.yml exists" "missing: $OWN"
+else
+  # One block per ecosystem: print each block's lines prefixed with its ecosystem.
+  blocks() { awk '/^[[:space:]]*-[[:space:]]*package-ecosystem:/ { eco = $0; gsub(/.*package-ecosystem:[[:space:]]*|"/, "", eco) } eco != "" { print eco "\t" $0 }' "$OWN"; }
+  GA=$(blocks | awk -F'\t' '$1 == "github-actions" { print $2 }')
+  PIP=$(blocks | awk -F'\t' '$1 == "pip" { print $2 }')
+  H=""
+  printf '%s\n' "$GA" | grep -qE '"/"' || H="${H}github-actions does not cover \"/\" (.github/workflows)"$'\n'
+  printf '%s\n' "$GA" | grep -qE '"/template/\.github/workflows"' || H="${H}github-actions does not cover \"/template/.github/workflows\""$'\n'
+  printf '%s\n' "$PIP" | grep -qE 'directory:[[:space:]]*"/template/\.github"' || H="${H}no pip block for \"/template/.github\""$'\n'
+  common() {   # <name> <block lines>
+    printf '%s\n' "$2" | grep -qE 'default-days:[[:space:]]*7$' || printf '%s block has no 7-day cooldown\n' "$1"
+    printf '%s\n' "$2" | grep -qE 'target-branch:[[:space:]]*"main"' || printf '%s block does not target main\n' "$1"
+  }
+  H="$H$(common github-actions "$GA")$(common pip "$PIP")"
+  printf '%s\n' "$PIP" | grep -qE 'version-update:semver-major' || H="${H}pip block does not ignore semver-major"$'\n'
+  printf '%s\n' "$GA" | grep -qE 'version-update:semver-major' && H="${H}github-actions block ignores majors (it must not)"$'\n'
+  report "$H" "this repository's dependabot.yml: github-actions for .github/workflows and template/.github/workflows, pip for /template/.github, 7-day cooldown, main" "this repository's dependabot.yml"
+fi
+# Every remote `uses:` is a full commit SHA with a `# vX` comment; local reusable workflows (./...) are exempt.
+H=$(grep -nE '^[[:space:]]*(-[[:space:]]*)?uses:' template/.github/workflows/*.yml .github/workflows/*.yml \
+  | grep -vE 'uses:[[:space:]]*\./' | grep -vE 'uses:[[:space:]]*[^[:space:]@]+@[0-9a-f]{40}[[:space:]]+#[[:space:]]*v[0-9]' || true)
+report "$H" "every uses: in template/.github/workflows and .github/workflows is a 40-hex SHA with a # vX comment" "uses: not pinned to a SHA with a version comment"
+
+# 8. the template Locked Core workflow's Guard self-tests job: fetch only when a step needs
 # it, the hook suite only on a pin change, the project's keep blocks in place.
 LC=template/.github/workflows/locked-core.yml
 # step_block <id>: the lines of the step whose `id:` is <id> (from its `- name:` to the next step).
