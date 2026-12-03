@@ -152,6 +152,7 @@ done
 # that would ask for the label on ordinary PRs turns red). For example:
 #   PROJECT_LOCKED="src/auth/session.ts db/schema.sql"
 #   PROJECT_NOT_LOCKED="src/auth/session.ts.bak src/authx/a.ts"
+# Either variable may be left out (an empty block runs no project case).
 # The default is the template's own project shape: the preview-smoke files
 # that send the hosting bypass secret (release-1966 F1).
 # sync-brain:keep project-locked-cases
@@ -161,10 +162,10 @@ PROJECT_NOT_LOCKED="frontend/app/tests/unit/x.test.ts frontend/app/tests/e2ex/a.
   frontend/app/playwright.config.ts.bak frontend/app/vitest.config.ts"
 # sync-brain:end project-locked-cases
 set -f # the lists are split on whitespace only, never globbed
-for p in $PROJECT_LOCKED; do
+for p in ${PROJECT_LOCKED:-}; do
   check "project locked: $p" "hit" "$(lc_hit "$p")"
 done
-for p in $PROJECT_NOT_LOCKED; do
+for p in ${PROJECT_NOT_LOCKED:-}; do
   check "project not locked: $p" "empty" "$(lc_hit "$p")"
 done
 set +f
