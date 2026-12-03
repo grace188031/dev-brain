@@ -19,7 +19,17 @@
 #      is on main only the commits after it come down). A fetch by SHA from
 #      the upstream URL also serves commits that exist only on a fork or a
 #      pull-request ref, so a SHA alone can be unreviewed code. Not on main is
-#      RED.
+#      RED;
+#   4. a pin is a release: the pinned commit's .claude-plugin/plugin.json
+#      version must be x.y.z, this repository's .claude/guard.conf must say
+#      DEV_BRAIN_VERSION=<that version> (read with sed, never sourced), and
+#      the tag v<version> (fetched from the same URL, --depth 1, with the same
+#      retries; annotated or lightweight, peeled) must name exactly the pin.
+#      Claude Code installs a new copy of a plugin only when its version
+#      changes, so a pin moved to a later main commit with the same version
+#      would leave every local install on the old code while CI certifies
+#      the new one. A malformed version, a missing or different
+#      DEV_BRAIN_VERSION, a missing tag or a tag on another commit is RED.
 # Then it runs, against THIS checkout:
 #   guards: this repository's .claude/guard.conf validated by the pinned
 #           plugin (hooks/tests/check-conf.sh), the plugin's hook self-tests
@@ -29,15 +39,16 @@
 #           the doc generators' --check / --offline-check when the config
 #           enables them (generators.schema, generators.apiDir)
 #   all:    both
-#   fetch:  steps 1-3 only, keeping the clone, and appends
+#   fetch:  steps 1-4 only, keeping the clone, and appends
 #           DEV_BRAIN_ROOT=<dir> to $GITHUB_ENV so the later guards/plans
 #           steps of the SAME job reuse it (one fetch per job). With
-#           DEV_BRAIN_ROOT set, guards/plans skip steps 1-3: `fetch` did them,
+#           DEV_BRAIN_ROOT set, guards/plans skip steps 1-4: `fetch` did them,
 #           or the caller chose a local checkout for a local run.
 # Order in a workflow: fetch, then plans/guards, then any project-owned code,
 # so no PR code runs before the pin is verified (see locked-core.yml).
 # A missing or malformed pin, a wrong source, a failed fetch, a SHA mismatch,
-# a pin off main, or a generator helper that prints nothing is RED: this gate
+# a pin off main, a pin that is not its version's release (or disagrees with
+# DEV_BRAIN_VERSION), or a generator helper that prints nothing is RED: this gate
 # never degrades to a warning. Environment: DEV_BRAIN_URL overrides the
 # repository URL (the self-test points it at a local bare repository, and the
 # source check derives its expectations from the URL); DEV_BRAIN_BRANCH the
@@ -141,7 +152,39 @@ else
     echo "::error::commit $PIN exists on $URL but is not on its $BRANCH branch: a commit reachable only from a fork, a pull-request ref or a side branch is not reviewed code. Pin a commit on $BRANCH. Fail closed."
     exit 1
   fi
-  echo "dev-brain: $HEAD verified (on $BRANCH)"
+  # A pin is a release. Claude Code installs a new copy of a plugin only when
+  # its version changes, so a pin moved to a later commit with the same
+  # plugin.json version leaves every local cache on the old code while CI
+  # certifies the new one.
+  FIX="Pin the commit a v* release tag points at (git rev-parse 'v<version>^{commit}'), never an arbitrary $BRANCH commit, and set DEV_BRAIN_VERSION in .claude/guard.conf to that version in the same change."
+  PIN_VERSION=$(jq -r '.version // empty' "$PLUGIN/.claude-plugin/plugin.json" 2>/dev/null)
+  if ! [[ $PIN_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "::error::the pinned commit's .claude-plugin/plugin.json version '${PIN_VERSION:-missing}' is not x.y.z, so it cannot be a release. $FIX Fail closed."
+    exit 1
+  fi
+  CONF_FILE="$ROOT/.claude/guard.conf"
+  # Read like the hooks read guard.conf (hooks/lib/guard.sh): sed, never sourced; the last line wins.
+  CONF_VERSION=$(sed -nE 's/^[[:space:]]*DEV_BRAIN_VERSION[[:space:]]*=[[:space:]]*//p' "$CONF_FILE" 2>/dev/null \
+    | sed -E "s/^'(.*)'[[:space:]]*(#.*)?\$/\1/; s/^\"(.*)\"[[:space:]]*(#.*)?\$/\1/; s/[[:space:]]+\$//" | tail -1)
+  if [ -z "$CONF_VERSION" ]; then
+    echo "::error::.claude/guard.conf has no DEV_BRAIN_VERSION: add DEV_BRAIN_VERSION=$PIN_VERSION (the pinned plugin's version), so a session can tell when its installed plugin is not the pinned one. Fail closed."
+    exit 1
+  fi
+  if [ "$CONF_VERSION" != "$PIN_VERSION" ]; then
+    echo "::error::.claude/guard.conf says DEV_BRAIN_VERSION=$CONF_VERSION but the pinned commit $PIN is version $PIN_VERSION: bump source.ref and DEV_BRAIN_VERSION together. Fail closed."
+    exit 1
+  fi
+  TAG="v$PIN_VERSION"
+  if ! fetch_retry "tag $TAG" --no-tags --depth 1 "$URL" "+refs/tags/$TAG:refs/tags/$TAG"; then
+    echo "::error::the pinned commit $PIN is version $PIN_VERSION, but tag $TAG could not be fetched from $URL in $TRIES tries: that version is not released. $FIX Fail closed."
+    exit 1
+  fi
+  TAGGED=$(git -C "$PLUGIN" rev-parse -q --verify "refs/tags/$TAG^{commit}" 2>/dev/null)
+  if [ "$TAGGED" != "$PIN" ]; then
+    echo "::error::the pin $PIN is version $PIN_VERSION, but release tag $TAG names ${TAGGED:-no commit}: a commit that is not its version's release is never installed by Claude Code (the version did not change, so local caches keep the old code). $FIX Fail closed."
+    exit 1
+  fi
+  echo "dev-brain: $HEAD verified (on $BRANCH, release $TAG)"
   chmod +x "$PLUGIN"/hooks/*.sh "$PLUGIN"/hooks/tests/*.sh "$PLUGIN"/scripts/ci/*.sh "$PLUGIN"/scripts/ci/tests/*.sh 2>/dev/null || true
   if [ "$MODE" = fetch ]; then
     if [ -n "${GITHUB_ENV:-}" ]; then

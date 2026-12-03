@@ -13,7 +13,8 @@ for the forbidden literals.
 | The plan.json files, board options, generator inputs (schema file, API app dir, generated docs) | `plan_sync/board.config.json` | Python tools: `load_config()`; prose: name the key |
 | Release components (their paths and version files), the changelog, the review record, the Dependabot manifests and lockfiles | `scripts/release/release.config.json` | the plugin's `scripts/release/*.py` (`release_config.load()`; keys in `scripts/release/release_config.py`; branches from `.claude/guard.conf`) |
 | Docs that owe an update per path | `plan_sync/docs-impact.json` | consumer CI (`pr-body-check`) and `/dev-brain:save` |
-| Workflows, always-on rules (`merge-gates.md`, `consoles.md`), the CLAUDE.md core | the consumer repo, refreshed by `scripts/ci/sync-brain.sh` | not read by the plugin |
+| Workflows, always-on rules (`merge-gates.md`, `consoles.md`), the fail-closed check `.claude/scripts/brain-guard.sh` and its self-test `.claude/scripts/tests/test-brain-guard.sh`, the CLAUDE.md core | the consumer repo, refreshed by `scripts/ci/sync-brain.sh` | not read by the plugin |
+| The brain-guard hook registration, the plugin pin (`extraKnownMarketplaces.dev-brain`) and `enabledPlugins` | the consumer's `.claude/settings.json`, copied by hand once from `template/.claude/settings.example.json` (not synced) | the pin by consumer CI (`plan-lint-ci.sh`); the hooks by Claude Code |
 
 `plan_sync/` is this toolkit's documentation directory, like `.claude/`: it is a
 convention, not an app path, and `app-template` ships it.
@@ -54,8 +55,8 @@ convention, not an app path, and `app-template` ships it.
    "(origin project #1929 review)" or "(origin project bug-617)" (`test-literals.sh` section 9). No hostname, URL of a private resource, account or
    org id, connection string, email address, or learner data. The Neon org id, the Artifact URL
    and the alert addresses never enter this repository.
-9. **No tokens.** No credential in any file, example or workflow. The plugin is fetched with the
-   operator's `gh`/`git` login.
+9. **No tokens.** No credential in any file, example or workflow. The repository is public, so
+   the plugin is fetched with no token (consumer CI's `plan-lint-ci.sh` included).
 10. **Only the IELTS repo is read, never written.** When porting from `~/tools/ielts_auto_loop_prod_monoplan`,
     `cat` is the only operation on it.
 
@@ -75,6 +76,22 @@ convention, not an app path, and `app-template` ships it.
   `.claude/guard.conf`, and their tests (`scripts/release/tests/`, `python3 -m unittest discover
   -s scripts/release/tests`) build throwaway consumers with their own config, guard.conf and a stub `gh`.
 
+## Cutting a release
+
+1. One release commit bumps `.claude-plugin/plugin.json` `version`, `DEV_BRAIN_VERSION` in
+   `hooks/guard.conf.example` and in `hooks/tests/fixtures/guard.conf` (a test requires the
+   example's value to equal `plugin.json`'s), and `CHANGELOG.md`.
+2. Before tagging, run the consumer job shape against a scratch consumer synced from
+   `template/` and pinned to the candidate, with `DEV_BRAIN_URL` pointing at a local clone that
+   carries the candidate tag.
+3. Put the annotated tag `v<version>` on exactly the merge commit on `main` that carries that
+   version. Consumers' CI requires the tag to name the pinned commit.
+4. Never move a tag. A wrong release is answered by the next patch release.
+5. Publish a GitHub Release for the tag, with the version's `CHANGELOG.md` entry as its notes:
+   `gh release create v<version> --verify-tag --title v<version> --notes-file <entry>`. The
+   Release is a notes page for people (watchers are notified, and a pin-bump PR can link it);
+   Claude Code and consumers' CI read the tag and `plugin.json`, never the Release.
+
 ## Checks before a PR
 
 ```
@@ -83,6 +100,7 @@ python3 -m unittest discover -s scripts/tests
 python3 -m unittest discover -s scripts/release/tests
 python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer      # TOTAL 0
 for t in scripts/ci/tests/*.sh template/.github/scripts/test-*.sh template/.github/scripts/tests/*.sh; do bash "$t"; done
-shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh
+BRAIN_GUARD_SETTINGS=template/.claude/settings.example.json bash template/.claude/scripts/tests/test-brain-guard.sh
+shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
 claude plugin validate .
 ```

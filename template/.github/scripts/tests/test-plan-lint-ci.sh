@@ -50,9 +50,15 @@ PASS=0; FAIL=0
 check() { if eval "$2"; then PASS=$((PASS + 1)); echo "PASS  $1"; else FAIL=$((FAIL + 1)); echo "FAIL  $1  (rc=$RC ${3:-})"; fi; }
 g() { git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.email=t@example.invalid -c user.name=t "$@"; }
 
-# A bare "GitHub" holding the plugin's current tree as one commit on main, an
-# older commit behind it (a valid older pin), and a commit that exists only on
-# a pull-request ref (a fork's or an unmerged PR's code).
+# A bare "GitHub" whose main holds, oldest first:
+#   OLD_PIN   version 0.0.1, lightweight tag v0.0.1 (a valid older release pin)
+#   NOTAG_PIN version 0.0.2, no tag v0.0.2
+#   ELSE_PIN  version 0.0.3, but tag v0.0.3 names OLD_PIN
+#   BADV_PIN  version "0.1" (malformed)
+#   PIN       the plugin's current tree and version, annotated tag v<version>
+#   AFTER_PIN a later main commit with the same version (not the tag's commit)
+# plus a commit that exists only on a pull-request ref (a fork's or an unmerged
+# PR's code).
 BARE="$TMP/dev-brain.git"; g init -q --bare "$BARE"
 WORK="$TMP/work"; mkdir -p "$WORK"
 # Tracked and untracked (not ignored) files, so a change under test is in the stand-in too.
@@ -61,14 +67,32 @@ WORK="$TMP/work"; mkdir -p "$WORK"
 # STUB_HOOK_MARK=<file>: the stub creates it, so a case can prove the suite was (not) invoked.
 printf '#!/usr/bin/env bash\n# stand-in for the self-test; the real suite runs in plan-lint-ci.sh guards\n[ -z "${STUB_HOOK_MARK:-}" ] || : > "$STUB_HOOK_MARK"\necho "SUMMARY stub pass=1 fail=${STUB_HOOK_FAIL:-0}"\necho "TOTAL pass=1 fail=${STUB_HOOK_FAIL:-0}"\n[ "${STUB_HOOK_FAIL:-0}" = 0 ]\n' > "$WORK/hooks/tests/run-all.sh"
 chmod +x "$WORK/hooks/tests/run-all.sh"
+PJ="$WORK/.claude-plugin/plugin.json"
+VERSION=$(jq -r .version "$PJ")
+cp "$PJ" "$TMP/plugin.json.real"
+# set_version <v>: the stand-in's plugin.json with another version string.
+set_version() { jq --arg v "$1" '.version = $v' "$TMP/plugin.json.real" > "$PJ"; }
+set_version 0.0.1
 g -C "$WORK" init -q -b main && g -C "$WORK" add -A && g -C "$WORK" commit -q -m plugin-old
 OLD_PIN=$(g -C "$WORK" rev-parse HEAD)
+g -C "$WORK" tag v0.0.1
+set_version 0.0.2 && g -C "$WORK" commit -qam no-tag
+NOTAG_PIN=$(g -C "$WORK" rev-parse HEAD)
+set_version 0.0.3 && g -C "$WORK" commit -qam tag-elsewhere
+ELSE_PIN=$(g -C "$WORK" rev-parse HEAD)
+g -C "$WORK" tag v0.0.3 "$OLD_PIN"
+set_version 0.1 && g -C "$WORK" commit -qam bad-version
+BADV_PIN=$(g -C "$WORK" rev-parse HEAD)
+cp "$TMP/plugin.json.real" "$PJ"
 echo "# v-next" >> "$WORK/CONTRIBUTING.md" && g -C "$WORK" commit -qam plugin
 PIN=$(g -C "$WORK" rev-parse HEAD)
+g -C "$WORK" tag -a -m "release v$VERSION" "v$VERSION"
+echo "# after the release" >> "$WORK/CONTRIBUTING.md" && g -C "$WORK" commit -qam after-release
+AFTER_PIN=$(g -C "$WORK" rev-parse HEAD)
 g -C "$WORK" checkout -q -b side "$OLD_PIN" && echo "unreviewed" > "$WORK/UNREVIEWED.md" && g -C "$WORK" add -A && g -C "$WORK" commit -qm side
 SIDE_PIN=$(g -C "$WORK" rev-parse HEAD)
 g -C "$WORK" checkout -q main
-g -C "$WORK" push -q "$BARE" main "side:refs/pull/1/head"
+g -C "$WORK" push -q "$BARE" main "side:refs/pull/1/head" "refs/tags/v0.0.1" "refs/tags/v0.0.3" "refs/tags/v$VERSION"
 g -C "$WORK" branch -q -D side
 
 # A consumer: the plugin's fixture consumer plus a guard.conf and a settings pin.
@@ -87,6 +111,12 @@ settings() {
   [ "$src" = git ] && key=url
   printf '{"extraKnownMarketplaces":{"dev-brain":{"source":{"source":"%s","%s":"%s","ref":"%s"},"autoUpdate":%s}},"enabledPlugins":{"dev-brain@dev-brain":true}}\n' "$src" "$key" "${3:-$BARE}" "$1" "$auto" > "$C/.claude/settings.json"
 }
+# conf_version <x.y.z|->: the consumer's DEV_BRAIN_VERSION line ("-" = none).
+conf_version() {
+  grep -vE '^[[:space:]]*DEV_BRAIN_VERSION[[:space:]]*=' "$C/.claude/guard.conf" > "$C/.claude/guard.conf.new"
+  [ "$1" = - ] || printf "DEV_BRAIN_VERSION='%s'\n" "$1" >> "$C/.claude/guard.conf.new"
+  mv "$C/.claude/guard.conf.new" "$C/.claude/guard.conf"
+}
 settings "$PIN"
 g -C "$C" init -q && g -C "$C" add -A && g -C "$C" commit -q -m consumer
 
@@ -95,15 +125,47 @@ mkdir -p "$TMP/home"
 run() { OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" "$@" 2>&1); RC=$?; }
 # run_gh [mode...]: against the default GitHub URL; every case using it must
 # fail before the fetch (a wrong entry, or a correct entry with a branch ref).
-run_gh() { OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV HOME="$TMP/home" DEV_BRAIN_FETCH_TRIES=1 DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" "$@" 2>&1); RC=$?; }
+run_gh() { OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV -u DEV_BRAIN_URL -u DEV_BRAIN_BRANCH HOME="$TMP/home" DEV_BRAIN_FETCH_TRIES=1 DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" "$@" 2>&1); RC=$?; }
 
 echo "## the happy paths"
 run plans
-check "plans: the pinned commit is fetched, verified, on main, and plan_lint runs (TOTAL 0)" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "dev-brain: $PIN verified (on main)" && printf "%s" "$OUT" | grep -qE "TOTAL[[:space:]]+0"' "$(printf '%s' "$OUT" | tail -3)"
-settings "$OLD_PIN"
+check "plans: the pinned commit is fetched, verified, on main, and plan_lint runs (TOTAL 0)" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "dev-brain: $PIN verified (on main, release v$VERSION)" && printf "%s" "$OUT" | grep -qE "TOTAL[[:space:]]+0"' "$(printf '%s' "$OUT" | tail -3)"
+check "plans: the pin is the commit its own release tag names (annotated tag peeled)" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "release v$VERSION"' "$(printf '%s' "$OUT" | grep -E 'error|verified' | head -2)"
+settings "$OLD_PIN"; conf_version 0.0.1
 run plans
-check "an older commit on main is a valid pin" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "$OLD_PIN verified (on main)"' "$(printf '%s' "$OUT" | grep -E 'error' | head -2)"
-settings "$PIN"
+check "an older release on main is a valid pin (lightweight tag, DEV_BRAIN_VERSION matching it)" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "$OLD_PIN verified (on main, release v0.0.1)"' "$(printf '%s' "$OUT" | grep -E 'error' | head -2)"
+settings "$PIN"; cp "$PLUGIN/hooks/guard.conf.example" "$C/.claude/guard.conf"
+
+echo "## a pin is a release: the commit its own version's tag names"
+settings "$AFTER_PIN"
+run plans
+check "a main commit after the release, with the same version, is RED (local cache would keep the old code)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "::error::.*tag v$VERSION names" && printf "%s" "$OUT" | grep -q "Pin the commit a v\* release tag points at"' "$(printf '%s' "$OUT" | grep -E 'error' | head -2)"
+run guards
+check "... in guards mode too, before any test runs" '[ "$RC" -eq 1 ] && ! printf "%s" "$OUT" | grep -q "check-conf:"'
+OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 GITHUB_ENV="$TMP/after.env" bash "$SCRIPT" fetch 2>&1); RC=$?
+check "... and in fetch mode, with no DEV_BRAIN_ROOT handed to later steps" '[ "$RC" -eq 1 ] && [ ! -s "$TMP/after.env" ]'
+settings "$NOTAG_PIN"; conf_version 0.0.2
+run plans
+check "a commit whose version has no release tag is RED (after the fetch retries)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "::error::.*tag v0.0.2" && printf "%s" "$OUT" | grep -q "Pin the commit a v\* release tag points at"' "$(printf '%s' "$OUT" | grep -E 'error' | head -2)"
+settings "$ELSE_PIN"; conf_version 0.0.3
+run plans
+check "a tag v<version> naming a different commit is RED" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "::error::.*tag v0.0.3 names $OLD_PIN"' "$(printf '%s' "$OUT" | grep -E 'error' | head -2)"
+settings "$BADV_PIN"; conf_version 0.1
+run plans
+check "a malformed plugin.json version is RED before any tag fetch" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "::error::.*version .0\.1. .*not x.y.z" && ! printf "%s" "$OUT" | grep -q "fetch of tag"' "$(printf '%s' "$OUT" | grep -E 'error' | head -2)"
+settings "$PIN"; cp "$PLUGIN/hooks/guard.conf.example" "$C/.claude/guard.conf"
+
+echo "## DEV_BRAIN_VERSION in .claude/guard.conf"
+conf_version -
+run plans
+check "no DEV_BRAIN_VERSION in guard.conf is RED" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "::error::.*DEV_BRAIN_VERSION" && printf "%s" "$OUT" | grep -q "DEV_BRAIN_VERSION=$VERSION"' "$(printf '%s' "$OUT" | grep -E 'error' | head -2)"
+conf_version 9.9.9
+run plans
+check "a DEV_BRAIN_VERSION that differs from the pinned plugin.json is RED, naming both" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "::error::.*DEV_BRAIN_VERSION=9.9.9" && printf "%s" "$OUT" | grep -q "$VERSION"' "$(printf '%s' "$OUT" | grep -E 'error' | head -2)"
+conf_version "$VERSION"
+run plans
+check "a DEV_BRAIN_VERSION equal to the pinned plugin.json is green" '[ "$RC" -eq 0 ]' "$(printf '%s' "$OUT" | grep -E 'error' | head -2)"
+cp "$PLUGIN/hooks/guard.conf.example" "$C/.claude/guard.conf"
 run guards
 check "guards: check-conf, the hook self-tests and the command pins run from the pinned plugin" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "TOTAL pass=" && printf "%s" "$OUT" | grep -q "check-conf: OK" && printf "%s" "$OUT" | grep -q "SUMMARY autopilot-pins.sh"' "$(printf '%s' "$OUT" | grep -E 'FAIL|error' | head -3)"
 check "guards leaves no global git identity behind" '[ ! -f "$TMP/home/.gitconfig" ]'
@@ -126,7 +188,7 @@ hs skip
 check "guards, DEV_BRAIN_HOOK_SUITE=skip: the hook suite (run-all.sh) is not invoked" '[ "$RC" -eq 0 ] && [ "$MARKED" = no ] && ! printf "%s" "$OUT" | grep -q "TOTAL pass="' "marked=$MARKED $(printf '%s' "$OUT" | grep -E 'TOTAL|error' | head -2)"
 check "guards, DEV_BRAIN_HOOK_SUITE=skip: check-conf and the command pins still run" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "check-conf: OK" && printf "%s" "$OUT" | grep -q "SUMMARY autopilot-pins.sh"' "$(printf '%s' "$OUT" | grep -E 'FAIL|error' | head -3)"
 check "guards, DEV_BRAIN_HOOK_SUITE=skip: one notice line says the suite was skipped and why" '[ "$(printf "%s\n" "$OUT" | grep -c "^::notice::dev-brain hook self-tests skipped (DEV_BRAIN_HOOK_SUITE=skip)")" -eq 1 ] && printf "%s" "$OUT" | grep -q "pin did not change"' "$(printf '%s' "$OUT" | grep -i notice | head -2)"
-printf '# empty\n' > "$C/.claude/guard.conf"
+printf '# empty but for the version\nDEV_BRAIN_VERSION=%s\n' "$VERSION" > "$C/.claude/guard.conf"
 hs skip
 check "guards, DEV_BRAIN_HOOK_SUITE=skip: an invalid guard.conf is still RED (check-conf always runs)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "GUARD_EXPECTED_ROW is unset"'
 cp "$PLUGIN/hooks/guard.conf.example" "$C/.claude/guard.conf"
@@ -212,7 +274,7 @@ check "local URL: a \"github\" entry is RED (CI would certify one source while C
 settings "$PIN"
 
 echo "## guard.conf and the generator helper"
-printf '# empty\n' > "$C/.claude/guard.conf"
+printf '# empty but for the version\nDEV_BRAIN_VERSION=%s\n' "$VERSION" > "$C/.claude/guard.conf"
 run guards
 check "a guard.conf without GUARD_EXPECTED_ROW fails check-conf (RED)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "GUARD_EXPECTED_ROW is unset"'
 cp "$PLUGIN/hooks/guard.conf.example" "$C/.claude/guard.conf"

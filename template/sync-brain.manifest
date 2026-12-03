@@ -47,6 +47,13 @@
 # The Semgrep ignore list (read from the repo root by semgrep.yml).
 .semgrepignore
 
+# The consumer-side fail-closed check, registered in the consumer's
+# .claude/settings.json (which sync-brain does not own: see
+# template/.claude/settings.example.json and the README), and its self-test.
+# No keep blocks: a consumer's copy is replaced byte-identical on every sync.
+.claude/scripts/brain-guard.sh
+.claude/scripts/tests/test-brain-guard.sh
+
 # Always-on rules that stay in the consumer (project additions go between
 # their markers; see each file's last paragraph).
 .claude/rules/merge-gates.md

@@ -69,12 +69,7 @@ uv.lock
 # paths this project excludes: a mirror of the project's SAST console
 # baseline, if any (its "Ignore paths"). Keep the two lists in step: a path
 # added there is added here.
-frontend/app/tests/lib/__snapshots__/
-frontend/.sprint/
-frontend/.autoloop/
 plan_sync/
 backend/apps/python-api/tests/fixtures/
 frontend/app/tests/fixtures/
-frontend/template/
-backend/sample_sets/
 # sync-brain:end project-paths

@@ -118,10 +118,12 @@ lc_hit() { M=$(grep -E "$LOCKED_RE" <<< "$1" || true); [ -n "$M" ] && echo hit |
 for p in .github/workflows/ci.yml .github/workflows/locked-core.yml .github/scripts/pr-body-check.py \
          .github/scripts/test-detect-changes.sh .github/scripts/plan-lint-ci.sh .github/requirements-ci.txt \
          .semgrepignore scripts/ci/tests/own-pins.sh .claude/guard.conf .claude/settings.json .gitleaks.toml \
-         .secretlintrc.json .secretlintignore plan_sync/docs-impact.json; do
+         .secretlintrc.json .secretlintignore plan_sync/docs-impact.json \
+         .claude/scripts/brain-guard.sh .claude/scripts/tests/test-brain-guard.sh; do
   check "B2 locked: $p" "hit" "$(lc_hit "$p")"
 done
 for p in .github/dependabot.yml .github/CODEOWNERS .claude/commands/save.md .claude/rules/merge-gates.md \
+         .claude/scriptsx/a.sh x/.claude/scripts/brain-guard.sh \
          scripts/other.sh docs/.semgrepignore x/.github/workflows/ci.yml backend/scripts/ci/x.sh \
          .claude/settings.local.json .claude/guard.conf.bak plan_sync/docs-impact.json.bak \
          frontend/app/lib/other.ts README.md; do
@@ -150,6 +152,7 @@ done
 # that would ask for the label on ordinary PRs turns red). For example:
 #   PROJECT_LOCKED="src/auth/session.ts db/schema.sql"
 #   PROJECT_NOT_LOCKED="src/auth/session.ts.bak src/authx/a.ts"
+# Either variable may be left out (an empty block runs no project case).
 # The default is the template's own project shape: the preview-smoke files
 # that send the hosting bypass secret (release-1966 F1).
 # sync-brain:keep project-locked-cases
@@ -159,10 +162,10 @@ PROJECT_NOT_LOCKED="frontend/app/tests/unit/x.test.ts frontend/app/tests/e2ex/a.
   frontend/app/playwright.config.ts.bak frontend/app/vitest.config.ts"
 # sync-brain:end project-locked-cases
 set -f # the lists are split on whitespace only, never globbed
-for p in $PROJECT_LOCKED; do
+for p in ${PROJECT_LOCKED:-}; do
   check "project locked: $p" "hit" "$(lc_hit "$p")"
 done
-for p in $PROJECT_NOT_LOCKED; do
+for p in ${PROJECT_NOT_LOCKED:-}; do
   check "project not locked: $p" "empty" "$(lc_hit "$p")"
 done
 set +f

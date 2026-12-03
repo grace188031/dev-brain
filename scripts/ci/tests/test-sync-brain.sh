@@ -190,6 +190,27 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
   check "the shipped template syncs into an empty consumer" '[ "$RC" -eq 0 ]' "rc=$RC $(printf '%s' "$OUT" | tail -2)"
   OUT=$(cd "$R" && bash "$SB" 2>&1); RC=$?
   check "... and a second run is a no-op" '[ "$RC" -eq 0 ] && [ "$OUT" = "sync-brain: no changes" ]' "$OUT"
+  # The consumer-side fail-closed check and its self-test are synced files (user ruling
+  # 2026-12-03): created byte-identical, and a differing consumer copy is drift.
+  for f in .claude/scripts/brain-guard.sh .claude/scripts/tests/test-brain-guard.sh; do
+    check "the sync creates $f byte-identical to the template" 'cmp -s "$PLUGIN/template/$f" "$R/$f"'
+  done
+  printf '# local edit\n' >> "$R/.claude/scripts/brain-guard.sh"
+  OUT=$(cd "$R" && bash "$SB" --check 2>&1); RC=$?
+  check "--check reports drift in a consumer's edited brain-guard.sh" '[ "$RC" -eq 1 ] && printf "%s\n" "$OUT" | grep -q "drift: .claude/scripts/brain-guard.sh"' "rc=$RC"
+  (cd "$R" && bash "$SB" >/dev/null 2>&1)
+  check "... and a sync restores it byte-identical" 'cmp -s "$PLUGIN/template/.claude/scripts/brain-guard.sh" "$R/.claude/scripts/brain-guard.sh"'
+  # The brain-guard self-test runs from a fixed line of locked-core.yml, outside the
+  # guard-tests keep block: a consumer's own block cannot drop it.
+  LCY=.github/workflows/locked-core.yml
+  awk '/# sync-brain:keep guard-tests/ { print; print "          # mine"; skip = 1; next }
+       /# sync-brain:end guard-tests/ { skip = 0 } !skip' "$R/$LCY" > "$TMP/lcy" && cat "$TMP/lcy" > "$R/$LCY"
+  (cd "$R" && bash "$SB" >/dev/null 2>&1)
+  outside_keep() { awk '/sync-brain:keep/ { inb = 1; next } /sync-brain:end/ { inb = 0; next } !inb' "$1"; }
+  check "locked-core.yml runs test-brain-guard.sh outside any keep block, after a sync over a project's own guard-tests block" \
+    'grep -q "# mine" "$R/$LCY" && outside_keep "$R/$LCY" | grep -qE "^          bash \.claude/scripts/tests/test-brain-guard\.sh \|\| rc=1$"'
+  check "... and the template's guard-tests default does not name brain-guard" \
+    '! awk "/sync-brain:keep guard-tests/,/sync-brain:end guard-tests/" "$PLUGIN/template/$LCY" | grep -q brain-guard'
   T0=$(date +%s)
   (cd "$R" && bash "$SB" >/dev/null 2>&1)
   check "... in under 10 seconds" '[ $(( $(date +%s) - T0 )) -lt 10 ]'
@@ -215,6 +236,15 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
   check "a project's own locked case survives a sync and runs" \
     'grep -q "extra/own-locked.txt" "$R/$TDC" && [ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "^PASS  project locked: extra/own-locked.txt "' \
     "rc=$RC $(printf '%s' "$OUT" | grep -E '^FAIL|own-locked' | head -3)"
+  # A project with no cases of its own empties the block: the variables are then unset, and
+  # the self-test (set -u) must still run its other cases and pass, not abort.
+  awk '/sync-brain:keep project-locked-cases/ { print; skip = 1; next } /sync-brain:end project-locked-cases/ { skip = 0 } !skip' \
+    "$R/$TDC" > "$TMP/tdc" && cat "$TMP/tdc" > "$R/$TDC"
+  (cd "$R" && bash "$SB" >/dev/null 2>&1)
+  OUT=$(bash "$R/$TDC" 2>&1); RC=$?
+  check "an emptied project-locked-cases block survives a sync and the self-test still passes" \
+    '! grep -q "^PROJECT_" "$R/$TDC" && [ "$RC" -eq 0 ] && ! printf "%s" "$OUT" | grep -q "unbound variable"' \
+    "rc=$RC $(printf '%s' "$OUT" | grep -E '^FAIL|unbound' | head -3)"
 fi
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"

@@ -11,7 +11,9 @@
 #   - Prints the plugin root and the wait-green command (the Bash tool has no
 #     ${CLAUDE_PLUGIN_ROOT}), the branch, recent commits, the active story
 #     (GUARD_PLAN_DIRS), uncommitted changes and the autoloop scope.
-#   - Warns when the checkout has no .claude/guard.conf.
+#   - Warns when the checkout has no .claude/guard.conf, and when the loaded
+#     plugin's version differs from DEV_BRAIN_VERSION there (a note when the
+#     key is missing).
 # Best effort: never blocks; always exits 0.
 set -uo pipefail
 HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -43,6 +45,30 @@ echo "  wait for a PR's checks: $GUARD_WAIT_GREEN_CMD <pr>"
 W=$(guard_conf_warning)
 [ -n "$W" ] && echo "  WARNING: $W"
 echo ""
+
+# The version this project pins (DEV_BRAIN_VERSION in .claude/guard.conf)
+# against the version that actually loaded. Claude Code installs a new copy
+# only when the plugin's version changes, so a stale install keeps running
+# old hooks and an old wait-green after the pin moved. Printed, never blocks.
+if [ -n "${GUARD_CONF:-}" ]; then
+  # Printed into the context: only version characters, bounded.
+  WANT=$(guard_conf_get DEV_BRAIN_VERSION '' | tr -cd '0-9A-Za-z.+_-' | cut -c1-40)
+  if [ -z "$WANT" ]; then
+    echo "Note: .claude/guard.conf has no DEV_BRAIN_VERSION; add DEV_BRAIN_VERSION=${VERSION:-<the pinned plugin.json version>} (the version pinned in .claude/settings.json) so a stale plugin install is detected."
+    echo ""
+  elif [ "$WANT" != "${VERSION:-}" ]; then
+    echo "WARNING: dev-brain version mismatch"
+    echo "  The loaded plugin is ${VERSION:-unknown} ($GUARD_PLUGIN_ROOT), but this project pins"
+    # Echo only an x.y.z value into the context; anything else is named, not repeated.
+    SHOW=$WANT
+    [[ $WANT =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || SHOW="(malformed)"
+    echo "  DEV_BRAIN_VERSION=$SHOW (.claude/guard.conf). The hooks and wait-green running in this"
+    echo "  session are not the ones CI certified."
+    echo "  Fix: claude plugin update dev-brain@dev-brain --scope project, then restart the session."
+    echo "  (claude plugin install does not upgrade an installed plugin.)"
+    echo ""
+  fi
+fi
 
 BRANCH=$(git -C "$CWD" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
 echo "Branch: $BRANCH"
