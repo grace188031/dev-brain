@@ -265,10 +265,13 @@ jobs:
       # LOCKED_RE and .claude/guard.conf are two lists with two jobs (#1990 G8):
       # LOCKED_RE is what CI gates with the review label; the guard.conf keys
       # are what the plugin's edit and Bash hooks ask the user's approval file
-      # for (GUARD_LOCKED_PATHS_ERE + GUARD_EXTRA_APPROVAL_PATHS_ERE, plus the
+      # for (GUARD_LOCKED_PATHS_ERE + GUARD_EXTRA_APPROVAL_PATHS_ERE, every
+      # file under a GUARD_APPROVAL_DIRS directory whatever its name, plus the
       # always-included .claude/guard.conf, .claude/settings.json and every
       # file of the installed plugin; GUARD_LOCKED_BASENAMES_ERE adds the bare
-      # names of those files as a command may spell them). The direction that
+      # names of those files as a command may spell them, and
+      # GUARD_APPROVAL_DIR_ROOTS the directories' spellings relative to the
+      # directories commands are typed from). The direction that
       # must hold: every path the hooks protect that CI should gate is also in
       # LOCKED_RE; LOCKED_RE is the wider list (the workflows, the CI scripts
       # and their configs are gated here without needing an approval file to

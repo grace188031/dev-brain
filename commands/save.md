@@ -551,8 +551,9 @@ refusal). The script checks, from the API and git:
   is truncated on big groups) has at least one entry, and every entry carries a `semver-minor` or
   `semver-patch` update-type (an entry without one is a refusal).
 
-GitHub Actions updates, `.github/requirements-ci.txt` (a locked path), majors and security PRs
-opened against `main` stay "merge #N?". `/dev-brain:autopilot` never applies this exception (it merges only
+Majors and security PRs opened against `main` stay "merge #N?". The GitHub Actions and
+`.github/requirements-ci.txt` pins are dev-brain's: they arrive by a plugin pin bump plus sync-brain
+(a locked-path PR), not as a Dependabot PR in the project. `/dev-brain:autopilot` never applies this exception (it merges only
 its own task PRs).
 
 When the rule lets Claude merge, go straight to "If user chooses Merge" below
