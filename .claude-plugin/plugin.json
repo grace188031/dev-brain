@@ -1,6 +1,6 @@
 {
   "name": "dev-brain",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Shared Claude Code toolkit: guard hooks (push, merge, locked files, coverage floors, stop gates), wait-green, workflow commands, agents and path-scoped skills, loaded by every project instead of copied into it.",
   "author": {
     "name": "grace188031"
