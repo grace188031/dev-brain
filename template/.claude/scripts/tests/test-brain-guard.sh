@@ -184,6 +184,12 @@ TREPO="$TMPROOT/trailing-comment-repo"
 g init -q -b main "$TREPO"; mkdir -p "$TREPO/.claude"
 printf 'GUARD_REVIEW_LABEL=security-reviewed   # only the user adds it\nGUARD_PROTECTED_BRANCHES=main *\n' > "$TREPO/.claude/guard.conf"
 check "an unquoted label with a trailing comment still denies" 2 bash "$(bash_in 'gh pr edit 5 --add-label security-reviewed' s1 "$TREPO")"
+# A comment-only value is no value: the default applies.
+for v in ' # default' '#x'; do
+  printf 'GUARD_REVIEW_LABEL=%s\nGUARD_RELEASE_TAG_ERE=%s\n' "$v" "$v" > "$TREPO/.claude/guard.conf"
+  check "GUARD_REVIEW_LABEL='$v' falls back to the default label" 2 bash "$(bash_in 'gh pr edit 5 --add-label security-reviewed' s1 "$TREPO")"
+  check "GUARD_RELEASE_TAG_ERE='$v' falls back to the default tag ERE" 2 bash "$(bash_in 'git push --delete origin v1.2.3' s1 "$TREPO")"
+done
 GLOBDIR="$TMPROOT/globdir"; mkdir -p "$GLOBDIR"; : > "$GLOBDIR/feat-glob"
 got=$(cd "$GLOBDIR" && printf '%s' "$(bash_in 'git push -f origin feat-glob' s1 "$TREPO")" | bash "$SCRIPT" bash >/dev/null 2>&1; echo $?)
 ok_if "a * in GUARD_PROTECTED_BRANCHES is not globbed against the cwd (exit $got)" [ "$got" = 0 ]
@@ -337,6 +343,14 @@ ok_if "missing script: the Bash entry allows ls" [ "$(run_hook "$EMPTY" "$HOOKCM
 ok_if "missing script: the Bash entry allows a feature-branch push" [ "$(run_hook "$EMPTY" "$HOOKCMD" "$(bash_in 'git push -u origin feat/x')")" = 0 ]
 ok_if "zero-byte script: a merge is denied" [ "$(run_hook "$ZERO" "$HOOKCMD" "$(bash_in 'gh pr merge 12')")" = 2 ]
 ok_if "a script exiting 1: denied" [ "$(run_hook "$ONE" "$HOOKCMD" "$(bash_in 'ls')")" = 2 ]
+out=$(printf '%s' "$(bash_in 'ls')" | CLAUDE_PROJECT_DIR=$ONE bash -c "$HOOKCMD" 2>&1 >/dev/null)
+ok_if "a failing script: one stderr line naming the exit code and the restore commands" \
+  grep -q 'brain-guard.sh failed (exit 1).*sync-brain.*git checkout -- .claude/scripts/brain-guard.sh' <<< "$out"
+TWO="$TMPROOT/exit-two"; mkdir -p "$TWO/.claude/scripts"; printf 'cat >/dev/null; echo own-reason >&2; exit 2\n' > "$TWO/.claude/scripts/brain-guard.sh"
+out=$(printf '%s' "$(bash_in 'ls')" | CLAUDE_PROJECT_DIR=$TWO bash -c "$HOOKCMD" 2>&1 >/dev/null)
+ok_if "a script's own deny (exit 2) keeps its message alone" [ "$out" = own-reason ]
+same_but_mode() { [ "$(brain_cmds "$SETTINGS" | sed -E 's/"\$f" (session|prompt|bash|tool|edit);/"$f" MODE;/' | sort -u | grep -c .)" = 1 ]; }
+ok_if "the five entries are identical apart from the mode word" same_but_mode
 ok_if "a script exiting 0: allowed" [ "$(run_hook "$GOOD" "$HOOKCMD" "$(bash_in 'ls')")" = 0 ]
 ok_if "missing script: the prompt entry blocks a /autopilot prompt" [ "$(run_hook "$EMPTY" "$PROMPTCMD" "$(prompt_in '/autopilot')")" = 2 ]
 if [ -n "$EDITCMD" ]; then

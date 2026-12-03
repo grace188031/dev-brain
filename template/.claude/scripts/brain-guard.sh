@@ -60,7 +60,15 @@
 #     marker named without its prefix after a `cd` (`cd .claude && touch
 #     .green-5`); a label write through curl or another HTTP client; a plugin
 #     disabled mid-session (its marker stays until the next SessionStart); the
-#     no-jq fallback not decoding \uXXXX escapes;
+#     no-jq fallback not decoding \uXXXX escapes; `gh "pr" merge 5` (a quoted
+#     `pr`); a truncated script that still exits 0 (only the header comments
+#     survive) fails open, since the settings wrapper checks only that the
+#     file is non-empty;
+#   - cost: linear in the lines that look like `git ... push` or `git ... tag`
+#     when the guards are not loaded (measured about 4 ms per plain push line,
+#     20 ms per force-push line);
+#   - denied with the guards loaded: a hook cwd inside a DIFFERENT repository
+#     (a nested clone), whose git common dir holds no marker for the session;
 #   - allowed by design: creating a tag (`git push origin HEAD:refs/tags/<new>`,
 #     `git tag -a`): only moving or deleting one is denied;
 #   - denied though harmless (lean to deny): a merge or label rule matched in
@@ -124,14 +132,15 @@ guards_loaded() {
 }
 
 # conf_get <KEY> <default>: the last value of KEY in the checkout's
-# .claude/guard.conf: an unquoted value's trailing comment, then the quotes,
+# .claude/guard.conf: an unquoted value's comment (a value that is only a
+# comment is empty, so the default applies), then the quotes,
 # stripped. Parsed, never sourced.
 conf_get() {
   local top v=""
   top=$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null)
   if [ -n "$top" ] && [ -f "$top/.claude/guard.conf" ]; then
     v=$(sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$top/.claude/guard.conf" \
-      | sed -E -e "/^['\"]/!s/[[:space:]]+#.*\$//" \
+      | sed -E -e "/^['\"]/!s/(^|[[:space:]]+)#.*\$//" \
                -e "s/^'(.*)'[[:space:]]*(#.*)?\$/\1/; s/^\"(.*)\"[[:space:]]*(#.*)?\$/\1/; s/[[:space:]]+\$//" | tail -1)
   fi
   printf '%s' "${v:-$2}"

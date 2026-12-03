@@ -84,7 +84,11 @@ plugin's guards loaded every mode exits 0: the plugin's own hooks are then the g
 
 Each command first resolves `"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.claude/scripts/brain-guard.sh"`.
 When that file exists and is not empty (`[ -s "$f" ]`), it runs it and turns any non-zero exit
-into exit 2 (block), so a broken or half-written script denies instead of allowing. When it is
+into exit 2 (block), so a broken or half-written script denies instead of allowing; for an exit
+other than 2 it prints one line naming the exit code and the restore commands. A script that is
+present but failing therefore blocks every hooked call, prompts included, so recovery (the
+plugin's `sync-brain.sh`, or `git checkout -- .claude/scripts/brain-guard.sh`) happens in a plain
+terminal, not in the Claude session. When it is
 missing or empty (a branch that deleted it, a checkout before the first sync), the
 `elif grep -Eqi '...'` branch matches the WHOLE raw hook input (the JSON on stdin: command,
 prompt, file path, cwd, everything) against one fallback pattern, the same in all five entries:
