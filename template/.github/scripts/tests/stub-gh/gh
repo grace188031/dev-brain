@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Stub `gh` for .github/scripts/tests/test-bootstrap.sh. State is the JSON file $STUB_STATE.
+
+It answers the way the real gh does where bootstrap.sh depends on it: an HTTP
+error exits 1, prints the JSON error body on STDOUT (also with --jq) and a
+`gh: <message> (HTTP <code>)` line on stderr. Keep it that way: a stub that
+exits 1 silently hides the bug class bootstrap.sh's gh_read exists for (a 404
+body taken for a value), and test-bootstrap.sh asserts this property.
+Knobs:
+  STUB_FAIL=<text>        any `gh api` READ whose path contains <text> answers HTTP 500
+  STUB_FAIL_WRITE=<text>  any write whose "<METHOD> <path>" (api) or "label create <name>"
+                          contains <text> answers HTTP 500 and changes nothing
+  STUB_FAIL_LABEL_LIST=1  `gh label list` answers HTTP 500
+  STUB_BIG_404=1          a 404 body is pretty-printed, "status" first, then ~300 KB more
+  STUB_SHA_SUFFIX=<text>  appended (after a newline) to a branch's --jq output
+Every call is appended to $STUB_STATE.log. Never reaches the network.
+"""
+import json
+import os
+import subprocess
+import sys
+
+st_path = os.environ["STUB_STATE"]
+with open(st_path) as fh:
+    st = json.load(fh)
+args = sys.argv[1:]
+with open(st_path + ".log", "a") as log:
+    log.write(" ".join(args) + "\n")
+
+
+def save():
+    with open(st_path, "w") as fh:
+        json.dump(st, fh, indent=1)
+
+
+def out(obj, jq=None):
+    s = json.dumps(obj)
+    if jq:
+        sys.stdout.write(subprocess.run(["jq", "-r", jq], input=s, capture_output=True,
+                                        text=True, check=True).stdout)
+    else:
+        print(s)
+
+
+def http_error(code, message):
+    body = {"message": message, "status": str(code)}
+    if code == 404 and os.environ.get("STUB_BIG_404"):
+        body["padding"] = ["x" * 100] * 3000
+        print(json.dumps(body, indent=1))
+    else:
+        print(json.dumps(body))
+    sys.stderr.write("gh: %s (HTTP %d)\n" % (message, code))
+    sys.exit(1)
+
+
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+def fields():
+    d = {}
+    for i, a in enumerate(args):
+        if a in ("-f", "-F"):
+            k, v = args[i + 1].split("=", 1)
+            d[k] = {"true": True, "false": False}.get(v, v) if a == "-F" else v
+    return d
+
+
+def write_fails(what):
+    fail = os.environ.get("STUB_FAIL_WRITE")
+    return bool(fail) and fail in what
+
+
+jq = opt("--jq")
+if args and args[0] == "label":
+    if args[1] == "list":
+        if os.environ.get("STUB_FAIL_LABEL_LIST"):
+            http_error(500, "Server Error")
+        out([{"name": n} for n in st["labels"]], jq)
+        sys.exit(0)
+    if args[1] == "create":
+        # The name is the positional argument: after `--` when given, else the first
+        # argument that is neither a flag nor a flag's value.
+        if "--" in args:
+            name = args[args.index("--") + 1]
+        else:
+            rest, i = [], 2
+            while i < len(args):
+                if args[i].startswith("-"):
+                    i += 2
+                    continue
+                rest.append(args[i])
+                i += 1
+            name = rest[0]
+        if write_fails("label create " + name):
+            http_error(500, "Server Error")
+        if name in st["labels"]:
+            sys.stderr.write("label already exists\n")
+            sys.exit(1)
+        st["labels"].append(name)
+        save()
+        sys.exit(0)
+if not args or args[0] != "api":
+    sys.exit("stub: unsupported " + " ".join(args))
+
+method = opt("-X") or "GET"
+path = next(a for a in args[1:] if a.startswith("repos/"))
+if method == "GET":
+    fail = os.environ.get("STUB_FAIL")
+    if fail and fail in path:
+        http_error(500, "Server Error")
+elif write_fails(method + " " + path):
+    http_error(500, "Server Error")
+query = path.split("?", 1)[1] if "?" in path else ""
+parts = path.split("?", 1)[0].split("/")[3:]  # after repos/<owner>/<name>
+body = json.load(sys.stdin) if "--input" in args else None
+
+if parts == []:
+    if method == "PATCH":
+        st["repo"].update(fields())
+        save()
+        sys.exit(0)
+    out(st["repo"], jq)
+    sys.exit(0)
+if parts[0] == "branches":
+    b = parts[1]
+    if len(parts) == 2:
+        if b not in st["branches"]:
+            http_error(404, "Branch not found")
+        if jq:
+            out({"commit": {"sha": st["branches"][b]}}, jq)
+            if os.environ.get("STUB_SHA_SUFFIX"):
+                print(os.environ["STUB_SHA_SUFFIX"])
+        else:
+            out({"commit": {"sha": st["branches"][b]}})
+        sys.exit(0)
+    if b not in st["branches"]:
+        http_error(404, "Branch not found")
+    if method == "PUT":
+        st["protection"][b] = {
+            "required_status_checks": body["required_status_checks"],
+            "enforce_admins": {"enabled": body["enforce_admins"]},
+            "allow_force_pushes": {"enabled": body["allow_force_pushes"]},
+            "allow_deletions": {"enabled": body["allow_deletions"]},
+            "required_pull_request_reviews": body["required_pull_request_reviews"]}
+        save()
+        sys.exit(0)
+    if b not in st["protection"]:
+        http_error(404, "Branch not protected")
+    out(st["protection"][b], jq)
+    sys.exit(0)
+if parts[:2] == ["git", "refs"]:
+    f = fields()
+    name = f["ref"].split("/", 2)[2]
+    if name in st["branches"]:
+        http_error(422, "Reference already exists")
+    st["branches"][name] = f["sha"]
+    save()
+    sys.exit(0)
+if parts[0] == "rulesets":
+    if len(parts) == 1:
+        if method == "POST":
+            body["id"] = 1000 + len(st["rulesets"])
+            body["source_type"] = "Repository"
+            st["rulesets"].append(body)
+            save()
+            sys.exit(0)
+        listed = [r for r in st["rulesets"]
+                  if "includes_parents=false" not in query or r.get("source_type") == "Repository"]
+        out([{"id": r["id"], "name": r["name"], "target": r["target"],
+              "source_type": r.get("source_type", "Repository")} for r in listed], jq)
+        sys.exit(0)
+    rid = int(parts[1])
+    r = next((x for x in st["rulesets"] if x["id"] == rid), None)
+    if r is None:
+        http_error(404, "Not Found")
+    if method == "PUT":
+        body["id"] = rid
+        body["source_type"] = r.get("source_type", "Repository")
+        r.clear()
+        r.update(body)
+        save()
+        sys.exit(0)
+    out(r, jq)
+    sys.exit(0)
+sys.exit("stub: unsupported path " + path)

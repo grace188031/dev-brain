@@ -54,6 +54,15 @@
 .claude/scripts/brain-guard.sh
 .claude/scripts/tests/test-brain-guard.sh
 
+# The GitHub-side bootstrap the user runs once per consumer (default branch,
+# integration branch, branch protection, review label, release-tag ruleset),
+# its self-test and the stub gh that self-test runs against. Under
+# .github/scripts/, so LOCKED_RE and CODEOWNERS already cover them.
+# No keep blocks: a consumer's copy is replaced byte-identical on every sync.
+.github/scripts/bootstrap.sh
+.github/scripts/tests/test-bootstrap.sh
+.github/scripts/tests/stub-gh/gh
+
 # Always-on rules that stay in the consumer (project additions go between
 # their markers; see each file's last paragraph).
 .claude/rules/merge-gates.md

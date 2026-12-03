@@ -192,9 +192,13 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
   check "... and a second run is a no-op" '[ "$RC" -eq 0 ] && [ "$OUT" = "sync-brain: no changes" ]' "$OUT"
   # The consumer-side fail-closed check and its self-test are synced files (user ruling
   # 2026-12-03): created byte-identical, and a differing consumer copy is drift.
-  for f in .claude/scripts/brain-guard.sh .claude/scripts/tests/test-brain-guard.sh; do
+  for f in .claude/scripts/brain-guard.sh .claude/scripts/tests/test-brain-guard.sh \
+           .github/scripts/bootstrap.sh .github/scripts/tests/test-bootstrap.sh .github/scripts/tests/stub-gh/gh; do
     check "the sync creates $f byte-identical to the template" 'cmp -s "$PLUGIN/template/$f" "$R/$f"'
   done
+  # The stub gh is executed by test-bootstrap.sh from a temp copy, but the synced file keeps
+  # the template's exec bit too (sync-brain copies the mode bit when the template has it).
+  check "the synced stub gh is executable" '[ -x "$R/.github/scripts/tests/stub-gh/gh" ]'
   printf '# local edit\n' >> "$R/.claude/scripts/brain-guard.sh"
   OUT=$(cd "$R" && bash "$SB" --check 2>&1); RC=$?
   check "--check reports drift in a consumer's edited brain-guard.sh" '[ "$RC" -eq 1 ] && printf "%s\n" "$OUT" | grep -q "drift: .claude/scripts/brain-guard.sh"' "rc=$RC"
@@ -211,6 +215,10 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
     'grep -q "# mine" "$R/$LCY" && outside_keep "$R/$LCY" | grep -qE "^          bash \.claude/scripts/tests/test-brain-guard\.sh \|\| rc=1$"'
   check "... and the template's guard-tests default does not name brain-guard" \
     '! awk "/sync-brain:keep guard-tests/,/sync-brain:end guard-tests/" "$PLUGIN/template/$LCY" | grep -q brain-guard'
+  check "locked-core.yml runs test-bootstrap.sh outside any keep block, after a sync over a project's own guard-tests block" \
+    'grep -q "# mine" "$R/$LCY" && outside_keep "$R/$LCY" | grep -qE "^          bash \.github/scripts/tests/test-bootstrap\.sh \|\| rc=1$"'
+  OUT=$(cd "$R" && bash .github/scripts/tests/test-bootstrap.sh 2>&1); RC=$?
+  check "the synced test-bootstrap.sh passes from the consumer path" '[ "$RC" -eq 0 ]' "rc=$RC $(printf '%s\n' "$OUT" | tail -1)"
   T0=$(date +%s)
   (cd "$R" && bash "$SB" >/dev/null 2>&1)
   check "... in under 10 seconds" '[ $(( $(date +%s) - T0 )) -lt 10 ]'

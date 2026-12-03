@@ -163,7 +163,11 @@ jobs:
           #    this repository's .claude/settings.json registrations). A fixed
           #    line, outside the keep block, so a project cannot drop it.
           bash .claude/scripts/tests/test-brain-guard.sh || rc=1
-          # 4. This project's own extra self-tests, last.
+          # 4. The synced bootstrap's self-test (a stub gh in a throwaway
+          #    repository with its own fixture guard.conf; needs jq and
+          #    python3, both on ubuntu runners). A fixed line, as above.
+          bash .github/scripts/tests/test-bootstrap.sh || rc=1
+          # 5. This project's own extra self-tests, last.
           # sync-brain:keep guard-tests
           # For example a project test of its own guard script:
           #   bash scripts/ci/tests/test-my-guard.sh || rc=1
