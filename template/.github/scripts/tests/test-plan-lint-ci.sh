@@ -125,7 +125,7 @@ mkdir -p "$TMP/home"
 run() { OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" "$@" 2>&1); RC=$?; }
 # run_gh [mode...]: against the default GitHub URL; every case using it must
 # fail before the fetch (a wrong entry, or a correct entry with a branch ref).
-run_gh() { OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV HOME="$TMP/home" DEV_BRAIN_FETCH_TRIES=1 DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" "$@" 2>&1); RC=$?; }
+run_gh() { OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV -u DEV_BRAIN_URL -u DEV_BRAIN_BRANCH HOME="$TMP/home" DEV_BRAIN_FETCH_TRIES=1 DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" "$@" 2>&1); RC=$?; }
 
 echo "## the happy paths"
 run plans
