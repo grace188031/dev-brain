@@ -21,12 +21,16 @@ EOS
   chmod +x "$TMPROOT/stopbin/$tool"
 done
 export PATH="$TMPROOT/stopbin:$PATH" STUB_CALLS="$TMPROOT/calls"
+# mkeslint <node_modules>: an installed node_modules with the linter's binary
+# (.bin/eslint, a stub that is never run: pnpm is the stub that logs).
+mkeslint() { mkdir -p "$1/.bin"; printf '#!/usr/bin/env bash\nexit 0\n' > "$1/.bin/eslint"; chmod +x "$1/.bin/eslint"; }
 
 R=$(mkrepo)
 mkdir -p "$R/frontend/app" "$R/backend/apps/python-api/app"
 echo '{}' > "$R/frontend/app/package.json"
 echo '[project]' > "$R/backend/apps/python-api/pyproject.toml"
-mkdir -p "$R/frontend/app/node_modules" "$R/backend/apps/python-api/.venv"
+# Installed environments: an empty directory holds no installation.
+mkeslint "$R/frontend/app/node_modules"; mkdir -p "$R/backend/apps/python-api/.venv/bin"
 printf 'node_modules\n.venv\n' > "$R/.gitignore"
 g -C "$R" add -A && g -C "$R" commit -q -m scaffold
 g -C "$R" update-ref refs/remotes/origin/staging HEAD   # scaffold counts as merged
@@ -146,7 +150,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do [ -L "$WT/frontend/app/node_modules" ] && brea
 sleep 0.5; kill -TERM "$HP" 2>/dev/null; wait "$HP" 2>/dev/null
 check "... after the hook itself is killed (SIGTERM)" 'nm_gone "$WT"'
 echo 'export const w = 5' > "$WT/frontend/app/w.ts"
-WT3=$(mkworktree "$R"); mkdir -p "$WT3/frontend/app/node_modules/keep"; echo 'export const k = 1' > "$WT3/frontend/app/k.ts"
+WT3=$(mkworktree "$R"); mkdir -p "$WT3/frontend/app/node_modules/keep"; mkeslint "$WT3/frontend/app/node_modules"; echo 'export const k = 1' > "$WT3/frontend/app/k.ts"
 run_stop '{}' "$WT3"
 check "a worktree's own node_modules directory is never removed" '[ "$RC" -eq 0 ] && [ -d "$WT3/frontend/app/node_modules/keep" ]'
 echo '{"x":1}' > "$WT/frontend/app/package.json"
@@ -173,6 +177,56 @@ echo 'export const e = 1' > "$E/frontend/app/e.ts"; echo 'e = 1' > "$E/backend/a
 check "no environment anywhere: the skip blocks once so the model reads it" '[ "$RC" -eq 2 ] && ! called "pnpm test" && ! called "uv run" && printf "%s" "$ERR" | grep -q "environment missing"'
 : > "$STUB_CALLS"; STUB_FAIL="pnpm test" run_stop '{}' "$E"
 check "same tree again: stop allowed, the skip in the systemMessage" '[ "$RC" -eq 0 ] && ! called "pnpm test" && sysmsg "environment missing"'
+
+echo "## a hollow environment (only a tool cache) and a linter that resolves nowhere"
+# stopbin/pnpm stands in for a pnpm whose `exec eslint` fails because eslint
+# is not installed (STUB_FAIL); the hook must not report that as a lint error.
+fe_repo() { # <repo>: a committed frontend component with node_modules ignored
+  mkdir -p "$1/frontend/app"; echo '{}' > "$1/frontend/app/package.json"; printf 'node_modules\n.venv\n' > "$1/.gitignore"
+  g -C "$1" add -A && g -C "$1" commit -q -m fe && g -C "$1" update-ref refs/remotes/origin/staging HEAD
+}
+nofatal() { ! printf '%s' "$ERR" | grep -q "Fatal errors detected"; }
+errhas() { printf '%s' "$ERR" | grep -q -- "$1"; }
+H=$(mkrepo); fe_repo "$H"; mkdir -p "$H/frontend/app/node_modules/.vite/deps"
+echo 'export const h = 1' > "$H/frontend/app/h.ts"
+: > "$STUB_CALLS"; STUB_FAIL="exec eslint" run_stop '{}' "$H"
+check "node_modules holding only .vite: no false lint failure, a skip notice that blocks once" '[ "$RC" -eq 2 ] && nofatal && ! called "exec eslint" && errhas "frontend/app/node_modules holds no installation" && errhas "Tell the user"'
+check "... the hollow directory is left as it was" '[ "$(ls -A "$H/frontend/app/node_modules")" = .vite ] && [ ! -L "$H/frontend/app/node_modules" ]'
+: > "$STUB_CALLS"; STUB_FAIL="exec eslint" run_stop '{}' "$H"
+check "... same tree again: allowed, the skip in the systemMessage" '[ "$RC" -eq 0 ] && nofatal && sysmsg "lint and gate skipped"'
+M=$(mkrepo); fe_repo "$M"; mkeslint "$M/frontend/app/node_modules"
+WTH=$(mkworktree "$M"); mkdir -p "$WTH/frontend/app/node_modules/.vite"
+echo 'export const v = 1' > "$WTH/frontend/app/v.ts"
+: > "$STUB_CALLS"; STUB_FAIL="exec eslint" run_stop '{}' "$WTH"
+check "worktree with a hollow node_modules, main checkout installed (BORROW=link): lint and gate skipped, the notice names the directory" '[ "$RC" -eq 2 ] && nofatal && ! called pnpm && errhas "frontend/app/node_modules holds no installation" && errhas "cannot be linked in its place" && errhas "Tell the user"'
+check "... the hollow directory is not removed, replaced or linked into" '[ ! -L "$WTH/frontend/app/node_modules" ] && [ "$(ls -A "$WTH/frontend/app/node_modules")" = .vite ]'
+WTU=$(mkworktree "$R"); mkdir -p "$WTU/backend/apps/python-api/app" "$WTU/backend/apps/python-api/.venv/.cache"
+echo 'u = 1' > "$WTU/backend/apps/python-api/app/u.py"
+: > "$STUB_CALLS"; run_stop '{}' "$WTU"
+check "worktree with a hollow .venv (BORROW=uv): the main checkout's venv is used, the directory untouched" '[ "$RC" -eq 0 ] && called "pytest -q \[venv=.*/backend/apps/python-api/.venv\]" && [ "$(ls -A "$WTU/backend/apps/python-api/.venv")" = .cache ]'
+I=$(mkrepo); fe_repo "$I"; mkdir -p "$I/frontend/app/node_modules/somepkg"
+echo 'export const i = 1' > "$I/frontend/app/i.ts"
+: > "$STUB_CALLS"; STUB_FAIL="exec eslint" run_stop '{}' "$I"
+check "installed node_modules without the linter (pnpm exec eslint): eslint not found, lint skipped, gates run" '[ "$RC" -eq 2 ] && nofatal && ! called "exec eslint" && errhas "eslint not found" && errhas "frontend lint skipped. Tell the user" && called "pnpm typecheck"'
+mkeslint "$I/frontend/app/node_modules"
+echo 'export const i = 2' > "$I/frontend/app/i.ts"
+: > "$STUB_CALLS"; STUB_FAIL="exec eslint" run_stop '{}' "$I"
+check "a resolvable linter (.bin/eslint) that reports an error is still fatal" '[ "$RC" -eq 2 ] && called "pnpm exec eslint --quiet --no-warn-ignored i.ts" && errhas "Fatal errors detected (frontend lint"'
+echo 'export const i = 3' > "$I/frontend/app/i.ts"
+: > "$STUB_CALLS"; run_stop '{}' "$I"
+check "a resolvable linter that passes: lint runs, stop allowed" '[ "$RC" -eq 0 ] && called "pnpm exec eslint --quiet --no-warn-ignored i.ts" && ! errhas "not found"'
+conf_set "$I" GUARD_STOP_frontend_LINT 'pnpm lint'
+printf '{"scripts": {"lint": "eslint"}}\n' > "$I/frontend/app/package.json"; rm -rf "$I/frontend/app/node_modules/.bin"
+: > "$STUB_CALLS"; run_stop '{}' "$I"
+check "a package.json script (pnpm lint) is not taken for a binary: it runs as before" '[ "$RC" -eq 0 ] && called "pnpm lint i.ts"'
+conf_set "$I" GUARD_STOP_frontend_LINT 'uv run --no-sync --frozen ruff-lint-x check'
+echo 'export const i = 4' > "$I/frontend/app/i.ts"
+: > "$STUB_CALLS"; run_stop '{}' "$I"
+check "uv run [flags] <tool>: the tool word is looked up" '[ "$RC" -eq 2 ] && nofatal && ! called "ruff-lint-x" && errhas "ruff-lint-x not found"'
+conf_set "$I" GUARD_STOP_frontend_LINT 'uv run --with-requirements r.txt ruff-lint-x check'
+echo 'export const i = 5' > "$I/frontend/app/i.ts"
+: > "$STUB_CALLS"; run_stop '{}' "$I"
+check "an option the hook cannot read: behaves as before (the command runs)" '[ "$RC" -eq 0 ] && called "uv run --with-requirements r.txt ruff-lint-x check i.ts"'
 
 echo "## an unwritable cache dir cannot block every stop"
 U=$(mkrepo); mkdir -p "$U/frontend/app"; echo '{}' > "$U/frontend/app/package.json"

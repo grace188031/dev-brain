@@ -1,7 +1,7 @@
 name: CI
 
 # The plugin's own gates, required on main: the hook self-tests, the Python
-# tools' tests plus plan_lint on the fixture consumer, the sync-brain and
+# tools' and release scripts' tests plus plan_lint on the fixture consumer, the sync-brain and
 # template CI-script self-tests, the command pins, the generalisation
 # contract, shellcheck and the manifest checks. No secret and no token: every
 # job reads only its own checkout.
@@ -46,6 +46,15 @@ jobs:
           git config --global user.name ci
           python3 -m unittest discover -s scripts/tests -v 2>&1 | tail -40
           test "${PIPESTATUS[0]}" -eq 0
+      # The release scripts (moved in from a consumer, user ruling 2026-12-03)
+      # build throwaway consumers with git and a stub `gh`; no network, no login.
+      - name: Release scripts unit tests (stdlib)
+        run: |
+          set -uo pipefail
+          git config --global user.email ci@example.invalid
+          git config --global user.name ci
+          python3 -m unittest discover -s scripts/release/tests -v 2>&1 | tail -40
+          test "${PIPESTATUS[0]}" -eq 0
       - name: plan_lint on the fixture consumer (TOTAL 0)
         run: |
           set -uo pipefail
@@ -81,12 +90,15 @@ jobs:
       # fetch step) and GITHUB_ENV for every later step. Run the synced
       # self-test under exactly that environment, so a case that inherits
       # either cannot pass here and fail in a consumer (IELTS run 46963206100).
+      # The consumer's guards step also sets DEV_BRAIN_HOOK_SUITE (skip unless
+      # the pin changed), so the same holds for it.
       - name: test-plan-lint-ci.sh as a consumer job runs it (DEV_BRAIN_ROOT exported)
         env:
           DEV_BRAIN_ROOT: ${{ github.workspace }}
+          DEV_BRAIN_HOOK_SUITE: skip
         run: |
           set -uo pipefail
-          export DEV_BRAIN_ROOT
+          export DEV_BRAIN_ROOT DEV_BRAIN_HOOK_SUITE
           bash template/.github/scripts/tests/test-plan-lint-ci.sh
 
   shellcheck:

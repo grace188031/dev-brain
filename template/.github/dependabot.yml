@@ -16,10 +16,16 @@
 # already carries that version, else redo it as a lockfile-only bump on a
 # chore branch into staging and close it with that PR's link (.claude/rules/merge-gates.md).
 #
-# Majors (2026-11-09 Dependabot policy, .claude/rules/merge-gates.md): the uv, npm and
-# pip blocks ignore `version-update:semver-major` (github-actions does not; see
-# its block). A major is a migration, not a bump,
-# and becomes a story when there is a reason. `update-types` filters version
+# CI pins are dev-brain's (user ruling 2026-12-03): the action SHAs in
+# .github/workflows and the CI-tool pins in .github/requirements-ci.txt arrive by
+# sync-brain from the pinned dev-brain version, whose own Dependabot keeps them
+# fresh. So this file has no `github-actions` ecosystem and no `pip` block for
+# /.github, and a consumer never bumps those pins by hand (a hand edit is
+# overwritten by the next refresh): it bumps the dev-brain pin and re-syncs.
+#
+# Majors (2026-11-09 Dependabot policy, .claude/rules/merge-gates.md): the uv and
+# npm blocks ignore `version-update:semver-major`. A major is a migration, not a
+# bump, and becomes a story when there is a reason. `update-types` filters version
 # updates only, so a security update that needs a major still opens; it is
 # closed with a pointer to the bug or story that owns the migration
 # (IELTS: zod 4 was bug-619, vitest 4 was story-51-10). Dependabot reads this
@@ -95,42 +101,3 @@ updates:
         update-types:
           - "minor"
           - "patch"
-
-  # GitHub Actions used by the workflows in .github/workflows.
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    target-branch: "staging"
-    # 7-day cooldown: a release must be a week old before a version-update PR
-    # offers it (compromised releases are usually pulled within hours or days).
-    # Security updates are not delayed.
-    cooldown:
-      default-days: 7
-    # Majors are NOT ignored here: actions ship runtime moves (Node 20 -> 24) as
-    # majors, so ignoring them hides an end-of-life. All actions go in ONE grouped
-    # PR. Green CI is necessary, not sufficient: read each major's release notes
-    # (preview-smoke, push: main and post-deploy jobs do not run on the PR).
-    groups:
-      actions:
-        patterns: ["*"]
-    schedule:
-      interval: "weekly"
-
-  # CI-only tool pins in .github/requirements-ci.txt (story-52-7: semgrep for
-  # the reusable .github/workflows/semgrep.yml). Plain `pip` is right here: the
-  # file is an exact-pin requirements list with no lockfile.
-  - package-ecosystem: "pip"
-    directory: "/.github"
-    target-branch: "staging"
-    # Routine major-version PRs are migrations, not bumps: ignored here.
-    # update-types filters version updates only, so security updates still open
-    # (Dependabot policy, .claude/rules/merge-gates.md, 2026-11-09).
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-    # 7-day cooldown: a release must be a week old before a version-update PR
-    # offers it (compromised releases are usually pulled within hours or days).
-    # Security updates are not delayed.
-    cooldown:
-      default-days: 7
-    schedule:
-      interval: "weekly"

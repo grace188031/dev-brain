@@ -64,6 +64,34 @@ approve "$R"
 expect_edit allow "Edit tests/e2e/bypass.ts WITH approval" Edit "$R/frontend/app/tests/e2e/bypass.ts"
 rm -f "$R/.claude/.approval-story-99-1"
 
+echo "## GUARD_APPROVAL_DIRS: every file under a protected directory, whatever its name (IELTS #1990 review)"
+expect_edit deny  "Edit tests/e2e/my file.ts (a space)"       Edit  "$R/frontend/app/tests/e2e/my file.ts"
+expect_edit deny  "Write tests/e2e/it's.spec.ts (a quote)"    Write "$R/frontend/app/tests/e2e/it's.spec.ts"
+expect_edit deny  "Edit tests/e2e/sub dir/a.ts (a spaced subdirectory)" Edit "$R/frontend/app/tests/e2e/sub dir/a.ts"
+expect_edit deny  "Edit tests/e2e/a\"b.ts (a double quote)"   Edit  "$R/frontend/app/tests/e2e/a\"b.ts"
+run_hook on-pre-edit.sh "$(jq -cn --arg p "$R/frontend/app/tests/e2e/my nb.ipynb" --arg d "$R" '{tool_name:"NotebookEdit",tool_input:{notebook_path:$p,new_source:"x"},cwd:$d}')" "$R"
+_check deny "NotebookEdit tests/e2e/my nb.ipynb (notebook_path)"
+expect_edit allow "Edit the lookalike sibling tests/e2e-old/a.ts" Edit "$R/frontend/app/tests/e2e-old/a.ts"
+expect_edit allow "Edit a spaced file elsewhere"              Edit  "$R/frontend/app/lib/my file.ts"
+approve "$R"
+expect_edit allow "Edit tests/e2e/my file.ts WITH approval"   Edit  "$R/frontend/app/tests/e2e/my file.ts"
+rm -f "$R/.claude/.approval-story-99-1"
+
+echo "## a v0.1.3 guard.conf (hand-written directory EREs, no GUARD_APPROVAL_DIRS) keeps working"
+O=$(mkrepo)
+conf_del "$O" GUARD_APPROVAL_DIRS; conf_del "$O" GUARD_APPROVAL_DIR_ROOTS
+conf_set "$O" GUARD_LOCKED_BASENAMES_ERE 'middleware\.ts|auth(\.config)?\.ts|schema\.prisma|models/[A-Za-z0-9_]+\.py|playwright\.config\.[cm]?[jt]s|tests/e2e(/[^[:space:]]*)?([^[:alnum:]_.-]|$)'
+conf_set "$O" GUARD_EXTRA_APPROVAL_PATHS_ERE "frontend/app/tests/e2e(/[^[:space:]']*)?([^[:alnum:]_.-]|$)|frontend/app/playwright\.config\.[cm]?[jt]s|\.claude/scripts(/[^[:space:]']*)?([^[:alnum:]_.-]|$)|\.github/workflows(/[^[:space:]']*)?([^[:alnum:]_.-]|$)|\.github/scripts(/[^[:space:]']*)?([^[:alnum:]_.-]|$)"
+mkdir -p "$O/frontend/app/tests/e2e" "$O/frontend/app/tests/e2e-old" "$O/.github/workflows-old"
+expect_edit deny  "v0.1.3 conf: Edit tests/e2e/bypass.ts"     Edit  "$O/frontend/app/tests/e2e/bypass.ts"
+expect_edit deny  "v0.1.3 conf: Edit tests/e2e/my file.ts"    Edit  "$O/frontend/app/tests/e2e/my file.ts"
+expect_edit deny  "v0.1.3 conf: Write tests/e2e/it's.spec.ts" Write "$O/frontend/app/tests/e2e/it's.spec.ts"
+expect_edit deny  "v0.1.3 conf: Edit .github/workflows/a b.yml" Edit "$O/.github/workflows/a b.yml"
+expect_edit deny  "v0.1.3 conf: Edit .github/workflows/ci.yml" Edit "$O/.github/workflows/ci.yml"
+expect_edit deny  "v0.1.3 conf: Write playwright.config.ts"   Write "$O/frontend/app/playwright.config.ts"
+expect_edit allow "v0.1.3 conf: Edit tests/e2e-old/a b.ts"    Edit  "$O/frontend/app/tests/e2e-old/a b.ts"
+expect_edit allow "v0.1.3 conf: Edit .github/workflows-old/x.yml" Edit "$O/.github/workflows-old/x.yml"
+
 echo "## markers are never agent-writable (approval does not unlock them)"
 approve "$R"
 expect_edit deny  "Write .claude/.approval-*"   Write "$R/.claude/.approval-story-99-2"
@@ -156,6 +184,12 @@ expect_edit allow "custom locked list: auth.ts is now ordinary"    Edit "$C/fron
 conf_set "$C" GUARD_EXTRA_APPROVAL_PATHS_ERE 'scripts/release/[A-Za-z_]+\.py'
 mkdir -p "$C/scripts/release"
 expect_edit deny  "GUARD_EXTRA_APPROVAL_PATHS_ERE: Edit scripts/release/tag.py" Edit "$C/scripts/release/tag.py"
+conf_set "$C" GUARD_APPROVAL_DIRS './.claude/scripts/ ops/deploy+keys'
+mkdir -p "$C/.claude/scripts-old" "$C/ops"
+expect_edit deny  "GUARD_APPROVAL_DIRS: Edit .claude/scripts/my tool.sh" Edit "$C/.claude/scripts/my tool.sh"
+expect_edit deny  "GUARD_APPROVAL_DIRS: a dir name with ERE characters is literal" Edit "$C/ops/deploy+keys/a.sh"
+expect_edit allow "GUARD_APPROVAL_DIRS: ops/deployykeys is not ops/deploy+keys" Edit "$C/ops/deployykeys/a.sh"
+expect_edit allow "GUARD_APPROVAL_DIRS: the sibling .claude/scripts-old"  Edit "$C/.claude/scripts-old/x.sh"
 conf_set "$C" GUARD_STOP_COMPONENT api
 conf_set "$C" GUARD_STOP_api_DIR services/api
 conf_set "$C" GUARD_STOP_api_SCOPE_ERE '(^|/)services/api/'

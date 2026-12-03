@@ -59,7 +59,11 @@ if grep -qE "$GUARD_MARKER_BASENAME_ERE" <<< "$(basename "$FILE_PATH")"; then
 fi
 
 # ── locked core files and the guards themselves (case-insensitive) ──
-if { grep -qiE "(^|/)($GUARD_APPROVAL_PATHS_ERE)$" <<< "$FILE_PATH" || guard_is_plugin_path "$FILE_PATH"; } && ! approved; then
+# The path and each parent directory are matched, anchored: a directory in
+# GUARD_APPROVAL_DIRS, or one written as an ERE (dir(/[^[:space:]']*)?<end>,
+# whose file part stops at a space or a quote), then covers every file under
+# it, whatever its name.
+if { grep -qiE "(^|/)($GUARD_APPROVAL_PATHS_ERE)$" <<< "$(guard_path_and_parents "$FILE_PATH")" || guard_is_plugin_path "$FILE_PATH"; } && ! approved; then
   deny "$FILE_PATH is a locked core file or a guard (CLAUDE.md \"Locked Core Files\", .claude/guard.conf, .claude/settings.json, the dev-brain plugin files)." \
     "$(hint); the PR then needs /code-review high and the user's $GUARD_REVIEW_LABEL label"
 fi

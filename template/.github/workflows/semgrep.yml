@@ -22,8 +22,8 @@ name: Semgrep
 # so the row stays green and the findings live in the SARIF artifact. No
 # `continue-on-error`: that would still draw a red row.
 #
-# The tool version is pinned in .github/requirements-ci.txt (Dependabot `pip`
-# block for /.github); every `uses:` is SHA-pinned (Dependabot `github-actions`).
+# The tool version is pinned in .github/requirements-ci.txt; every `uses:` is
+# SHA-pinned. Both pins are dev-brain's (its own Dependabot), arriving by sync.
 # It runs from the repo root so the root `.semgrepignore` applies.
 
 on:
