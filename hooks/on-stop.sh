@@ -15,11 +15,25 @@
 #   a loud STILL RED message.
 #   A skip or a give-up (environment missing, STILL RED, STILL BLOCKED) blocks
 #   once per tree so the model reads it, then goes to the Stop-hook systemMessage.
-#   A linked worktree without its ENV directory (node_modules, .venv) borrows
-#   the main checkout's per BORROW: `link` (a symlink that lives only while
-#   this hook runs) or `uv` (UV_PROJECT_ENVIRONMENT + PYTHONPATH). A branch
-#   that changes a DEPS_ERE file cannot be checked with borrowed dependencies
-#   and blocks the stop (same 3-block limit) until the worktree has its own.
+#   An ENV directory (node_modules, .venv) counts as installed only when it
+#   holds an installation: an entry whose name does not start with a dot (a
+#   package; a venv's bin/, lib/, pyvenv.cfg) or a package manager's own
+#   dot-entry (.bin .pnpm .modules.yaml .package-lock.json .yarn-state.yml).
+#   One holding only dot-entry caches (a dev server's .vite, .cache) is
+#   hollow and is treated as missing.
+#   A linked worktree without an installed ENV directory borrows the main
+#   checkout's (when that one is installed) per BORROW: `link` (a symlink that
+#   lives only while this hook runs) or `uv` (UV_PROJECT_ENVIRONMENT +
+#   PYTHONPATH). `link` never touches an existing directory: a hollow one
+#   skips the lint and the gate with a notice naming it. A branch that changes
+#   a DEPS_ERE file cannot be checked with borrowed dependencies and blocks
+#   the stop (same 3-block limit) until the worktree has its own.
+#   The lint runs only when its tool resolves: the first word on PATH or in
+#   <ENV>/bin, and for a wrapped command (`pnpm exec X`, `pnpm X`, `yarn X`,
+#   `npx X`, `uv run [flags] X`, `python -m X`, see lint_tool) the tool X on
+#   PATH or in <ENV>/.bin or <ENV>/bin; otherwise a "not found ... lint
+#   skipped" notice replaces it. A command whose tool word the hook cannot
+#   tell, or a component without ENV, runs as written.
 #   Each command has a timeout (GUARD_STOP_CMD_TIMEOUT, default 800 s, below the
 #   1800 s hook timeout); a timeout is red. GUARD_STOP_TESTS=0 in the user's own
 #   environment switches the gates off (lint still runs).
@@ -215,6 +229,75 @@ resolve_cmd() {
     printf '%s' "$1"
   fi
 }
+# env_installed <dir>: <dir> holds an installation (see the header), not only
+# a tool's cache. Reads names only; never changes the directory.
+env_installed() {
+  local e
+  [ -d "$1" ] || return 1
+  for e in "$1"/* "$1/.bin" "$1/.pnpm" "$1/.modules.yaml" "$1/.package-lock.json" "$1/.yarn-state.yml"; do
+    { [ -e "$e" ] || [ -L "$e" ]; } && return 0
+  done
+  return 1
+}
+# lint_tool <command> <component dir>: sets LINT_TOOL to the tool a wrapped
+# command runs and LINT_TOOL_MOD=1 when it is a `python -m` module; LINT_TOOL
+# stays empty when the command is not wrapped or the tool word is unclear
+# (quotes or shell syntax, an option the hook does not know, `pnpm <script>`
+# naming a package.json key, `npm run`, `dlx`).
+lint_tool() {
+  local i=1 t re='^[A-Za-z0-9][A-Za-z0-9._+-]*$'
+  local -a LW
+  LINT_TOOL=""; LINT_TOOL_MOD=0
+  case $1 in *[\'\"\`\$\\\;\|\&\<\>\(\)\*\?]*) return 0 ;; esac
+  read -r -a LW <<< "$1"
+  case ${LW[0]:-} in
+    pnpm|yarn|bun)
+      case ${LW[1]:-} in
+        exec|x) i=2 ;;
+        ''|-*|run|run-script|test|t|start|dlx|create|install|i|add) return 0 ;;
+        *) [[ ${LW[1]} =~ $re ]] || return 0
+           # `pnpm X` runs a script X when one exists: a tool only when DIR
+           # has a package.json that does not name X at all.
+           [ -f "$2/package.json" ] || return 0
+           grep -qE "\"${LW[1]}\"[[:space:]]*:" "$2/package.json" && return 0 ;;
+      esac ;;
+    npm) [ "${LW[1]:-}" = exec ] || return 0; i=2 ;;
+    npx|pnpx|bunx) i=1 ;;
+    poetry|pipenv|pdm) [ "${LW[1]:-}" = run ] || return 0; i=2 ;;
+    uv)
+      [ "${LW[1]:-}" = run ] || return 0; i=2
+      while :; do
+        case ${LW[$i]:-} in
+          --no-sync|--frozen|--locked|--offline|--isolated|--no-project|--no-dev|--all-extras|--active|--exact|--no-config|--no-cache|-q|--quiet|-v|--verbose) i=$((i + 1)) ;;
+          *) break ;;
+        esac
+      done ;;
+    python|python3|python3.[0-9]*) i=0 ;;
+    *) return 0 ;;
+  esac
+  [ "${LW[$i]:-}" = -- ] && i=$((i + 1))
+  t=${LW[$i]:-}
+  case $t in
+    python|python3|python3.[0-9]*)
+      [ "${LW[$((i + 1))]:-}" = -m ] || return 0
+      t=${LW[$((i + 2))]:-}; LINT_TOOL_MOD=1 ;;
+  esac
+  [[ $t =~ $re ]] || { LINT_TOOL_MOD=0; return 0; }
+  LINT_TOOL=$t
+}
+# tool_found <tool> <env dir> <module 0/1>: on PATH, in <env>/.bin or
+# <env>/bin, or (a module) in <env>'s site-packages.
+tool_found() {
+  local p
+  command -v "$1" >/dev/null 2>&1 && return 0
+  { [ -x "$2/.bin/$1" ] || [ -x "$2/bin/$1" ]; } && return 0
+  if [ "$3" = 1 ]; then
+    for p in "$2"/lib/python*/site-packages/"$1" "$2"/lib/python*/site-packages/"$1".py; do
+      [ -e "$p" ] && return 0
+    done
+  fi
+  return 1
+}
 # split_cmds <list>: ` ; `-separated commands, one per line, trimmed.
 split_cmds() { printf '%s\n' "$1" | tr ';' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | sed '/^$/d'; }
 
@@ -236,15 +319,23 @@ for C in $COMPONENTS; do
   [ -d "$CDIR" ] || continue
 
   # ── Environment: own, borrowed from the main checkout, or missing ──
-  ENV_DIR=""; PREFIX=""; ENV_STATE=own
+  ENV_DIR=""; PREFIX=""; ENV_STATE=own; HOLLOW=""
   if [ -n "$ENV" ]; then
     MAIN_ENV="$MAIN_TOP/$DIR/$ENV"
     if [ -L "$CDIR/$ENV" ] && [ "$(readlink "$CDIR/$ENV")" = "$MAIN_ENV" ]; then ENV_STATE=borrowed; ENV_DIR=$MAIN_ENV
-    elif [ -e "$CDIR/$ENV" ]; then ENV_STATE=own; ENV_DIR="$CDIR/$ENV"
-    elif [ "$MAIN_TOP" != "$REPO_ROOT" ] && [ -d "$MAIN_ENV" ] && [ "$BORROW" != none ]; then ENV_STATE=borrow; ENV_DIR=$MAIN_ENV
-    else ENV_STATE=none; fi
+    elif env_installed "$CDIR/$ENV"; then ENV_STATE=own; ENV_DIR="$CDIR/$ENV"
+    else
+      # Present but hollow (only a tool's cache, such as .vite): not installed.
+      { [ -e "$CDIR/$ENV" ] || [ -L "$CDIR/$ENV" ]; } && HOLLOW="$DIR/$ENV holds no installation, only dot-entries such as a tool cache"
+      if [ "$MAIN_TOP" != "$REPO_ROOT" ] && env_installed "$MAIN_ENV" && [ "$BORROW" != none ]; then ENV_STATE=borrow; ENV_DIR=$MAIN_ENV
+      else ENV_STATE=none; fi
+    fi
     if [ "$ENV_STATE" = none ]; then
-      notice "env-$C-$(gate_hash "$C")" "$C environment missing (no $DIR/$ENV here or in the main checkout), gate skipped. Tell the user the $C gate did not run."
+      if [ -n "$HOLLOW" ]; then
+        notice "env-$C-$(gate_hash "$C")" "$C environment missing ($HOLLOW; none to borrow from the main checkout), lint and gate skipped. Tell the user to install the $C dependencies in $DIR; the $C gate did not run."
+      else
+        notice "env-$C-$(gate_hash "$C")" "$C environment missing (no $DIR/$ENV here or in the main checkout), lint and gate skipped. Tell the user the $C gate did not run."
+      fi
       continue
     fi
     if [ "$ENV_STATE" != own ] && [ -n "$DEPS_ERE" ] && grep -qE "$DEPS_ERE" <<< "$ALL_FILES"; then
@@ -254,6 +345,12 @@ for C in $COMPONENTS; do
     if [ "$ENV_STATE" = borrow ]; then
       case $BORROW in
         link)
+          # ln -s onto an existing directory would link INSIDE it; the hook
+          # never removes or replaces a directory of the consumer's.
+          if [ -n "$HOLLOW" ]; then
+            notice "env-$C-$(gate_hash "$C")" "$C environment missing ($HOLLOW, so the main checkout's $ENV cannot be linked in its place), lint and gate skipped. Tell the user: install the $C dependencies in $DIR, or delete that directory (the hook never does) so the main checkout's is borrowed; the $C gate did not run."
+            continue
+          fi
           if ln -s "$MAIN_ENV" "$CDIR/$ENV" 2>/dev/null; then NM_LINKS="$NM_LINKS $CDIR/$ENV"
           else notice "env-$C-$(gate_hash "$C")" "$C environment missing (could not link $DIR/$ENV to the main checkout's), gate skipped. Tell the user the $C gate did not run."; continue; fi
           echo "[STOP HOOK] note: $C gate uses the main checkout's $ENV." >&2 ;;
@@ -279,6 +376,10 @@ for C in $COMPONENTS; do
       W=${LINT%% *}
       if ! command -v "$W" >/dev/null 2>&1 && ! { [ -n "$ENV_DIR" ] && [ -x "$ENV_DIR/bin/$W" ]; }; then
         notice "lint-$C-$(gate_hash "$C")" "$W not found (PATH or $DIR/${ENV:-bin}), $C lint skipped. Tell the user."
+      elif [ -n "$ENV_DIR" ] && lint_tool "$LINT" "$CDIR" && [ -n "$LINT_TOOL" ] && ! tool_found "$LINT_TOOL" "$ENV_DIR" "$LINT_TOOL_MOD"; then
+        # A wrapper (pnpm exec, uv run) that cannot find the linter fails like
+        # a lint error; a missing tool is a skip, not a red lint.
+        notice "lint-$C-$(gate_hash "$C")" "$LINT_TOOL not found (PATH, $DIR/$ENV/.bin or $DIR/$ENV/bin), $C lint skipped. Tell the user."
       else
         # shellcheck disable=SC2086  # the file list is word-split on purpose
         LINT_OUT=$(cd "$CDIR" && bash -c "$PREFIX$LINT_CMD$FILES" 2>&1) || {
