@@ -104,9 +104,26 @@ printf '# Project\nno markers\n' > "$D/CLAUDE.md"
 OUT=$(cd "$D" && bash "$SB" --template "$T" 2>&1); RC=$?
 check "no core markers: exit 3 with the lines to add" '[ "$RC" -eq 3 ] && printf "%s" "$OUT" | grep -q "dev-brain:core:start"'
 check "... and CLAUDE.md untouched" '[ "$(cat "$D/CLAUDE.md")" = "$(printf "# Project\nno markers")" ]'
-check "... but the manifest files were still synced first" '[ -f "$D/.github/workflows/ci.yml" ]'
+check "... and no manifest file was written before the marker check" '[ ! -e "$D/.github/workflows/ci.yml" ] && [ ! -e "$D/.github/tool.sh" ]'
+
+# tree_sum <dir>: the file list and a checksum of every file (outside .git).
+tree_sum() { (cd "$1" && find . -path ./.git -prune -o -type f -print | LC_ALL=C sort | while IFS= read -r f; do printf '%s %s\n' "$(cksum < "$f")" "$f"; done); }
+# A marker-less consumer that already holds its own, differing manifest files
+# ends byte-identical: no rewrite, no new file.
+E="$TMP/consumer3"; mkdir -p "$E/.github/workflows" "$E/.claude/rules"; git -C "$E" init -q >/dev/null
+printf '# Project\nno markers\n' > "$E/CLAUDE.md"
+printf 'name: mine\n# sync-brain:keep paths\nRE=mine\n# sync-brain:end paths\n' > "$E/.github/workflows/ci.yml"
+printf 'my rules\n<!-- sync-brain:keep project -->\n- mine\n<!-- sync-brain:end project -->\n' > "$E/.claude/rules/merge-gates.md"
+BEFORE=$(tree_sum "$E")
+OUT=$(cd "$E" && bash "$SB" --template "$T" 2>&1); RC=$?
+check "no core markers, existing differing files: exit 3" '[ "$RC" -eq 3 ] && printf "%s" "$OUT" | grep -q "dev-brain:core:end"' "rc=$RC"
+check "... and the tree is byte-identical (no rewrite, no new file)" '[ "$(tree_sum "$E")" = "$BEFORE" ]'
+OUT=$(cd "$E" && bash "$SB" --template "$T" --check 2>&1); RC=$?
+check "--check without core markers: exit 3, tree byte-identical" '[ "$RC" -eq 3 ] && [ "$(tree_sum "$E")" = "$BEFORE" ]' "rc=$RC"
 
 # Guards.
+OUT=$(bash "$SB" --help 2>&1); RC=$?
+check "--help prints the whole header comment and no code" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "Exit 0 = done" && ! printf "%s" "$OUT" | grep -qv "^#"'
 OUT=$(cd "$C" && bash "$SB" --template "$TMP/nope" 2>&1); RC=$?
 check "a missing template exits 2" '[ "$RC" -eq 2 ]'
 OUT=$(bash "$SB" --root "$PLUGIN" 2>&1); RC=$?
