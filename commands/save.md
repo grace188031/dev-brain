@@ -531,14 +531,16 @@ Claude merges a PR into `staging` itself only when every changed path (old and n
 `/dev-brain:autopilot` follows the same rule (its Phase 2e), except the Dependabot exception below.
 
 **Dependabot exception (user ruling 2026-11-14).** Claude also merges a Dependabot minor/patch PR
-into `staging` itself, without asking, when `python3 scripts/release/dependabot_check.py <pr>`
-(the consumer's script) prints `AUTO-MERGE OK` (it fails closed, exit 2, on any doubt), the Review and Gate bullets above
-hold on that same head SHA, and, right before the merge, `python3 scripts/release/dependabot_check.py <pr>
+into `staging` itself, without asking, when `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/dependabot_check.py <pr>`
+(the plugin's script, run from the project checkout; it reads the project's `dependabot_files`
+from `scripts/release/release.config.json` and the integration branch from `GUARD_INTEGRATION_BRANCH`) prints `AUTO-MERGE OK` (it fails closed, exit 2, on any doubt), the Review and Gate bullets above
+hold on that same head SHA, and, right before the merge, `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/dependabot_check.py <pr>
 --expect-sha <the sha wait-green printed>` prints `AUTO-MERGE OK` again (a push in between is a
 refusal). The script checks, from the API and git:
 - opened by `app/dependabot` (a bot) into `staging`;
 - the paginated file list (old names included) is non-empty, its count equals `changedFiles`, and
-  every path is one of the component manifests and lockfiles the script lists (for example
+  every path is one of the component manifests and lockfiles the project lists as
+  `dependabot_files` in `scripts/release/release.config.json` (for example
   `uv.lock`, `pyproject.toml`, `pnpm-lock.yaml`, `package.json` in the component directories);
 - the PR is open; the commit set git finds between `origin/staging` and the head equals the API's
   list (at most 250; more is refused); every non-merge commit is authored by `dependabot[bot]` and
@@ -805,7 +807,7 @@ code comment rather than an action:
       `PROMOTE-OK` (or every `hold` row's fix PR merged and the review rerun).
 - [ ] **CI gates green on the release PR itself**, by the Step 8b rules —
       every row classified, not a name-unique set.
-- [ ] **Versions bumped**: `python3 scripts/release/release_tag.py --release-pr <pr> --pre-merge`
+- [ ] **Versions bumped**: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_tag.py --release-pr <pr> --pre-merge`
       prints `PRE-MERGE OK` and the `RELEASE_SHA` the merge is pinned to (Step 12e).
 
 ## Step 12: Release (staging → main, story-58-5)
@@ -814,8 +816,14 @@ Run when the user asks for a release. Every staging → main promotion is a rele
 its tags; never tag per epic (an epic is a CHANGELOG grouping, not a version). Versions are
 SemVer 0.x per app: a `feat` PR bumps the minor, any other PR the patch, `type!:` in a PR
 title bumps the minor below 1.0; an app with no PR since its tag keeps its version and gets
-no new tag. 1.0.0 is the public launch (for example, with live payments). The consumer's
-`scripts/release/release_bump.py` does the arithmetic and the writing; its docstring is the contract.
+no new tag. 1.0.0 is the public launch (for example, with live payments). The plugin's
+`${CLAUDE_PLUGIN_ROOT}/scripts/release/release_bump.py` does the arithmetic and the writing; its docstring is the
+contract. The scripts are the plugin's and run from the project checkout (`--root` defaults to its
+git top level); the project's own data is `scripts/release/release.config.json` (the components,
+their paths and version files, the changelog, the review record and `dependabot_files`; keys in
+`${CLAUDE_PLUGIN_ROOT}/scripts/release/release_config.py`, example
+`${CLAUDE_PLUGIN_ROOT}/scripts/release/release.config.example.json`), and the branches are
+`GUARD_INTEGRATION_BRANCH` / `GUARD_DEFAULT_BRANCH`. A missing file or key is exit 2 naming it.
 The release tags match `GUARD_RELEASE_TAG_ERE` (for example `<app>-vX.Y.Z`): the one push the
 hooks allow from a protected branch.
 
@@ -824,7 +832,7 @@ hooks allow from a protected branch.
   first (`.claude/rules/merge-gates.md`, IELTS release #1863 lesson). Never `gh pr update-branch` a release PR.
 - Owed checks named in the newest `plan_sync/reviews/release-*.md` are done or waived by the
   user in chat; the staging smoke is the user's.
-- Preview the versions: `python3 scripts/release/release_bump.py --release-pr 0` (dry run;
+- Preview the versions: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_bump.py --release-pr 0` (dry run;
   the number only labels the preview).
 
 **12b. Open the release PR (Claude).** `gh pr create --base main --head staging --title
@@ -837,7 +845,7 @@ HOLD stops here until the hold rows are fixed and the review is rerun.
 **12d. Release-prep PR into staging (Claude).** From a worktree cut from `origin/staging`,
 branch `chore/root/release-<N>-prep`:
 ```
-python3 scripts/release/release_bump.py --release-pr <N> --apply
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_bump.py --release-pr <N> --apply
 git add <the files it printed> plan_sync/reviews/release-<N>.md
 ```
 Nothing else rides in this PR: `release_bump.py` skips a `release-<n>-prep` merge only when
@@ -848,7 +856,7 @@ as usual (`## Docs updated`: `CHANGELOG.md` and the record). The version files a
 **12e. Before asking for the promotion (Claude).** After the prep PR merged, from the main
 checkout (no other staging merge may run until 12f; say so if one is queued):
 ```
-python3 scripts/release/release_tag.py --release-pr <N> --pre-merge
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_tag.py --release-pr <N> --pre-merge
 ```
 It refuses (exit 2) unless: #<N> is OPEN, main <- staging, and its head is `origin/staging`
 after a fetch; the review record on that head names a `HEAD_SHA` and the head differs from it
@@ -864,8 +872,8 @@ and `release_bump.py --check` passes on exactly that head, in a throwaway worktr
 
 **12g. Tag (Claude, right after the merge, from the main checkout).**
 ```
-python3 scripts/release/release_tag.py --release-pr <N> --tag --release-sha <RELEASE_SHA>          # dry run
-python3 scripts/release/release_tag.py --release-pr <N> --tag --release-sha <RELEASE_SHA> --push
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_tag.py --release-pr <N> --tag --release-sha <RELEASE_SHA>          # dry run
+python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_tag.py --release-pr <N> --tag --release-sha <RELEASE_SHA> --push
 ```
 It refuses (exit 2, nothing tagged) unless: #<N> is MERGED, main <- staging, with head
 `RELEASE_SHA`; its merge commit is `origin/main`'s tip after a fetch; an active GitHub tag

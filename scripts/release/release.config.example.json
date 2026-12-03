@@ -1,0 +1,27 @@
+{
+  "_comment": "Copy to <consumer>/scripts/release/release.config.json and edit. Every key is documented in the dev-brain plugin's scripts/release/release_config.py; paths are relative to the consumer's repository root. Branch names come from .claude/guard.conf (GUARD_INTEGRATION_BRANCH, GUARD_DEFAULT_BRANCH).",
+  "changelog": "CHANGELOG.md",
+  "review_record": "plan_sync/reviews/release-{pr}.md",
+  "components": {
+    "frontend": {
+      "paths": ["apps/web/"],
+      "files": [
+        {"path": "apps/web/package.json", "kind": "json"}
+      ]
+    },
+    "backend": {
+      "paths": ["services/api/"],
+      "files": [
+        {"path": "services/api/pyproject.toml", "kind": "pyproject"},
+        {"path": "services/api/app/__init__.py", "kind": "dunder"},
+        {"path": "services/api/uv.lock", "kind": "uvlock", "package": "example-api"}
+      ]
+    }
+  },
+  "dependabot_files": [
+    "services/api/uv.lock",
+    "services/api/pyproject.toml",
+    "apps/web/pnpm-lock.yaml",
+    "apps/web/package.json"
+  ]
+}

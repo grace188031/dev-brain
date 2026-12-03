@@ -16,7 +16,7 @@ guard, command and lesson, enforced by hooks and CI rather than remembered.
 | Commands | `commands/` | 19 workflow commands, invoked as `/dev-brain:<name>`: `save`, `start`, `autoloop`, `autopilot`, `find-next`, `progress`, `sync-plan`, `troubleshoot`, `release-review`, `audit`, `verify`, `test`, `fix`, `research`, `screenshot`, `simplify`, `check-bugs`, `compact-checkpoint`, `promote-lesson`. |
 | Agents | `agents/` | `dev-brain:security-reviewer` (the per-user ownership check is an unconditional P0; the tenant half applies only with a tenant module), `dev-brain:schema-guard` (read-only three-way schema compare), `dev-brain:autopilot-task`. |
 | Skills | `skills/` | Path-scoped rules that load with matching files (`ci`, `tests`, `backend`, `frontend`, `monitoring`, `plan-docs`, `schema`), the plan templates and `plan.schema.json` (`plan-templates`), and the shared `lessons` (180 rows). |
-| Scripts | `scripts/` | `ci/wait-green.sh` (waits for a PR's required rows, writes the GREEN marker), `ci/sync-brain.sh` (refreshes the consumer files GitHub cannot load from a plugin), `plan_lint.py`, `plan_migrate.py`, `plan_board.py`, `docs/prisma_to_mermaid.py`, `docs/openapi_to_table.py`, all stdlib. |
+| Scripts | `scripts/` | `ci/wait-green.sh` (waits for a PR's required rows, writes the GREEN marker), `ci/sync-brain.sh` (refreshes the consumer files GitHub cannot load from a plugin), `plan_lint.py`, `plan_migrate.py`, `plan_board.py`, `docs/prisma_to_mermaid.py`, `docs/openapi_to_table.py`, the release scripts `release/release_bump.py` (computes and writes the next version per component and the CHANGELOG section), `release/release_tag.py` (the fail-closed gates around a promotion and its tags) and `release/dependabot_check.py` (may Claude merge this Dependabot PR), with `release/release_config.py` (their config contract) and `release/release.config.example.json`, all stdlib. |
 | Template | `template/` | What `sync-brain.sh` copies into a consumer: the CI workflows and scripts, `dependabot.yml`, `requirements-ci.txt`, `.semgrepignore`, the always-on rules `merge-gates.md` and `consoles.md`, and the CLAUDE.md core. |
 
 This repository is public: it holds no secrets, no credentials and no project data (a history
@@ -40,7 +40,10 @@ build on any app path, vendor fact, account id or private URL; `CONTRIBUTING.md`
    user's approval file).
 3. **Configure the plan tools**: `plan_sync/board.config.json` lists each component's `plan.json`
    and holds the board options and the `generators` block (schema file, API app, generated docs).
-   `scripts/devbrain_config.py` documents every key.
+   `scripts/devbrain_config.py` documents every key. For releases, `scripts/release/release.config.json`
+   lists the components (their paths and version files), the changelog, the review record and the
+   Dependabot manifests (`dependabot_files`); start from `scripts/release/release.config.example.json`,
+   and `scripts/release/release_config.py` documents every key. The branches come from `.claude/guard.conf`.
 4. **Sync the consumer files**: `bash ${CLAUDE_PLUGIN_ROOT}/scripts/ci/sync-brain.sh` copies the
    template files, preserving the project's own lines inside `# sync-brain:keep <name>` blocks and
    replacing the CLAUDE.md core between `<!-- dev-brain:core:start -->` and `<!-- dev-brain:core:end -->`.
@@ -65,6 +68,7 @@ cannot be pinned (v0.1.2). It also requires the marketplace entry to name this r
 ```
 bash hooks/tests/run-all.sh
 python3 -m unittest discover -s scripts/tests
+python3 -m unittest discover -s scripts/release/tests
 python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer      # TOTAL 0
 for t in scripts/ci/tests/*.sh template/.github/scripts/test-*.sh template/.github/scripts/tests/*.sh; do bash "$t"; done
 shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh
