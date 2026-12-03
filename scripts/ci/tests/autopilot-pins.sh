@@ -421,5 +421,21 @@ done
 present '${CLAUDE_PLUGIN_ROOT}/skills/plan-templates/STORY_TEMPLATE.md' "$PLUGIN/commands/find-next.md"
 present '${CLAUDE_PLUGIN_ROOT}/skills/plan-templates/BUG_TEMPLATE.md' "$PLUGIN/commands/find-next.md"
 
+# IELTS #1992 review J1: the plugin's schema-guard reads files only (no database access), so a project's own
+# .claude/agents/schema-guard.md (for example one with a database MCP server) wins where it exists.
+# Every command that launches it names both agents; no line launches the plugin's unconditionally.
+for f in audit autoloop start sync-plan; do
+  present '.claude/agents/schema-guard.md' "$PLUGIN/commands/$f.md"
+  present 'subagent_type=schema-guard' "$PLUGIN/commands/$f.md"
+  present 'subagent_type=dev-brain:schema-guard' "$PLUGIN/commands/$f.md"
+  present 'live-database layer was not checked' "$PLUGIN/commands/$f.md"
+done
+H=$(cd "$PLUGIN" && grep -nF 'dev-brain:schema-guard' commands/*.md | grep -vF '.claude/agents/schema-guard.md' || true)
+if [ -z "$H" ]; then ok "schema-guard: every line launching dev-brain:schema-guard checks .claude/agents/schema-guard.md first"
+else bad "schema-guard: unconditional dev-brain:schema-guard launch: $(printf '%s' "$H" | cut -c1-160 | paste -sd'|' -)"; fi
+CORE=$PLUGIN/template/CLAUDE.core.md
+present '.claude/agents/schema-guard.md' "$CORE"
+present 'security-reviewer and autopilot-task are always the plugin'"'"'s' "$CORE"
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

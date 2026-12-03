@@ -39,7 +39,7 @@ Read the following files in parallel (all are needed for every check):
 
 ## Step 2: Schema Parity Check (Schema Source ↔ Mirrors ↔ Live DB)
 
-Launch a **schema-guard** agent (Agent tool, subagent_type=dev-brain:schema-guard) for this check. The schema-guard agent compares the schema source of truth, its ORM mirrors, AND the live database (3-layer check) — strictly better than a generic Explore subagent for schema validation.
+Launch a **schema-guard** agent (Agent tool) for this check: when `.claude/agents/schema-guard.md` exists at the repo root, launch the project's own agent (subagent_type=schema-guard), otherwise the plugin's (subagent_type=dev-brain:schema-guard), which reads files only; when the plugin's agent ran, the report says the live-database layer was not checked unless the agent states it was. The schema-guard agent compares the schema source of truth, its ORM mirrors, AND the live database (3-layer check) — strictly better than a generic Explore subagent for schema validation.
 
 **Prompt:**
 "Run a full 3-layer schema parity check:

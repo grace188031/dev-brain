@@ -29,7 +29,9 @@ Compare the sources of truth and report mismatches:
 3. If a read-only database MCP server is available, describe the live table(s) with its
    read/describe tools (for example `list_projects`, `describe_table_schema`,
    `get_database_tables`, `explain_sql_query`). If none is available, compare schema vs mirror
-   only and say so.
+   only and say so. This plugin copy's tools are Read, Grep and Glob, so it has no MCP tool: it
+   always reports "live-database layer not checked"; a project that needs that layer defines its
+   own `.claude/agents/schema-guard.md`, which the commands launch instead.
 4. Compare column names, types, nullability, defaults and constraints across every source.
 5. Report mismatches in priority order: CRITICAL (data loss risk) > WARNING (type mismatch) >
    INFO (naming convention).

@@ -40,7 +40,7 @@ Display results inline in the audit report under the CRITICAL section.
 
 ## Step 2b: Schema Parity Check (schema-guard agent)
 
-If any changed files are the schema source of truth or one of its mirrors (the schema file and the API app dir of `plan_sync/board.config.json` `generators`; for example `schema.prisma` or `app/models/*.py`), launch a **schema-guard** agent (Agent tool, subagent_type=dev-brain:schema-guard).
+If any changed files are the schema source of truth or one of its mirrors (the schema file and the API app dir of `plan_sync/board.config.json` `generators`; for example `schema.prisma` or `app/models/*.py`), launch a **schema-guard** agent (Agent tool): when `.claude/agents/schema-guard.md` exists at the repo root, launch the project's own agent (subagent_type=schema-guard), otherwise the plugin's (subagent_type=dev-brain:schema-guard), which reads files only; when the plugin's agent ran, the report says the live-database layer was not checked unless the agent states it was.
 
 Prompt:
 "Compare the schema source of truth, its ORM mirrors, and the live database for parity on tables related to these changed model files: {changed_model_files}. Report CRITICAL/WARNING/INFO mismatches."
