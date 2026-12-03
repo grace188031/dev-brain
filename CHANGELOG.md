@@ -3,9 +3,86 @@
 Consumers pin commits, not versions: a tag here is a label for humans. Each entry names the
 merge commit it was tagged on.
 
+## v0.1.4
+
+From a `/code-review high` of the IELTS consumer's sync plan (2026-12-03), which ran
+`sync-brain.sh` v0.1.3 against a scratch copy of the consumer, and the consumer reviews of its
+PRs #1990 to #1993. **A consumer reads "Before the first sync" below before it bumps its pin.**
+
+sync-brain safety:
+
+- `sync-brain.sh` checks the `CLAUDE.md` core markers **before** it writes anything; without
+  them it exits 3 and the tree is byte-identical (it used to rewrite the manifest files first).
+- `--check` prints, per file, the keep blocks each side has, every template block the consumer
+  lacks and every consumer block the template would drop. An existing consumer file with **no**
+  keep markers, where the template has some, stops the run with exit 4 before any write;
+  `--force-defaults` accepts the template defaults. Exit codes: 1 drift, 2 usage, 3 core markers,
+  4 keep markers.
+- `test-detect-changes.sh` has a `project-locked-cases` keep block for a project's own
+  `LOCKED_RE` cases.
+
+Ownership (user rulings 2026-12-03):
+
+- **dev-brain owns the CI pins.** Its own `.github/dependabot.yml` covers `.github/workflows`,
+  `template/.github/workflows` and `template/.github/requirements-ci.txt` (grouped, 7-day
+  cooldown). The consumer's `dependabot.yml` no longer has the `github-actions` ecosystem or the
+  `/.github` pip block. Bumped: semgrep 1.186.0, `astral-sh/setup-uv` v10.4.0.
+- **The release scripts are the plugin's**: `scripts/release/release_bump.py`, `release_tag.py`,
+  `dependabot_check.py` and the new `release_config.py`, with their tests. They read the
+  consumer's `scripts/release/release.config.json` (new key `dependabot_files`) and the branch
+  names in `.claude/guard.conf`. `/dev-brain:save` runs them from the plugin root; the template
+  backend gate runs the pinned plugin's release tests and `release_config.py --check`.
+
+Template CI:
+
+- `backend-ci.yml` fetches and verifies the pinned plugin right after checkout, so backend tests
+  can load the plugin through `DEV_BRAIN_ROOT`; the Gate has a `dev-brain fetch` row.
+  `BACKEND_RE` gains `.claude/settings.json` and `.github/scripts/plan-lint-ci.sh`.
+- `locked-core.yml` (#1990 G3, G5, G6, G8): a decide step computes what the PR needs; the plugin
+  is fetched only when Plan lint or the guard self-tests will run; the hook suite runs only when
+  the pin file changed (`DEV_BRAIN_HOOK_SUITE`, read by `plan-lint-ci.sh guards`); a
+  `guard-extra-steps` keep block holds a project's own steps; the `LOCKED_RE` comment states its
+  real relation to the `guard.conf` keys.
+- `merge-gates.md` takes the consumer's generic rewordings (`<plugin root>/`, the
+  `GUARD_MUST_PASS` wording, `dev-brain:security-reviewer`); `CLAUDE.core.md` writes
+  `<plugin root>/` too, since neither file is a plugin file.
+- `template/` and `hooks/guard.conf.example` no longer name the origin app: a lesson there cites
+  "(origin project bug-N)", and a self-test runs the grep.
+
+Guards and hooks:
+
+- **Protected directories cover any file name** (#1990 S1): the edit hook matches a path and its
+  parent directories, so a file whose name has a space or a quote needs approval, with an
+  unchanged v0.1.3 conf too. New optional keys `GUARD_APPROVAL_DIRS` and
+  `GUARD_APPROVAL_DIR_ROOTS` replace the hand-written directory EREs; an app-relative directory
+  matches bare only, so another component's `tests/e2e` is no longer locked (G7). `cp`/`mv` onto
+  a quoted path with a space is denied.
+- The Stop hook treats an environment directory holding only dot-entry caches (a `node_modules`
+  with only `.vite`) as not installed, never links over it, and skips the lint with a notice
+  when the linter binary does not resolve instead of reporting a lint failure.
+
+Commands:
+
+- `audit`, `sync-plan`, `start` and `autoloop` launch the project's own
+  `.claude/agents/schema-guard.md` when it exists (#1992 J1); `security-reviewer` and
+  `autopilot-task` stay the plugin's.
+- `find-next`, `start` and `save` name the `plan-templates` skill path wherever they cite a
+  template file.
+
+Before the first sync, a consumer:
+
+1. runs `sync-brain.sh --check` and wraps its project values in the keep blocks it names (exit 4
+   lists the files with none), and adds the two `CLAUDE.md` core markers;
+2. adds `.claude/settings.json` and `.github/scripts/plan-lint-ci.sh` to its `BACKEND_RE`;
+3. adds `dependabot_files` to `scripts/release/release.config.json` and deletes its own copies of
+   the release scripts and their tests;
+4. may move its hand-written directory EREs to `GUARD_APPROVAL_DIRS` /
+   `GUARD_APPROVAL_DIR_ROOTS` (`check-conf.sh` prints a note until it does);
+5. moves any extra step of its Guard self-tests job into `guard-extra-steps`.
+
 ## v0.1.3
 
-From the IELTS reviews of #1986, round 2 (batch-2026-12-02).
+`dc32b09266b51f741637bbecb0e186e330469969`. From the IELTS reviews of #1986, round 2 (batch-2026-12-02).
 
 - **Blocking fix.** The synced self-test `test-plan-lint-ci.sh` inherited the job-level
   `DEV_BRAIN_ROOT` in one case and turned IELTS's required Guard self-tests red (run
