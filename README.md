@@ -48,7 +48,10 @@ build on any app path, vendor fact, account id or private URL; `CONTRIBUTING.md`
    template files, preserving the project's own lines inside `# sync-brain:keep <name>` blocks and
    replacing the CLAUDE.md core between `<!-- dev-brain:core:start -->` and `<!-- dev-brain:core:end -->`.
    It prints the diff for a PR, touches nothing else, and a second run is a no-op (`--check`
-   reports drift without writing).
+   reports drift and a per-file keep-block report without writing). Before any write it exits 3
+   when CLAUDE.md lacks the core markers, and 4 when an existing file has no keep markers while
+   the template has some (a never-synced copy whose project values would take the template
+   defaults; `--force-defaults` accepts that). Run `--check` first on a new consumer.
 5. **Fail closed without the plugin**: the SessionStart hook writes
    `<git common dir>/dev-brain/guards-<session_id>`; the consumer keeps its own check in
    `.claude/settings.json` that denies `gh pr merge` and an `/autopilot` launch while that marker

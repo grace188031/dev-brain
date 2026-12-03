@@ -31,7 +31,10 @@ project's `.claude/rules/merge-gates.md` (refreshed by sync-brain); plan_lint in
 - The consumer's workflows are copies refreshed by `bash ${CLAUDE_PLUGIN_ROOT}/scripts/ci/sync-brain.sh`
   from the pinned dev-brain version; the pin is the source of truth. Project values live inside
   `# sync-brain:keep <name>` blocks, which the refresh preserves; an edit outside a keep block is
-  made in dev-brain's `template/` and bumped into each consumer.
+  made in dev-brain's `template/` and bumped into each consumer. Run `--check` first: it reports
+  drift and, per file, the keep blocks a sync would default or drop; an existing file with no keep
+  markers stops the sync with exit 4 before any write (`--force-defaults` takes the template
+  defaults), and missing CLAUDE.md core markers stop it with exit 3.
 - Every `uses:` is pinned by full commit SHA with a `# vX.Y.Z` trailing comment; Dependabot
   `github-actions` keeps the pins fresh. CI-only tools are exact-pinned in
   `.github/requirements-ci.txt` (Dependabot `pip` block for `/.github`), never inline in a `run:`
