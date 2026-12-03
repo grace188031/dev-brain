@@ -68,6 +68,9 @@ Commands:
   `autopilot-task` stay the plugin's.
 - `find-next`, `start` and `save` name the `plan-templates` skill path wherever they cite a
   template file.
+- The command pins (`autopilot-pins.sh`) pass against a consumer whose `CLAUDE.md` core is the
+  synced template (merge rule naming `/dev-brain:autopilot`; lessons P32/P33 pinned in the
+  plugin's `LESSONS.md`), and dev-brain's CI runs them that way (`test-sync-brain.sh`).
 
 Before the first sync, a consumer:
 

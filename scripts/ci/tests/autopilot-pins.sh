@@ -27,6 +27,11 @@ CLAUDE_FILE=${CLAUDE_MD:-${CONSUMER:+$CONSUMER/CLAUDE.md}}
 MERGE_GATES=${MERGE_GATES_MD:-${CONSUMER:+$CONSUMER/.claude/rules/merge-gates.md}}
 # The standing merge rule (fail-closed allow-list), word for word in autopilot.md, save.md and the consumer's CLAUDE.md.
 EXCEPTIONS='Claude merges a PR into `staging` itself only when every changed path (old and new) is in the routine allow-list in `autopilot.md` Phase 2e, none is in its security list, wait-green is GREEN and an independent security review of the same commit is PASS; everything else (staging -> main always, guard and pipeline files, CLAUDE.md files, security paths, any unlisted path, a non-clean review) is "merge #N?" and waits for an explicit yes; an ambiguous reply is not approval.'
+# The same sentence as template/CLAUDE.core.md writes it: a consumer's CLAUDE.md names the command,
+# not the plugin's file. Derived from $EXCEPTIONS so the two cannot differ anywhere else.
+OLD_REF='in `autopilot.md` Phase 2e'
+CORE_REF='in `/dev-brain:autopilot` Phase 2e'
+EXCEPTIONS_CORE=${EXCEPTIONS/"$OLD_REF"/$CORE_REF}
 # The login-capable-CLI rule (the consumer CLAUDE.md non-negotiable, vendor names as examples only),
 # carried word for word into the Phase 2e reviewer prompt.
 LOGIN_RULE='**Never** run a login-capable CLI (for example `vercel login`, `npx vercel whoami`, `railway login`, `gh auth login`, `sentry-cli login`, `neon auth`, `aws sso login`) in a session or in any agent prompt that can shell out: a device-auth prompt pages the user'"'"'s phone (a review subagent did this with a hosting CLI'"'"'s `whoami`, 2026-09). Vendor consoles are the operator'"'"'s; Claude observes and proposes, and holds no write credentials for the hosting, database or error-tracking consoles. Put this line in every agent prompt that may run shell commands.'
@@ -265,17 +270,27 @@ present 'bash ${CLAUDE_PLUGIN_ROOT}/scripts/ci/wait-green.sh {pr-number}' "$SAVE
 present 'GUARD_EXPECTED_ROW' "$SAVE"                       # the required rows come from guard.conf, not a typed table
 
 # --- the consumer's CLAUDE.md carries the same rule (only when run from a consumer) ---
+if [ "$EXCEPTIONS_CORE" != "$EXCEPTIONS" ]; then ok "merge rule: the CLAUDE.md core form is derived from the pinned sentence"
+else bad "merge rule: '$OLD_REF' not found in the pinned sentence, no CLAUDE.md core form derived"; fi
 if [ -n "$CLAUDE_FILE" ] && [ -f "$CLAUDE_FILE" ]; then
-  present "$EXCEPTIONS" "$CLAUDE_FILE"
+  # Exactly one form: the synced core (`/dev-brain:autopilot` Phase 2e) or, before the
+  # consumer syncs its core, the old wording (`autopilot.md` Phase 2e).
+  n=0
+  grep -Fq -- "$EXCEPTIONS_CORE" "$CLAUDE_FILE" && n=$((n + 1))
+  grep -Fq -- "$EXCEPTIONS" "$CLAUDE_FILE" && n=$((n + 1))
+  if [ "$n" -eq 1 ]; then ok "present in CLAUDE.md: the merge rule, exactly one of its two exact forms"
+  else bad "present in CLAUDE.md: the merge rule, exactly one of its two exact forms (found $n)"; fi
   absent_in 'gh pr view <n> --json files' "$CLAUDE_FILE"     # P2-c
   absent_in 'the verdict from the PR body' "$CLAUDE_FILE"    # P1-A
   present 'gh api --paginate repos/{owner}/{repo}/pulls/<n>/files --jq '"'"'.[] | .filename, (.previous_filename // empty)'"'"'' "$CLAUDE_FILE"
-  present 'verdict written by the agent under review is not a verdict' "$CLAUDE_FILE"   # lesson
-  present 'A list of dangerous paths is never complete; gate on a short list of known-safe paths and fail closed' "$CLAUDE_FILE"   # lesson
   absent_in '5 parallel Sonnet' "$CLAUDE_FILE"
 else
   ok "consumer CLAUDE.md: no consumer config (run from a consumer to check its merge rule)"
 fi
+# The two lessons live in the plugin (skills/lessons/LESSONS.md P32, P33), not in a consumer's CLAUDE.md.
+LESSONS=$PLUGIN/skills/lessons/LESSONS.md
+present '| P32 | A verdict written by the agent under review is not a verdict.' "$LESSONS"
+present '| P33 | A list of dangerous paths is never complete; gate on a short list of known-safe paths and fail closed.' "$LESSONS"
 
 # --- story-58-15: the turn cap is enforced by the autopilot-task subagent, the reviewer diff has a fresh base ---
 absent 'The Agent tool takes no turn or budget parameter'

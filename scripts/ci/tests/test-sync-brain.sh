@@ -193,6 +193,14 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
   T0=$(date +%s)
   (cd "$R" && bash "$SB" >/dev/null 2>&1)
   check "... in under 10 seconds" '[ $(( $(date +%s) - T0 )) -lt 10 ]'
+  # The command pins run in a consumer's required CI (plan-lint-ci.sh guards) against its
+  # CLAUDE.md and .claude/rules/merge-gates.md; a consumer synced from this template must pass
+  # them, so the pins and the template cannot drift apart. Inherited overrides are cleared so
+  # the pins read the synced consumer and the plugin's own command files.
+  OUT=$(cd "$R" && env -u CLAUDE_MD -u MERGE_GATES_MD -u AUTOPILOT_CONFIG -u AUTOPILOT_MD -u SAVE_MD -u AUTOPILOT_AGENT \
+    CONSUMER_ROOT="$R" bash "$PLUGIN/scripts/ci/tests/autopilot-pins.sh" 2>&1); RC=$?
+  check "the command pins pass against a consumer synced from the shipped template" '[ "$RC" -eq 0 ]' \
+    "rc=$RC $(printf '%s\n' "$OUT" | grep -E '^FAIL' | cut -c1-160 | paste -sd'|' -)"
   # A project's own Locked Core cases live in a keep block of the synced
   # self-test, so a sync keeps them and the script still runs them.
   TDC=.github/scripts/test-detect-changes.sh
