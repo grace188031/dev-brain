@@ -106,6 +106,29 @@ tokens() {
     break
   done
 }
+# last_word <segment>: the segment's last shell word, quotes removed and
+# backslash escapes resolved ('a b', "a b" and a\ b are one word). A quote left
+# open runs to the end of the segment.
+last_word() {
+  printf '%s\n' "$1" | awk '
+    { n = length($0)
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1)
+        if (q == "\047") { if (c == "\047") q = ""; else w = w c; continue }
+        if (q == "\"") {
+          if (c == "\\" && i < n && index("$`\"\\", substr($0, i + 1, 1))) { i++; w = w substr($0, i, 1); continue }
+          if (c == "\"") q = ""; else w = w c
+          continue
+        }
+        if (c == "\047" || c == "\"") { q = c; inw = 1; continue }
+        if (c == "\\" && i < n) { i++; w = w substr($0, i, 1); inw = 1; continue }
+        if (c == " " || c == "\t") { if (inw) { last = w; w = ""; inw = 0 } continue }
+        w = w c; inw = 1
+      }
+      if (q != "") w = w " "
+    }
+    END { if (inw) last = w; printf "%s", last }'
+}
 # find_cmd <name>: the segment's command word is <name> (or */<name>); CI = index after it.
 find_cmd() {
   case ${TOK[$W]:-} in "$1"|*/"$1") CI=$((W + 1)); return 0 ;; esac
@@ -424,8 +447,10 @@ check_segment() {
     if find_cmd sed && has "$seg" '[[:space:]](-[A-Za-z]*i|--in-place)'; then why="sed -i"; fi
     case $seg in *'>'*) rest=${seg#*>}; has_i "$rest" "$GUARD_LOCKED_TEXT_ERE" && why="a > redirect" ;; esac
     if find_cmd tee; then why="tee"; fi
+    # The destination is the last word: TOK's last token, and the last shell
+    # word with its quotes and escapes resolved ("dir/my file.ts").
     for t in cp mv install rsync ln truncate; do
-      if find_cmd "$t" && has_i "$last" "$GUARD_LOCKED_TEXT_ERE"; then why="$t onto the file"; fi
+      if find_cmd "$t" && { has_i "$last" "$GUARD_LOCKED_TEXT_ERE" || has_i "$(last_word "$seg")" "$GUARD_LOCKED_TEXT_ERE"; }; then why="$t onto the file"; fi
     done
     has "$seg" '(^|[[:space:]])of=' && why="dd of="
     if parse_git && { [ "$GSUB" = checkout ] || [ "$GSUB" = restore ]; }; then why="git $GSUB"; fi

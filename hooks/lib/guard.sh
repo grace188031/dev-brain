@@ -65,6 +65,8 @@ guard_load_conf() {
   GUARD_LOCKED_PATHS_ERE=$(guard_conf_get GUARD_LOCKED_PATHS_ERE '')
   GUARD_LOCKED_BASENAMES_ERE=$(guard_conf_get GUARD_LOCKED_BASENAMES_ERE '')
   GUARD_EXTRA_APPROVAL_PATHS_ERE=$(guard_conf_get GUARD_EXTRA_APPROVAL_PATHS_ERE '')
+  GUARD_APPROVAL_DIRS=$(guard_conf_get GUARD_APPROVAL_DIRS '')
+  GUARD_APPROVAL_DIR_ROOTS=$(guard_conf_get GUARD_APPROVAL_DIR_ROOTS '')
   GUARD_THEIRS_FILES_ERE=$(guard_conf_get GUARD_THEIRS_FILES_ERE 'plan\.json$')
   GUARD_APPROVAL_TTL_HOURS=${GUARD_APPROVAL_TTL_HOURS:-$(guard_conf_get GUARD_APPROVAL_TTL_HOURS 24)}
   GUARD_GREEN_MAX_AGE=$(guard_conf_get GUARD_GREEN_MAX_AGE 1800)
@@ -82,21 +84,91 @@ guard_load_conf() {
   case $GUARD_PR_MAX_FILES in ''|*[!0-9]*) GUARD_PR_MAX_FILES=25 ;; esac
   case $GUARD_PR_MAX_LINES in ''|*[!0-9]*) GUARD_PR_MAX_LINES=600 ;; esac
 
+  guard_dir_eres
   # Paths an agent edits only with the user's approval: the locked core files,
-  # the consumer's guard files and anything the consumer adds. The plugin's own
-  # files are checked by absolute path (guard_is_plugin_path).
-  GUARD_APPROVAL_PATHS_ERE=$(guard_join_ere "$GUARD_LOCKED_PATHS_ERE" "$GUARD_CONF_PATHS_ERE" "$GUARD_EXTRA_APPROVAL_PATHS_ERE")
+  # the consumer's guard files and anything the consumer adds, protected
+  # directories included. Anchored at both ends by its users (the edit hook,
+  # the patch check). The plugin's own files are checked by absolute path
+  # (guard_is_plugin_path).
+  GUARD_APPROVAL_PATHS_ERE=$(guard_join_ere "$GUARD_LOCKED_PATHS_ERE" "$GUARD_CONF_PATHS_ERE" "$GUARD_EXTRA_APPROVAL_PATHS_ERE" "$GUARD_DIRS_PATH_ERE")
   # The same files as they appear in a command string: any prefix, the plugin
   # root by absolute path, or a bare locked name (the cwd a command runs in is
   # unknown); a bare name under an absolute path (/tmp/auth.ts) is not one of
-  # ours. Matched case-insensitively.
+  # ours. A protected directory counts by its repo-relative path with any
+  # prefix, and by its path relative to the root or to an ancestor of the
+  # root only bare or ./-prefixed (typed from there): another component's
+  # tests/e2e is not the root's.
+  # Matched case-insensitively.
   local gt='(^|[[:space:]'"'"'"=:(<>])' rel bare
-  rel=$(guard_join_ere "$GUARD_APPROVAL_PATHS_ERE")
+  rel=$(guard_join_ere "$GUARD_LOCKED_PATHS_ERE" "$GUARD_CONF_PATHS_ERE" "$GUARD_EXTRA_APPROVAL_PATHS_ERE" "$GUARD_DIRS_TEXT_ERE")
   GUARD_LOCKED_TEXT_ERE="(^|[[:space:]'\"=:(<>/])($rel)|$(guard_ere_escape "$GUARD_PLUGIN_ROOT")/"
   if [ -n "$GUARD_LOCKED_BASENAMES_ERE" ]; then
     bare="${gt}(\./)?([^/[:space:]'\"][^[:space:]'\"]*/)?($GUARD_LOCKED_BASENAMES_ERE)"
     GUARD_LOCKED_TEXT_ERE="$GUARD_LOCKED_TEXT_ERE|$bare"
   fi
+  [ -n "$GUARD_DIRS_REL_ERE" ] && GUARD_LOCKED_TEXT_ERE="$GUARD_LOCKED_TEXT_ERE|${gt}(\./)?($GUARD_DIRS_REL_ERE)"
+  return 0
+}
+# guard_norm_dir <dir>: <dir> without leading ./ and trailing /.
+guard_norm_dir() {
+  local d=$1
+  while :; do case $d in ./*) d=${d#./} ;; */) d=${d%/} ;; *) break ;; esac; done
+  printf '%s' "$d"
+}
+# The end of a directory name in a command: anything but a name character, so
+# the directory itself, dir/, dir" and dir' count and dir-old, dir_x, dir.bak
+# do not. One class for every directory form; what follows the / is not
+# matched at all, so a file name with a space or a quote cannot end the match
+# early.
+GUARD_DIR_END_ERE='([^[:alnum:]_.-]|$)'
+# guard_dir_eres: from GUARD_APPROVAL_DIRS (repo-relative directories, every
+# file under one needs approval) and GUARD_APPROVAL_DIR_ROOTS (directories
+# commands are typed from), set
+#   GUARD_DIRS_PATH_ERE  dir(/.*)?  for an anchored edit or patch path;
+#   GUARD_DIRS_TEXT_ERE  dir<end>   the repo-relative spelling in a command;
+#   GUARD_DIRS_REL_ERE   sub<end>   for each dir under a root, its
+#                                   root-relative spelling (sub = dir - root/)
+#                                   and the spellings typed from each ancestor
+#                                   of the root (root a/b/c: c/sub, b/c/sub).
+# The hook matches these bare or ./-prefixed only. A command typed from a
+# subdirectory of the root (../sub) is not covered.
+# Names are literal (ERE-escaped). Entries that normalise to empty or . are
+# skipped; check-conf.sh rejects them.
+guard_dir_eres() {
+  local d r dn rn e sub tail
+  GUARD_DIRS_PATH_ERE='' GUARD_DIRS_TEXT_ERE='' GUARD_DIRS_REL_ERE=''
+  set -f
+  for d in $GUARD_APPROVAL_DIRS; do
+    dn=$(guard_norm_dir "$d")
+    case $dn in ''|.) continue ;; esac
+    e=$(guard_ere_escape "$dn")
+    GUARD_DIRS_PATH_ERE="${GUARD_DIRS_PATH_ERE:+$GUARD_DIRS_PATH_ERE|}$e(/.*)?"
+    GUARD_DIRS_TEXT_ERE="${GUARD_DIRS_TEXT_ERE:+$GUARD_DIRS_TEXT_ERE|}$e$GUARD_DIR_END_ERE"
+    for r in $GUARD_APPROVAL_DIR_ROOTS; do
+      rn=$(guard_norm_dir "$r")
+      case $rn in ''|.) continue ;; esac
+      case $dn in "$rn"/?*) ;; *) continue ;; esac
+      # sub, then each trailing part of the root before it (root a/b/c:
+      # sub, c/sub, b/c/sub; a/b/c/sub is the repo-relative form).
+      sub=${dn#"$rn"/} tail=$rn
+      while :; do
+        GUARD_DIRS_REL_ERE="${GUARD_DIRS_REL_ERE:+$GUARD_DIRS_REL_ERE|}$(guard_ere_escape "$sub")$GUARD_DIR_END_ERE"
+        case $tail in */*) sub="${tail##*/}/$sub"; tail=${tail%/*} ;; *) break ;; esac
+      done
+    done
+  done
+  set +f
+}
+# guard_path_and_parents <path>: <path>, then each parent directory, one per
+# line, so an anchored ERE written for a directory (dir(/...)?<end>) matches
+# every file under it whatever characters the file's name has.
+guard_path_and_parents() {
+  local p=$1
+  printf '%s\n' "$p"
+  while :; do
+    case $p in */*) p=${p%/*} ;; *) break ;; esac
+    [ -n "$p" ] && printf '%s\n' "$p"
+  done
   return 0
 }
 # guard_join_ere <ere>...: the non-empty arguments joined with |, or a

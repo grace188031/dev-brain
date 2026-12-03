@@ -120,7 +120,7 @@ Every reusable lesson from a review finding or an incident goes into this file o
 
 ## Locked Core Files (require explicit approval before modifying)
 
-The list is the project's: see `.claude/guard.conf` `GUARD_LOCKED_PATHS_ERE` (and `GUARD_LOCKED_BASENAMES_ERE`, `GUARD_EXTRA_APPROVAL_PATHS_ERE`) and the project's own Locked Core Files section outside this core. The guard hooks deny an agent edit of any of them without the user's `.claude/.approval-<story>` file.
+The list is the project's: see `.claude/guard.conf` `GUARD_LOCKED_PATHS_ERE` (and `GUARD_LOCKED_BASENAMES_ERE`, `GUARD_EXTRA_APPROVAL_PATHS_ERE`, `GUARD_APPROVAL_DIRS`) and the project's own Locked Core Files section outside this core. The guard hooks deny an agent edit of any of them without the user's `.claude/.approval-<story>` file.
 
 **Schema changes, in this order** (also when only planning one in a bug or story doc): the schema source of truth first, then its migration, then the runtime mirror (locked), then verify parity; one migration tool only. The full protocol is the `schema` skill "Schema Change Protocol". Ask before running any migration command ("Requires migration. Run <command>?").
 

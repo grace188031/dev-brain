@@ -132,4 +132,5 @@ project's `.claude/rules/merge-gates.md` (refreshed by sync-brain); plan_lint in
   removed string gets a negative pin in `${CLAUDE_PLUGIN_ROOT}/scripts/ci/tests/autopilot-pins.sh`.
 - **A test file that a deploy-time workflow runs with a secret is a guard file, not a test**
   (IELTS release-1966 F1): lock it in the same PR that gives the workflow the secret
-  (`GUARD_EXTRA_APPROVAL_PATHS_ERE`, `LOCKED_RE`, CODEOWNERS).
+  (`GUARD_APPROVAL_DIRS` for its directory, `GUARD_EXTRA_APPROVAL_PATHS_ERE` for single files,
+  `LOCKED_RE`, CODEOWNERS).
