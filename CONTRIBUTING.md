@@ -54,8 +54,8 @@ convention, not an app path, and `app-template` ships it.
    "(origin project #1929 review)" or "(origin project bug-617)" (`test-literals.sh` section 9). No hostname, URL of a private resource, account or
    org id, connection string, email address, or learner data. The Neon org id, the Artifact URL
    and the alert addresses never enter this repository.
-9. **No tokens.** No credential in any file, example or workflow. The plugin is fetched with the
-   operator's `gh`/`git` login.
+9. **No tokens.** No credential in any file, example or workflow. The repository is public, so
+   the plugin is fetched with no token (consumer CI's `plan-lint-ci.sh` included).
 10. **Only the IELTS repo is read, never written.** When porting from `~/tools/ielts_auto_loop_prod_monoplan`,
     `cat` is the only operation on it.
 
