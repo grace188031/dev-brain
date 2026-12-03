@@ -28,7 +28,8 @@
 # bump, and becomes a story when there is a reason. `update-types` filters version
 # updates only, so a security update that needs a major still opens; it is
 # closed with a pointer to the bug or story that owns the migration
-# (IELTS: zod 4 was bug-619, vitest 4 was story-51-10). Dependabot reads this
+# (for example, in the origin project zod 4 was bug-619 and vitest 4 was
+# story-51-10). Dependabot reads this
 # file from `main` only, so a change here takes effect after the next release.
 #
 # The `npm` block covers the frontend component's own lockfile; advisories the

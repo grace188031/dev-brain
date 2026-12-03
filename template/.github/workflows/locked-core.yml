@@ -59,7 +59,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # What this PR needs, decided ONCE from the diff (IELTS review of #1990,
+      # What this PR needs, decided ONCE from the diff (origin project review of #1990,
       # G3): whether Plan lint runs (`plans`), whether the guard self-tests run
       # (`guards`: the PR touches anything they test or read: the guard
       # configuration and the plugin pin (.claude/), CLAUDE.md, the workflows
@@ -95,7 +95,7 @@ jobs:
           if [ -n "$PINNED" ]; then pin=true; echo "The plugin pin file changed: the pinned plugin's hook suite runs too."; fi
           { echo "plans=$plans"; echo "guards=$guards"; echo "pin=$pin"; } >> "$GITHUB_OUTPUT" || { echo "::error::Decide: could not write the step outputs."; exit 1; }
 
-      # ORDER MATTERS (IELTS reviews of #1986): the pinned plugin is fetched and
+      # ORDER MATTERS (origin project reviews of #1986): the pinned plugin is fetched and
       # verified FIRST, then the plugin-only checks run, and only then any
       # code this repository owns (test-detect-changes.sh, the project's own
       # self-tests in the `guard-tests` keep block, then the steps in the

@@ -252,5 +252,12 @@ fi
 rm -rf "$DT"
 report "$H" "locked-core.yml report step: names decide/fetch/plans/guards failures and cancellations, a failure only the job status shows, a decide without outputs, a wanted check that skipped; never 'passed' in a failing job" "locked-core.yml report step misreports a combination"
 
+# 9. what lands in a consumer does not name the origin app as fact (consumer review, v0.1.4):
+# every template/ or guard.conf.example line that names it, its result or its generated output
+# says "for example" or "e.g." on that same line. A lesson there cites its origin as
+# "(origin project bug-617)", never by the app's name (CONTRIBUTING.md rule 8).
+H=$(grep -rniE 'ielts|band score|transcript' template/ hooks/guard.conf.example | grep -viE 'for example|e\.g\.' | cut -c1-160 || true)
+report "$H" "template/ and guard.conf.example name the origin app only in a line marked as an example" "the origin app's name, result or output as fact in a consumer-bound file"
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

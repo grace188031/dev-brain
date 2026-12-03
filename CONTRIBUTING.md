@@ -49,7 +49,9 @@ convention, not an app path, and `app-template` ships it.
    webhook", "the hosting console", "the error tracker", "the schema source of truth and its
    mirrors"). A vendor name may appear only inside "for example (...)".
 8. **Provenance stays, identifiers go.** A lesson keeps its rationale and may cite its origin as
-   "(IELTS #1929 review)" or "(IELTS bug-617)". No hostname, URL of a private resource, account or
+   "(IELTS #1929 review)" or "(IELTS bug-617)". In `template/` and `hooks/guard.conf.example`
+   (files that land in or are copied by a consumer) the origin is cited without the app's name, as
+   "(origin project #1929 review)" or "(origin project bug-617)" (`test-literals.sh` section 9). No hostname, URL of a private resource, account or
    org id, connection string, email address, or learner data. The Neon org id, the Artifact URL
    and the alert addresses never enter this repository.
 9. **No tokens.** No credential in any file, example or workflow. The plugin is fetched with the

@@ -49,7 +49,7 @@ GUARD_LOCKED_BASENAMES_ERE='middleware\.ts|auth(\.config)?\.ts|schema\.prisma|mo
 # and every file under the installed plugin). Same rules as
 # GUARD_LOCKED_PATHS_ERE; a whole directory goes in GUARD_APPROVAL_DIRS. Here:
 # every Playwright config name a deploy-time workflow runs with a secret
-# (IELTS bug-646). [empty]
+# (origin project bug-646). [empty]
 GUARD_EXTRA_APPROVAL_PATHS_ERE='frontend/app/playwright\.config\.[cm]?[jt]s'
 # Space-separated repo-relative directories (plain names, not EREs) every
 # file under which needs approval, whatever characters its name has: an
@@ -57,7 +57,7 @@ GUARD_EXTRA_APPROVAL_PATHS_ERE='frontend/app/playwright\.config\.[cm]?[jt]s'
 # path followed by /, a quote, a space or the end (so the directory itself
 # counts and a lookalike such as tests/e2e-old does not), with any prefix
 # (an absolute path into the checkout). Here: the preview-smoke specs a
-# deploy-time workflow runs with a secret (IELTS bug-646); also, for example,
+# deploy-time workflow runs with a secret (origin project bug-646); also, for example,
 # .claude/scripts .github/workflows .github/scripts. [empty]
 GUARD_APPROVAL_DIRS='frontend/app/tests/e2e'
 # Space-separated repo-relative directories commands are typed from (an app

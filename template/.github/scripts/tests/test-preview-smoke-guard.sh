@@ -11,7 +11,7 @@ TMP="$(mktemp -d)"
 trap 'python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$TMP"' EXIT
 fail=0
 
-export VERCEL_PROJECT=ielts-app VERCEL_TEAM_SLUG=acme-team PREVIEW_CUSTOM_HOST=preview.example.com
+export VERCEL_PROJECT=example-app VERCEL_TEAM_SLUG=acme-team PREVIEW_CUSTOM_HOST=preview.example.com
 
 # event <state> <environment> <creator> <creator type> <status creator> <environment_url> <target_url>
 event() {
@@ -34,13 +34,13 @@ expect() {
   fi
 }
 
-GOOD=https://ielts-app-abc123xyz-acme-team.vercel.app
+GOOD=https://example-app-abc123xyz-acme-team.vercel.app
 BOT='vercel[bot]'
 
 event success Preview "$BOT" Bot "$BOT" "$GOOD" "$GOOD"
 expect "vercel preview, own host" true ok "$GOOD"
 
-event success "Preview – ielts-app" "$BOT" Bot "$BOT" "" "$GOOD/some/path?x=1"
+event success "Preview – example-app" "$BOT" Bot "$BOT" "" "$GOOD/some/path?x=1"
 expect "monorepo env name, target_url fallback, path dropped" true ok "$GOOD"
 
 event success Preview "$BOT" Bot "$BOT" "https://preview.example.com" ""
@@ -49,19 +49,19 @@ expect "custom preview host" true ok "https://preview.example.com"
 event success Preview "$BOT" Bot "$BOT" "https://evil.example.net" "$GOOD"
 expect "foreign environment_url host (header not sent)" false foreign_host
 
-event success Preview "$BOT" Bot "$BOT" "https://ielts-app-abc-other-team.vercel.app" ""
+event success Preview "$BOT" Bot "$BOT" "https://example-app-abc-other-team.vercel.app" ""
 expect "same project name, other team (header not sent)" false foreign_host
 
-event success Preview "$BOT" Bot "$BOT" "https://ielts-app-abc-acme-team.vercel.app.evil.net" ""
+event success Preview "$BOT" Bot "$BOT" "https://example-app-abc-acme-team.vercel.app.evil.net" ""
 expect "suffix-appended host (header not sent)" false foreign_host
 
-event success Preview "$BOT" Bot "$BOT" "https://evil.net@ielts-app-abc-acme-team.vercel.app" ""
+event success Preview "$BOT" Bot "$BOT" "https://evil.net@example-app-abc-acme-team.vercel.app" ""
 expect "userinfo trick (header not sent)" false bad_url
 
-event success Preview "$BOT" Bot "$BOT" "http://ielts-app-abc-acme-team.vercel.app" ""
+event success Preview "$BOT" Bot "$BOT" "http://example-app-abc-acme-team.vercel.app" ""
 expect "plain http (header not sent)" false bad_url
 
-event success Preview "$BOT" Bot "$BOT" "https://ielts-app-abc-acme-team.vercel.app:8443/" ""
+event success Preview "$BOT" Bot "$BOT" "https://example-app-abc-acme-team.vercel.app:8443/" ""
 expect "explicit port (header not sent)" false bad_url
 
 event success Preview "mallory[bot]" Bot "mallory[bot]" "$GOOD" "$GOOD"
