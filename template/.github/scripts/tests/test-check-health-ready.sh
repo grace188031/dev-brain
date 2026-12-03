@@ -21,7 +21,7 @@ expect() {
   fi
 }
 
-# ---- a project with three checks keys (the shipped backend-ci.yml default) ----
+# ---- a project with three checks keys ----
 export HEALTH_CHECK_KEYS="database,queue_enabled,dead_jobs"
 READY='{"status":"ready","checks":{"database":true,"queue_enabled":true,"dead_jobs":0}}'
 expect "ready, real shape" 0 200 "$READY"
