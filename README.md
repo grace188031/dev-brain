@@ -200,9 +200,9 @@ here are the conventional ones (`main` default, `staging` integration); the proj
 > delete`, and force or delete pushes to a protected branch; any command, Write or Edit naming a
 > marker file (`.approval-*`, `.green-*`, `dev-brain/guards-*`); and a `/autopilot` prompt, skill,
 > command or the `autopilot-task` agent. It only warns at session start. Before the first sync
-> (step 9) the script may be missing; the registration's fallback then blocks any call that
-> mentions a merge or autopilot. GitHub branch protection plus the review label remain the
-> boundary.
+> (step 9) the script may be missing; the registration's fallback then blocks any call whose
+> hook input mentions a merge, autopilot, a label, a marker, a tag or a force or delete push.
+> GitHub branch protection plus the review label remain the boundary.
 
 What "Use this template" does NOT copy, and the step that supplies it:
 
@@ -281,8 +281,8 @@ What "Use this template" does NOT copy, and the step that supplies it:
    Do steps 5 to 9 from a plain terminal, and use a Claude Code session in step 8 only to read
    the plugin root. Until the first sync
    (step 9) writes `brain-guard.sh`, the registered hooks' missing-script fallback denies any
-   call whose hook input mentions a merge, autopilot or a marker, prompts and file paths
-   included (see "The fail-closed hook wiring").
+   call whose hook input mentions a merge, autopilot, a label, a marker, a tag or a force or
+   delete push, prompts and file paths included (see "The fail-closed hook wiring").
 
 6. **Write `.claude/guard.conf`** from `hooks/guard.conf.example`: the branches, locked files,
    release tags, review label, required rows (step 2), must-pass rules and stop-hook
