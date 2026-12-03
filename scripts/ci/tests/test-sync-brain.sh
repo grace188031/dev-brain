@@ -244,6 +244,19 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
   check "a project's own locked case survives a sync and runs" \
     'grep -q "extra/own-locked.txt" "$R/$TDC" && [ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "^PASS  project locked: extra/own-locked.txt "' \
     "rc=$RC $(printf '%s' "$OUT" | grep -E '^FAIL|own-locked' | head -3)"
+  # A project may lock .github/CODEOWNERS in its own LOCKED_RE: the case for that path is a
+  # project case (the project-locked-cases block), never a fixed one, so moving it from
+  # PROJECT_NOT_LOCKED to PROJECT_LOCKED is all the project does and the self-test passes.
+  awk '/# sync-brain:keep project-locked-cases/ { inb = 1 } inb { gsub(/ \.github\/CODEOWNERS/, "") }
+       /# sync-brain:end project-locked-cases/ { print "PROJECT_LOCKED=\"$PROJECT_LOCKED .github/CODEOWNERS\""; inb = 0 } { print }' \
+    "$R/$TDC" > "$TMP/tdc" && cat "$TMP/tdc" > "$R/$TDC"
+  sed "s|LOCKED_RE='|LOCKED_RE='^\\\\.github/CODEOWNERS\$\||" "$R/.github/workflows/locked-core.yml" > "$TMP/lc" \
+    && cat "$TMP/lc" > "$R/.github/workflows/locked-core.yml"
+  (cd "$R" && bash "$SB" >/dev/null 2>&1)
+  OUT=$(bash "$R/$TDC" 2>&1); RC=$?
+  check "a project that locks .github/CODEOWNERS (LOCKED_RE + PROJECT_LOCKED) passes the self-test" \
+    '[ "$RC" -eq 0 ] && grep -q "^PASS  project locked: .github/CODEOWNERS " <<< "$OUT"' \
+    "rc=$RC $(grep -E '^FAIL' <<< "$OUT" | head -3)"
   # A project with no cases of its own empties the block: the variables are then unset, and
   # the self-test (set -u) must still run its other cases and pass, not abort.
   awk '/sync-brain:keep project-locked-cases/ { print; skip = 1; next } /sync-brain:end project-locked-cases/ { skip = 0 } !skip' \
