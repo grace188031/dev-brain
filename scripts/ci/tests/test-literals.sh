@@ -21,7 +21,7 @@ bad() { FAIL=$((FAIL + 1)); echo "FAIL  $1"; printf '%s\n' "$2" | sed 's/^/     
 report() { if [ -z "$1" ]; then ok "$2"; else bad "$3" "$1"; fi; }
 
 APP='frontend/app|python-api|backend_plan|frontend_plan'
-MOVED='scripts/ci/wait-green\.sh|\.claude/hooks/|plan_sync/ops/scripts|scripts/plan_board\.py|scripts/docs/|plan_sync/templates/|\.claude/rules/(ci|tests|backend|frontend|monitoring|plan-docs|schema)\.md|scripts/ci/tests/autopilot-pins\.sh'
+MOVED='scripts/ci/wait-green\.sh|\.claude/hooks/|plan_sync/ops/scripts|scripts/plan_board\.py|scripts/docs/|plan_sync/templates/|\.claude/rules/(ci|tests|backend|frontend|monitoring|plan-docs|schema)\.md|scripts/ci/tests/autopilot-pins\.sh|scripts/release/(release_bump|release_tag|dependabot_check|release_config)\.py'
 
 # 1. identifiers and secrets, everywhere
 H=$(grep -rnIE 'org-[a-z]+-[a-z]+-[0-9]{6,}|claude\.ai/artifact|@gmail\.com|postgres(ql)?://[^[:space:]"]+:[^[:space:]"]+@|(ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY' . --exclude-dir=.git --exclude-dir=__pycache__ --exclude=test-literals.sh \
@@ -29,10 +29,15 @@ H=$(grep -rnIE 'org-[a-z]+-[a-z]+-[0-9]{6,}|claude\.ai/artifact|@gmail\.com|post
 report "$H" "no account id, private URL, mailbox, credentialed connection string or token anywhere" "identifier or secret-shaped string"
 
 # 2. code: config-driven, no app path
-CODE="hooks/*.sh hooks/lib/guard.sh scripts/ci/wait-green.sh scripts/ci/sync-brain.sh scripts/*.py scripts/docs/*.py"
+CODE="hooks/*.sh hooks/lib/guard.sh scripts/ci/wait-green.sh scripts/ci/sync-brain.sh scripts/*.py scripts/docs/*.py scripts/release/*.py"
 # shellcheck disable=SC2086  # a fixed list of globs
 H=$(grep -nE "$APP|ielts" $CODE 2>/dev/null || true)
 report "$H" "hooks, wait-green, sync-brain and the Python tools name no app path" "app path in code"
+
+# 2b. the release scripts moved in from a consumer: nothing under scripts/release/ (code, tests,
+# the example config) names the app; its tests build neutral example consumers.
+H=$(grep -rnE "$APP|ielts" scripts/release --exclude-dir=__pycache__ 2>/dev/null || true)
+report "$H" "nothing under scripts/release/ (scripts, tests, example config) names the app" "app literal under scripts/release/"
 
 # 3. prose: app paths only as examples or provenance; moved paths only behind the plugin root
 # A hit is allowed when its own line, one of the eight lines above it, or (inside a
@@ -53,7 +58,7 @@ H=""
 for f in commands/*.md agents/*.md skills/*/SKILL.md skills/lessons/LESSONS.md skills/plan-templates/*.md template/CLAUDE.core.md template/.claude/rules/*.md; do
   [ -f "$f" ] || continue
   h=$(prose_hits "$APP" "$f"); [ -n "$h" ] && H="$H$f: $h"$'\n'
-  h=$(grep -nE "$MOVED" "$f" | grep -vE '\$\{CLAUDE_PLUGIN_ROOT\}/|for example|e\.g\.|IELTS' || true)
+  h=$(grep -nE "$MOVED" "$f" | grep -vE '\$\{CLAUDE_PLUGIN_ROOT\}/|for example|e\.g\.|IELTS|dev-brain plugin.s `scripts/release/' || true)
   [ -n "$h" ] && H="$H$f (moved path without \${CLAUDE_PLUGIN_ROOT}): $h"$'\n'
 done
 report "$H" "commands, agents, skills, templates and the core name app paths only as examples, and moved paths only behind \${CLAUDE_PLUGIN_ROOT}" "prose literal"

@@ -12,12 +12,17 @@ on:
   # story-58-3 / bug-624: a merge to main re-runs the backend gates on the
   # merged tree (story-55-7's deploy marker needs this trigger too) and runs
   # the post-deploy readiness job. Same list as BACKEND_RE in the `changes`
-  # job below, mirroring ci.yml's push filter; the `changes` job treats a push
-  # as in scope.
+  # job below apart from the plugin pin (see the keep block), mirroring
+  # ci.yml's push filter; the `changes` job treats a push as in scope.
   push:
     # sync-brain:keep push-trigger
-    # The default branch, and the same path list as BACKEND_RE below. The
-    # project renames its backend directory here and in BACKEND_RE together.
+    # The default branch, and the same path list as BACKEND_RE below EXCEPT
+    # .claude/settings.json and .github/scripts/plan-lint-ci.sh: a push that
+    # changes only those deploys nothing, yet would start the readiness job,
+    # which waits for a rollout that never comes and then reports on the
+    # previous deploy. The PR into this branch already ran the gate on them.
+    # The project renames its backend directory here and in BACKEND_RE
+    # together.
     branches: [main]
     paths:
       - 'backend/**'
@@ -96,9 +101,13 @@ jobs:
           fi
           # sync-brain:keep backend-re
           # The paths that make the backend gates apply: the backend tree, the
-          # release scripts (their self-test is a gate below) and the files
-          # this workflow runs from. Mirror of the push `paths:` list above.
-          BACKEND_RE='^backend/|^\.github/workflows/(backend-ci|semgrep)\.yml$|^\.github/scripts/(test-)?detect-changes\.sh$|^\.github/requirements-ci\.txt$|^\.semgrepignore$|^\.github/dependabot\.yml$|^CHANGELOG\.md$|^scripts/release/'
+          # project's release config under scripts/release/ (checked by the
+          # release scripts step below, which runs the plugin's scripts), the files this
+          # workflow runs from, and the dev-brain plugin pin with the script
+          # that fetches it (the Quality Gate loads the pinned plugin, so a pin
+          # bump must re-run it). Mirror of the push `paths:` list above,
+          # except those last two (see the note there).
+          BACKEND_RE='^backend/|^\.github/workflows/(backend-ci|semgrep)\.yml$|^\.github/scripts/(test-)?detect-changes\.sh$|^\.github/requirements-ci\.txt$|^\.semgrepignore$|^\.github/dependabot\.yml$|^CHANGELOG\.md$|^scripts/release/|^\.claude/settings\.json$|^\.github/scripts/plan-lint-ci\.sh$'
           # sync-brain:end backend-re
           # Diff and match live in detect-changes.sh (see ci.yml); exit 2
           # there = this job fails = every gate runs.
@@ -132,6 +141,22 @@ jobs:
           # which leaves GITHUB_TOKEN in .git/config for every later step in
           # the job. Nothing here needs it, so do not hand it to them.
           persist-credentials: false
+
+      # ORDER MATTERS (same argument as locked-core.yml): the pinned dev-brain
+      # plugin is fetched and verified BEFORE any project-owned code runs (the
+      # dependency install below already executes PR code), so the PR cannot
+      # rewrite the pin or the script in the runner checkout first. The
+      # backend tests load the plugin's generators and plan_lint, and the
+      # release scripts step runs the plugin's release scripts, through the
+      # DEV_BRAIN_ROOT this step appends to $GITHUB_ENV.
+      # continue-on-error so the gates below still run and report (bug-580: no
+      # gate hides behind another); `outcome` stays `failure`, so a failed
+      # fetch is its own red row in the Gate step, which fails the job.
+      - name: Fetch and verify the pinned dev-brain plugin
+        id: fetch
+        continue-on-error: true
+        working-directory: .
+        run: bash .github/scripts/plan-lint-ci.sh fetch
 
       # bug-533: CI pinned 3.12 while the hosting build ran production on
       # 3.13, so the `python_full_version >= '3.13'` packages in the closure
@@ -319,16 +344,30 @@ jobs:
         # sync-brain:end pytest
 
       # sync-brain:keep release-scripts-step
-      # story-58-5 B3: scripts/release/ gates every promotion and tag
-      # (/dev-brain:save Step 12); its stdlib unittest suite runs here because
-      # BACKEND_RE lists scripts/release/, so a change to it is always tested.
-      # A project without release scripts deletes this whole step AND its Gate
-      # line below (`release-scripts-gate`).
+      # story-58-5 B3: the release scripts gate every promotion and tag
+      # (/dev-brain:save Step 12). They are the dev-brain plugin's
+      # (scripts/release/*.py in the pinned plugin, loaded through the
+      # DEV_BRAIN_ROOT the fetch step exported); this project keeps only their
+      # data, scripts/release/release.config.json. The step runs the pinned
+      # plugin's own release tests, then validates this project's config and
+      # the GUARD_INTEGRATION_BRANCH they read (release_config.py --check).
+      # BACKEND_RE lists scripts/release/, so a config change always runs it.
+      # It runs from the repository root (working-directory: .), not the
+      # backend component's directory. An unset DEV_BRAIN_ROOT means the fetch
+      # failed: red here too, never a silent pass. A project without releases
+      # deletes this whole step AND its Gate line below
+      # (`release-scripts-gate`).
       - name: Release scripts self-test
         id: release_scripts
         if: ${{ always() && steps.install.outcome == 'success' }}
         working-directory: .
-        run: python3 -m unittest discover scripts/release/tests
+        run: |
+          if [ -z "${DEV_BRAIN_ROOT:-}" ]; then
+            echo "::error::DEV_BRAIN_ROOT is unset (the dev-brain fetch step failed): the plugin's release scripts cannot be tested"
+            exit 1
+          fi
+          python3 -m unittest discover -s "$DEV_BRAIN_ROOT/scripts/release/tests"
+          python3 "$DEV_BRAIN_ROOT/scripts/release/release_config.py" --check --root .
       # sync-brain:end release-scripts-step
 
       # bug-580: one explicit verdict, so no gate can hide behind another and the
@@ -341,6 +380,7 @@ jobs:
             printf '%-24s %s\n' "$1" "$2"
             if [ "$2" != "success" ]; then failed=1; fi
           }
+          check "dev-brain fetch"      "${{ steps.fetch.outcome }}"
           check "Export (uv --locked)" "${{ steps.export.outcome }}"
           # sync-brain:keep strip-local-version-gate
           # bug-592: the +cpu strip has its own line (bug-580's "no gate hides

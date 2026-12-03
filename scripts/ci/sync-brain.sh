@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sync-brain.sh [--check] [--root <consumer checkout>] [--template <dir>]
+# sync-brain.sh [--check] [--force-defaults] [--root <consumer checkout>] [--template <dir>]
 #
 # Refreshes, in a consumer repository, the files GitHub cannot load from a
 # plugin: the CI workflows and scripts, the Dependabot and CI-tool pins,
@@ -15,6 +15,22 @@
 # block of the same name, the consumer's lines inside it are preserved; a
 # block the template no longer has is dropped with a warning.
 #
+# Keep pre-check (both modes, before any write): a consumer file that EXISTS
+# with no keep markers at all, while the template's copy has at least one, is
+# a consumer that never synced; a sync would replace its project values with
+# the template defaults. The script names each such file and exits 4, unless
+# --force-defaults is given (those files then take the template defaults).
+# A file absent in the consumer is simply created; it is not a failure.
+#
+# Keep report (--check only, stdout, only for a file with a difference):
+#   sync-brain: keep: <rel>: new file, created from the template
+#   sync-brain: keep: <rel>: consumer has: <names, space-separated, or (none)>
+#   sync-brain: keep: <rel>: template has: <names or (none)>
+#   sync-brain: keep: <rel>: lacks <name>: would take the template default
+#   sync-brain: keep: <rel>: extra <name>: would be dropped
+# and, on stderr in both modes, for each exit-4 file:
+#   sync-brain: keep: <rel>: no keep markers; template has: <names>
+#
 # CLAUDE.md: the content between <!-- dev-brain:core:start --> and
 # <!-- dev-brain:core:end --> is replaced by template/CLAUDE.core.md. Without
 # both markers the script exits 3 with the lines to add BEFORE it writes any
@@ -24,7 +40,9 @@
 # Prints a unified diff for every file it changes (for the PR body), then one
 # summary line. Running it twice is a no-op ("sync-brain: no changes").
 # Exit 0 = done (or nothing to do); 1 = --check found drift; 2 = usage or a
-# missing template; 3 = CLAUDE.md markers missing.
+# missing template; 3 = CLAUDE.md markers missing; 4 = keep markers missing.
+# --check prints everything (keep report, drift lines, messages), then exits
+# 3, else 4, else 1; a write run checks 3, then 4, before writing anything.
 # Bash 3.2 + awk; no python. Never run from inside the plugin itself.
 set -uo pipefail
 
@@ -32,9 +50,11 @@ PLUGIN=$(cd "$(dirname "$0")/../.." && pwd -P)
 TEMPLATE="$PLUGIN/template"
 ROOT=""
 CHECK=no
+FORCE=no
 while [ $# -gt 0 ]; do
   case $1 in
     --check) CHECK=yes; shift ;;
+    --force-defaults) FORCE=yes; shift ;;
     --root) ROOT=$2; shift 2 ;;
     --template) TEMPLATE=$2; shift 2 ;;
     -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { print }' "$0"; exit 0 ;;
@@ -126,24 +146,59 @@ markers_msg() {
   echo "sync-brain: CLAUDE.md has no dev-brain core markers; add these two lines where the shared core should go and run again:" >&2
   printf '  %s\n  %s\n' "$START" "$END" >&2
 }
-if [ "$MARKERS" = missing ] && [ "$CHECK" = no ]; then markers_msg; exit 3; fi
 
-# ── the manifest ──
+# ── pre-flight over the manifest, before anything is written: validate every
+# path and compare keep-block names per file (see "Keep pre-check" above) ──
+# uniq_names <file>: keep_names without repeats, one per line.
+uniq_names() { keep_names "$1" | awk '!seen[$0]++'; }
+# words <list>: a newline list on one line, or (none).
+words() { if [ -n "$1" ]; then printf '%s' "$1" | tr '\n' ' ' | sed 's/ $//'; else printf '(none)'; fi; }
+# missing_from <list a> <list b>: the names of a that b lacks.
+missing_from() { printf '%s\n' "$1" | while IFS= read -r n; do [ -n "$n" ] && ! printf '%s\n' "$2" | grep -qxF "$n" && echo "$n"; done; }
+KEEPFAIL=0
+: > "$TMP/paths"
 while IFS= read -r rel; do
   rel=${rel%%#*}; rel=$(printf '%s' "$rel" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
   [ -n "$rel" ] || continue
   case $rel in /*|*..*) echo "sync-brain: manifest path '$rel' must be relative without .." >&2; exit 2 ;; esac
   if [ ! -f "$TEMPLATE/$rel" ]; then echo "sync-brain: manifest names $rel but template/$rel is missing" >&2; exit 2; fi
+  printf '%s\n' "$rel" >> "$TMP/paths"
+  tn=$(uniq_names "$TEMPLATE/$rel"); cn=""
+  if [ ! -f "$ROOT/$rel" ]; then
+    [ -n "$tn" ] && [ "$CHECK" = yes ] && echo "sync-brain: keep: $rel: new file, created from the template"
+    continue
+  fi
+  cn=$(uniq_names "$ROOT/$rel")
+  [ -n "$tn$cn" ] || continue
+  if [ -z "$cn" ]; then
+    echo "sync-brain: keep: $rel: no keep markers; template has: $(words "$tn")" >&2
+    KEEPFAIL=$((KEEPFAIL + 1))
+  fi
+  lacks=$(missing_from "$tn" "$cn"); extra=$(missing_from "$cn" "$tn")
+  if [ "$CHECK" = yes ] && [ -n "$lacks$extra" ]; then
+    echo "sync-brain: keep: $rel: consumer has: $(words "$cn")"
+    echo "sync-brain: keep: $rel: template has: $(words "$tn")"
+    printf '%s\n' "$lacks" | while IFS= read -r n; do [ -n "$n" ] && echo "sync-brain: keep: $rel: lacks $n: would take the template default"; done
+    printf '%s\n' "$extra" | while IFS= read -r n; do [ -n "$n" ] && echo "sync-brain: keep: $rel: extra $n: would be dropped"; done
+  fi
+done < "$TEMPLATE/sync-brain.manifest"
+[ "$FORCE" = yes ] && KEEPFAIL=0
+keep_msg() {
+  echo "sync-brain: $KEEPFAIL file(s) exist without any sync-brain:keep markers while the template has some; a sync would replace their project values with the template defaults. Wrap those values in the template's keep blocks and run again, or pass --force-defaults to take the defaults." >&2
+}
+if [ "$CHECK" = no ]; then
+  [ "$MARKERS" = missing ] && { markers_msg; exit 3; }
+  [ "$KEEPFAIL" -gt 0 ] && { keep_msg; exit 4; }
+fi
+
+# ── the manifest ──
+while IFS= read -r rel; do
   merge "$TEMPLATE/$rel" "$ROOT/$rel" > "$TMP/merged"
   apply "$rel" "$TMP/merged"
-done < "$TEMPLATE/sync-brain.manifest"
+done < "$TMP/paths"
 
-# ── CLAUDE.md core ──
-if [ "$MARKERS" = missing ]; then
-  # Only reached in --check mode: the drift lines above are printed first.
-  markers_msg; exit 3
-fi
-if [ -f "$CORE" ]; then
+# ── CLAUDE.md core (only with both markers; --check reports their absence below) ──
+if [ -f "$CORE" ] && [ "$MARKERS" = ok ]; then
   awk -v start="$START" -v end="$END" -v core="$CORE" '
     $0 == start { print; while ((getline line < core) > 0) print line; close(core); skip = 1; next }
     $0 == end { skip = 0 }
@@ -153,7 +208,12 @@ if [ -f "$CORE" ]; then
 fi
 
 if [ "$CHECK" = yes ]; then
-  if [ "$DRIFT" -gt 0 ]; then echo "sync-brain: $DRIFT file(s) differ from the pinned dev-brain template"; exit 1; fi
+  [ "$DRIFT" -gt 0 ] && echo "sync-brain: $DRIFT file(s) differ from the pinned dev-brain template"
+  [ "$MARKERS" = missing ] && markers_msg
+  [ "$KEEPFAIL" -gt 0 ] && keep_msg
+  [ "$MARKERS" = missing ] && exit 3
+  [ "$KEEPFAIL" -gt 0 ] && exit 4
+  [ "$DRIFT" -gt 0 ] && exit 1
   echo "sync-brain: no drift"; exit 0
 fi
 if [ "$CHANGED" -eq 0 ]; then echo "sync-brain: no changes"; else echo "sync-brain: $CHANGED file(s) updated; review the diff above and open a PR"; fi
