@@ -189,7 +189,7 @@ jobs:
         run: uv sync --locked --extra dev
 
       # sync-brain:keep spacy-model
-      # Assets the component installs outside the lockfile (the IELTS default:
+      # Assets the component installs outside the lockfile (the origin project's default:
       # a pinned spaCy model). A project without such assets deletes this
       # whole step. bug-054: a uv-created venv has no `pip`, so
       # `python -m spacy download` (which shells out to `sys.executable -m pip
@@ -228,7 +228,7 @@ jobs:
         run: uv export --no-dev --locked --no-emit-project --format requirements-txt -o /tmp/req.txt
 
       # sync-brain:keep strip-local-version-step
-      # Rewrites of the exported closure before the audit (the IELTS default:
+      # Rewrites of the exported closure before the audit (the origin project's default:
       # bug-592, torch resolves from the pytorch-cpu index, so `uv export`
       # emits `torch==X.Y.Z+cpu`; PyPI has no such release and pip-audit
       # --strict refuses it outright. Stripping the local version segment is
@@ -263,7 +263,7 @@ jobs:
           # its fix lands; bug-533 owns the automated guard. Every entry must
           # keep its package + fix-version note.
           # sync-brain:keep pip-audit-ignores
-          # This project's accepted advisories (the IELTS list ships as the
+          # This project's accepted advisories (the origin project's list ships as the
           # default; an empty array `IGNORES=()` is valid).
           IGNORES=(
             # One advisory per comment line, `pkg X.Y -> fixed in Z` or `-> no fix`,

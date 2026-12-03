@@ -15,7 +15,7 @@
 #
 # A consumer's job exports DEV_BRAIN_ROOT (and GITHUB_ENV) for every later
 # step, so every invocation of the script here clears both unless the case
-# sets them itself (IELTS run 46963206100: one case inherited DEV_BRAIN_ROOT,
+# sets them itself (origin project run 46963206100: one case inherited DEV_BRAIN_ROOT,
 # took the "nothing to fetch" branch and turned the required check red).
 # dev-brain's own CI runs this file a second time with both exported, exactly
 # as a consumer's job does; locally: DEV_BRAIN_ROOT=$PWD GITHUB_ENV=/tmp/e bash <this file>.

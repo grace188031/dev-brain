@@ -48,7 +48,7 @@ _cargo/
 # Common test paths (Semgrep default; see the header for why it stays).
 # Semgrep's default `test/` is deliberately NOT listed: unanchored, it also
 # matches an app's `/test` route and its `components/test/` directory (on
-# IELTS, the whole test-taking UI, 26 files). Found by the story-52-7 security
+# the origin project, the whole test-taking UI, 26 files). Found by the story-52-7 security
 # review; `tests/` matches real test trees only.
 tests/
 testsuite/
