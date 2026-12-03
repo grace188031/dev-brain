@@ -82,6 +82,7 @@ OUT=$(cd "$C" && bash "$SB" --template "$T" 2>&1); RC=$?
 check "second run is a no-op" '[ "$RC" -eq 0 ] && [ "$OUT" = "sync-brain: no changes" ]' "$OUT"
 OUT=$(cd "$C" && bash "$SB" --template "$T" --check 2>&1); RC=$?
 check "--check reports no drift after a sync" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "no drift"'
+check "... and prints nothing else (no keep report without a difference)" '[ "$OUT" = "sync-brain: no drift" ]' "$OUT"
 echo "      - run: echo drifted" >> "$C/.github/workflows/ci.yml"
 OUT=$(cd "$C" && bash "$SB" --template "$T" --check 2>&1); RC=$?
 check "--check exits 1 on drift and names the file" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "drift: .github/workflows/ci.yml"'
@@ -121,7 +122,44 @@ check "... and the tree is byte-identical (no rewrite, no new file)" '[ "$(tree_
 OUT=$(cd "$E" && bash "$SB" --template "$T" --check 2>&1); RC=$?
 check "--check without core markers: exit 3, tree byte-identical" '[ "$RC" -eq 3 ] && [ "$(tree_sum "$E")" = "$BEFORE" ]' "rc=$RC"
 
+# Keep-block report (--check) and the keep-marker pre-check (exit 4).
+F="$TMP/consumer4"; mkdir -p "$F/.github/workflows"; git -C "$F" init -q >/dev/null
+printf '<!-- dev-brain:core:start -->\n<!-- dev-brain:core:end -->\n' > "$F/CLAUDE.md"
+printf 'name: mine\n# sync-brain:keep other\nX=1\n# sync-brain:end other\n' > "$F/.github/workflows/ci.yml"
+BEFORE=$(tree_sum "$F")
+OUT=$(cd "$F" && bash "$SB" --template "$T" --check 2>&1); RC=$?
+check "keep report: --check names the consumer's blocks and the template's" 'printf "%s\n" "$OUT" | grep -qx "sync-brain: keep: .github/workflows/ci.yml: consumer has: other" && printf "%s\n" "$OUT" | grep -qx "sync-brain: keep: .github/workflows/ci.yml: template has: paths"' "$OUT"
+check "keep report: a template block the consumer lacks is named" 'printf "%s\n" "$OUT" | grep -qx "sync-brain: keep: .github/workflows/ci.yml: lacks paths: would take the template default"'
+check "keep report: a consumer block the template lacks is named" 'printf "%s\n" "$OUT" | grep -qx "sync-brain: keep: .github/workflows/ci.yml: extra other: would be dropped"'
+check "keep report: an absent file is a new file, not a failure" 'printf "%s\n" "$OUT" | grep -qx "sync-brain: keep: .claude/rules/merge-gates.md: new file, created from the template" && [ "$RC" -eq 1 ]' "rc=$RC"
+check "... and --check wrote nothing" '[ "$(tree_sum "$F")" = "$BEFORE" ]'
+
+G="$TMP/consumer5"; mkdir -p "$G/.github/workflows"; git -C "$G" init -q >/dev/null
+printf '<!-- dev-brain:core:start -->\n<!-- dev-brain:core:end -->\n' > "$G/CLAUDE.md"
+printf 'name: never synced\nRE=mine\n' > "$G/.github/workflows/ci.yml"
+BEFORE=$(tree_sum "$G")
+OUT=$(cd "$G" && bash "$SB" --template "$T" 2>&1); RC=$?
+check "marker-less existing file: write mode exits 4 naming the file and its template blocks" '[ "$RC" -eq 4 ] && printf "%s\n" "$OUT" | grep -q "keep: .github/workflows/ci.yml: no keep markers; template has: paths"' "rc=$RC $OUT"
+check "... and the tree is byte-identical" '[ "$(tree_sum "$G")" = "$BEFORE" ]'
+OUT=$(cd "$G" && bash "$SB" --template "$T" --check 2>&1); RC=$?
+check "marker-less existing file: --check exits 4 (over drift) and writes nothing" '[ "$RC" -eq 4 ] && printf "%s\n" "$OUT" | grep -q "drift: .github/workflows/ci.yml" && printf "%s\n" "$OUT" | grep -qx "sync-brain: keep: .github/workflows/ci.yml: lacks paths: would take the template default" && [ "$(tree_sum "$G")" = "$BEFORE" ]' "rc=$RC"
+OUT=$(cd "$G" && bash "$SB" --template "$T" --check --force-defaults 2>&1); RC=$?
+check "--check --force-defaults: plain drift, exit 1" '[ "$RC" -eq 1 ]' "rc=$RC"
+OUT=$(cd "$G" && bash "$SB" --template "$T" --force-defaults 2>&1); RC=$?
+check "--force-defaults: proceeds with the template defaults, exit 0" '[ "$RC" -eq 0 ] && grep -q "echo template-step" "$G/.github/workflows/ci.yml" && grep -q "RE=.\\^src/." "$G/.github/workflows/ci.yml"' "rc=$RC $OUT"
+
+H="$TMP/consumer6"; mkdir -p "$H/.github/workflows"; git -C "$H" init -q >/dev/null
+printf '# no core markers\n' > "$H/CLAUDE.md"
+printf 'name: never synced\n' > "$H/.github/workflows/ci.yml"
+BEFORE=$(tree_sum "$H")
+OUT=$(cd "$H" && bash "$SB" --template "$T" --check 2>&1); RC=$?
+check "--check: core markers missing (3) wins over keep markers missing (4), both reported" '[ "$RC" -eq 3 ] && printf "%s\n" "$OUT" | grep -q "dev-brain:core:start" && printf "%s\n" "$OUT" | grep -q "no keep markers"' "rc=$RC"
+OUT=$(cd "$H" && bash "$SB" --template "$T" 2>&1); RC=$?
+check "write mode: core markers missing exits 3 before the keep check, tree byte-identical" '[ "$RC" -eq 3 ] && [ "$(tree_sum "$H")" = "$BEFORE" ]' "rc=$RC"
+
 # Guards.
+OUT=$(bash "$SB" --bogus 2>&1); RC=$?
+check "an unknown option exits 2" '[ "$RC" -eq 2 ] && printf "%s" "$OUT" | grep -q "unknown option --bogus"'
 OUT=$(bash "$SB" --help 2>&1); RC=$?
 check "--help prints the whole header comment and no code" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "Exit 0 = done" && ! printf "%s" "$OUT" | grep -qv "^#"'
 OUT=$(cd "$C" && bash "$SB" --template "$TMP/nope" 2>&1); RC=$?
