@@ -93,5 +93,39 @@ report "$H" "agents declare no hooks or mcpServers (ignored in plugin agents)" "
 H=$(grep -nE '(^|[^/:[:alnum:]])/(save|start|autoloop|autopilot|audit|verify|sync-plan|release-review|troubleshoot|find-next|progress|check-bugs|screenshot|fix|research|simplify|test|promote-lesson|compact-checkpoint)([^[:alnum:]_-]|$)' commands/*.md agents/*.md skills/*/SKILL.md skills/lessons/LESSONS.md template/CLAUDE.core.md template/.claude/rules/*.md | grep -vE 'dev-brain:|for example|IELTS|\$ARGUMENTS|/code-review|retired|mktemp|the app has a `/test`' || true)
 report "$H" "commands are referenced as /dev-brain:<name>" "a bare /<command> reference (should be /dev-brain:<name>)"
 
+# 7. CI pins are dev-brain's (user ruling 2026-12-03): action SHAs and CI-tool pins reach a
+# consumer by sync, so this repository's Dependabot keeps them fresh and the consumer's
+# dependabot.yml names neither the github-actions ecosystem nor a pip block for /.github.
+DEP=template/.github/dependabot.yml
+H=$(grep -nE '^[[:space:]]*-?[[:space:]]*package-ecosystem:[[:space:]]*"?github-actions"?' "$DEP" || true)
+report "$H" "template dependabot.yml has no github-actions ecosystem (action pins arrive by sync)" "github-actions ecosystem in the consumer's dependabot.yml"
+H=$(grep -nE '^[[:space:]]*-?[[:space:]]*directory:[[:space:]]*"?/\.github/?"?[[:space:]]*$' "$DEP" || true)
+report "$H" "template dependabot.yml has no pip block for /.github (CI-tool pins arrive by sync)" "a /.github block in the consumer's dependabot.yml"
+OWN=.github/dependabot.yml
+if [ ! -f "$OWN" ]; then
+  bad "this repository's .github/dependabot.yml exists" "missing: $OWN"
+else
+  # One block per ecosystem: print each block's lines prefixed with its ecosystem.
+  blocks() { awk '/^[[:space:]]*-[[:space:]]*package-ecosystem:/ { eco = $0; gsub(/.*package-ecosystem:[[:space:]]*|"/, "", eco) } eco != "" { print eco "\t" $0 }' "$OWN"; }
+  GA=$(blocks | awk -F'\t' '$1 == "github-actions" { print $2 }')
+  PIP=$(blocks | awk -F'\t' '$1 == "pip" { print $2 }')
+  H=""
+  printf '%s\n' "$GA" | grep -qE '"/"' || H="${H}github-actions does not cover \"/\" (.github/workflows)"$'\n'
+  printf '%s\n' "$GA" | grep -qE '"/template/\.github/workflows"' || H="${H}github-actions does not cover \"/template/.github/workflows\""$'\n'
+  printf '%s\n' "$PIP" | grep -qE 'directory:[[:space:]]*"/template/\.github"' || H="${H}no pip block for \"/template/.github\""$'\n'
+  common() {   # <name> <block lines>
+    printf '%s\n' "$2" | grep -qE 'default-days:[[:space:]]*7$' || printf '%s block has no 7-day cooldown\n' "$1"
+    printf '%s\n' "$2" | grep -qE 'target-branch:[[:space:]]*"main"' || printf '%s block does not target main\n' "$1"
+  }
+  H="$H$(common github-actions "$GA")$(common pip "$PIP")"
+  printf '%s\n' "$PIP" | grep -qE 'version-update:semver-major' || H="${H}pip block does not ignore semver-major"$'\n'
+  printf '%s\n' "$GA" | grep -qE 'version-update:semver-major' && H="${H}github-actions block ignores majors (it must not)"$'\n'
+  report "$H" "this repository's dependabot.yml: github-actions for .github/workflows and template/.github/workflows, pip for /template/.github, 7-day cooldown, main" "this repository's dependabot.yml"
+fi
+# Every remote `uses:` is a full commit SHA with a `# vX` comment; local reusable workflows (./...) are exempt.
+H=$(grep -nE '^[[:space:]]*(-[[:space:]]*)?uses:' template/.github/workflows/*.yml .github/workflows/*.yml \
+  | grep -vE 'uses:[[:space:]]*\./' | grep -vE 'uses:[[:space:]]*[^[:space:]@]+@[0-9a-f]{40}[[:space:]]+#[[:space:]]*v[0-9]' || true)
+report "$H" "every uses: in template/.github/workflows and .github/workflows is a 40-hex SHA with a # vX comment" "uses: not pinned to a SHA with a version comment"
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
