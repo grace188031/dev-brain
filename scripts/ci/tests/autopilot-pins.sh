@@ -368,7 +368,7 @@ if [ "$N_ALLOW" = 1 ] && [ "$N_DENY" = 1 ] && [ -n "$LIVE_ALLOW" ] && [ -n "$LIV
            plan_sync/ops/scripts/x.py plan_sync/SECURITY.md plan_sync/docs-impact.json plan_sync/board.config.json \
            plan_sync/OTHER.md CLAUDE.md frontend/CLAUDE.md .claude/commands/x.md .claude/rules/ci.md .claude/guard.conf \
            .claude/settings.json .github/workflows/ci.yml scripts/ci/x.sh \
-           scripts/release/release_tag.py backend/apps/python-api/app/models/item.py frontend/app/middleware.ts \
+           scripts/release/release_tag.py scripts/release/release.config.json backend/apps/python-api/app/models/item.py frontend/app/middleware.ts \
            frontend/app/lib/auth.ts frontend/app/prisma/schema.prisma frontend/app/package.json frontend/app/pnpm-lock.yaml \
            backend/apps/python-api/pyproject.toml backend/apps/python-api/uv.lock backend/apps/python-api/app/routes/item.py \
            frontend/app/app/api/checkout/route.ts frontend/app/lib/x.ts frontend/app/hooks/useRecorder.ts \

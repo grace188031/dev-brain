@@ -11,6 +11,7 @@ for the forbidden literals.
 |---|---|---|
 | Protected, default and integration branches, release tags, locked files, review label, PR caps, required CI rows, stop-hook components | `.claude/guard.conf` | hooks: `guard_load_conf`; prose: name the key |
 | The plan.json files, board options, generator inputs (schema file, API app dir, generated docs) | `plan_sync/board.config.json` | Python tools: `load_config()`; prose: name the key |
+| Release components (their paths and version files), the changelog, the review record, the Dependabot manifests and lockfiles | `scripts/release/release.config.json` | the plugin's `scripts/release/*.py` (`release_config.load()`; keys in `scripts/release/release_config.py`; branches from `.claude/guard.conf`) |
 | Docs that owe an update per path | `plan_sync/docs-impact.json` | consumer CI (`pr-body-check`) and `/dev-brain:save` |
 | Workflows, always-on rules (`merge-gates.md`, `consoles.md`), the CLAUDE.md core | the consumer repo, refreshed by `scripts/ci/sync-brain.sh` | not read by the plugin |
 
@@ -66,12 +67,18 @@ convention, not an app path, and `app-template` ships it.
 - The schema and templates are the plugin's: `Path(__file__).resolve().parent.parent / "skills" / "plan-templates"`.
 - Tests live in `scripts/tests/`, build throwaway consumer repos under a temp dir with their own
   `board.config.json`, and run with `python3 -m unittest discover -s scripts/tests`.
+- The release scripts follow the same rules with their own config: `--config` defaults to
+  `<root>/scripts/release/release.config.json` (read by `scripts/release/release_config.py`, a
+  missing file or key is exit 2 naming it), the branch names come from the consumer's
+  `.claude/guard.conf`, and their tests (`scripts/release/tests/`, `python3 -m unittest discover
+  -s scripts/release/tests`) build throwaway consumers with their own config, guard.conf and a stub `gh`.
 
 ## Checks before a PR
 
 ```
 bash hooks/tests/run-all.sh
 python3 -m unittest discover -s scripts/tests
+python3 -m unittest discover -s scripts/release/tests
 python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer      # TOTAL 0
 for t in scripts/ci/tests/*.sh template/.github/scripts/test-*.sh template/.github/scripts/tests/*.sh; do bash "$t"; done
 shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh

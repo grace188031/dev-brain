@@ -1,0 +1,74 @@
+# Dependabot version updates for dev-brain's own CI pins.
+#
+# dev-brain owns the CI pins (user ruling 2026-12-03): every action SHA in the
+# workflows and every CI-tool pin in template/.github/requirements-ci.txt reaches
+# a consumer by sync (scripts/ci/sync-brain.sh), so Dependabot keeps them fresh
+# HERE, not in each consumer. A consumer's dependabot.yml has no github-actions
+# ecosystem and no pip block for /.github; a bump reaches it as: this repo's
+# Dependabot PR -> a dev-brain release -> the consumer bumps its plugin pin and
+# runs sync-brain.
+#
+# Branch policy: this repository has no integration branch, so every block
+# targets `main`, the default branch. Security-update PRs open against `main`
+# too.
+#
+# Policy (the same as the consumer's 2026-11-09 Dependabot policy in
+# template/.claude/rules/merge-gates.md, adapted to this repo):
+# - version updates wait out a 7-day `cooldown`; security updates are not
+#   delayed (`cooldown` applies to version updates only);
+# - minor and patch come as one grouped PR per ecosystem;
+# - pip ignores `version-update:semver-major`: a major is a migration, not a
+#   bump. `update-types` filters version updates only, so a security update
+#   that needs a major still opens;
+# - GitHub Actions majors are NOT ignored: actions ship runtime moves
+#   (Node 20 -> 24) as majors, so ignoring them hides an end-of-life. All
+#   actions come as ONE grouped PR. Green CI is necessary, not sufficient:
+#   read each major's release notes before the merge (the template workflows
+#   do not run in this repository; consumers run them after the re-sync).
+# Dependabot reads this file from `main` only.
+version: 2
+updates:
+  # GitHub Actions used by this repo's own workflows ("/" = .github/workflows)
+  # and by the workflows sync-brain ships (a non-root directory makes the
+  # github-actions updater scan the *.yml files in that directory).
+  - package-ecosystem: "github-actions"
+    directories:
+      - "/"
+      - "/template/.github/workflows"
+    target-branch: "main"
+    # 7-day cooldown: a release must be a week old before a version-update PR
+    # offers it (compromised releases are usually pulled within hours or days).
+    # Security updates are not delayed.
+    cooldown:
+      default-days: 7
+    # Majors are NOT ignored here (see the header): all actions, majors
+    # included, go in ONE grouped PR whose release notes are read before merge.
+    groups:
+      actions:
+        patterns: ["*"]
+    schedule:
+      interval: "weekly"
+
+  # CI-only tool pins in template/.github/requirements-ci.txt (semgrep for the
+  # reusable semgrep.yml). Plain `pip` is right here: the file is an exact-pin
+  # requirements list with no lockfile.
+  - package-ecosystem: "pip"
+    directory: "/template/.github"
+    target-branch: "main"
+    # Routine major-version PRs are migrations, not bumps: ignored here.
+    # update-types filters version updates only, so security updates still open.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    # 7-day cooldown: a release must be a week old before a version-update PR
+    # offers it (compromised releases are usually pulled within hours or days).
+    # Security updates are not delayed.
+    cooldown:
+      default-days: 7
+    schedule:
+      interval: "weekly"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
