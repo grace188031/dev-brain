@@ -215,6 +215,15 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
   check "a project's own locked case survives a sync and runs" \
     'grep -q "extra/own-locked.txt" "$R/$TDC" && [ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "^PASS  project locked: extra/own-locked.txt "' \
     "rc=$RC $(printf '%s' "$OUT" | grep -E '^FAIL|own-locked' | head -3)"
+  # A project with no cases of its own empties the block: the variables are then unset, and
+  # the self-test (set -u) must still run its other cases and pass, not abort.
+  awk '/sync-brain:keep project-locked-cases/ { print; skip = 1; next } /sync-brain:end project-locked-cases/ { skip = 0 } !skip' \
+    "$R/$TDC" > "$TMP/tdc" && cat "$TMP/tdc" > "$R/$TDC"
+  (cd "$R" && bash "$SB" >/dev/null 2>&1)
+  OUT=$(bash "$R/$TDC" 2>&1); RC=$?
+  check "an emptied project-locked-cases block survives a sync and the self-test still passes" \
+    '! grep -q "^PROJECT_" "$R/$TDC" && [ "$RC" -eq 0 ] && ! printf "%s" "$OUT" | grep -q "unbound variable"' \
+    "rc=$RC $(printf '%s' "$OUT" | grep -E '^FAIL|unbound' | head -3)"
 fi
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
