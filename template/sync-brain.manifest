@@ -11,7 +11,10 @@
 # consumer's lines between the markers are preserved (<name> is [a-z0-9-]+ and
 # unique within a file). A block the consumer's copy lacks takes the template's
 # default. Everything outside a keep block is overwritten on every sync, so a
-# project-specific value belongs inside one, never beside it.
+# project-specific value belongs inside one, never beside it. An existing
+# consumer file with no keep markers at all (never synced) stops the sync with
+# exit 4 before any write, unless --force-defaults is given; `--check` lists,
+# per file, the blocks each side has and what a sync would default or drop.
 #
 # CLAUDE.core.md is NOT listed: sync-brain handles it separately (it is
 # merged into the consumer's CLAUDE.md, not copied as a file).

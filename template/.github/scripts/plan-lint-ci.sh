@@ -23,7 +23,7 @@
 # Then it runs, against THIS checkout:
 #   guards: this repository's .claude/guard.conf validated by the pinned
 #           plugin (hooks/tests/check-conf.sh), the plugin's hook self-tests
-#           (hooks/tests/run-all.sh) and the command pins
+#           (hooks/tests/run-all.sh, unless DEV_BRAIN_HOOK_SUITE=skip) and the command pins
 #           (scripts/ci/tests/autopilot-pins.sh with CONSUMER_ROOT=.)
 #   plans:  plan_lint.py over every plan in plan_sync/board.config.json, and
 #           the doc generators' --check / --offline-check when the config
@@ -43,7 +43,14 @@
 # source check derives its expectations from the URL); DEV_BRAIN_BRANCH the
 # provenance branch (main); DEV_BRAIN_SETTINGS the settings file;
 # DEV_BRAIN_FETCH_TRIES / DEV_BRAIN_FETCH_BACKOFF the retry count and the
-# backoff unit in seconds. The script leaves no trace on the machine: no
+# backoff unit in seconds; DEV_BRAIN_HOOK_SUITE whether `guards` runs the
+# plugin's hook suite (hooks/tests/run-all.sh): `run` (the default, also when
+# unset or empty) or `skip`. That suite tests the pinned commit against its
+# own fixtures, which dev-brain's CI already certified, so in a consumer it
+# says something new only when the pin moves: locked-core.yml passes `skip`
+# unless the PR changes .claude/settings.json. `skip` prints one notice line;
+# check-conf and the command pins always run; any other value is a usage
+# error (exit 2), never a silent skip. The script leaves no trace on the machine: no
 # global git config (a missing identity is supplied through GIT_AUTHOR_* /
 # GIT_COMMITTER_* for the hook self-tests' throwaway commits), and chmod only
 # inside its own temporary clone, never on a DEV_BRAIN_ROOT checkout.
@@ -54,6 +61,8 @@ set -uo pipefail
 
 MODE=${1:-all}
 case $MODE in fetch|guards|plans|all) ;; *) echo "usage: plan-lint-ci.sh [fetch|guards|plans|all]" >&2; exit 2 ;; esac
+HOOK_SUITE=${DEV_BRAIN_HOOK_SUITE:-run}
+case $HOOK_SUITE in run|skip) ;; *) echo "::error::DEV_BRAIN_HOOK_SUITE must be run or skip (got '$HOOK_SUITE')." >&2; exit 2 ;; esac
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 CONFIG="$ROOT/plan_sync/board.config.json"
 SETTINGS=${DEV_BRAIN_SETTINGS:-$ROOT/.claude/settings.json}
@@ -157,8 +166,12 @@ if [ "$MODE" = guards ] || [ "$MODE" = all ]; then
   # and the full hook suite takes minutes.
   echo "== this repository's .claude/guard.conf, read by the pinned plugin"
   bash "$PLUGIN/hooks/tests/check-conf.sh" "$ROOT" || { echo "::error::.claude/guard.conf is not valid for the pinned plugin; fix it before the hook self-tests run."; exit 1; }
-  echo "== dev-brain hook self-tests"
-  bash "$PLUGIN/hooks/tests/run-all.sh" || { echo "::error::the pinned plugin's hook self-tests failed."; rc=1; }
+  if [ "$HOOK_SUITE" = skip ]; then
+    echo "::notice::dev-brain hook self-tests skipped (DEV_BRAIN_HOOK_SUITE=skip): the plugin pin did not change, and dev-brain's own CI certified the pinned commit's hook suite; check-conf and the command pins still run."
+  else
+    echo "== dev-brain hook self-tests"
+    bash "$PLUGIN/hooks/tests/run-all.sh" || { echo "::error::the pinned plugin's hook self-tests failed."; rc=1; }
+  fi
   echo "== command pins against this repository"
   CONSUMER_ROOT="$ROOT" bash "$PLUGIN/scripts/ci/tests/autopilot-pins.sh" || { echo "::error::the command pins failed."; rc=1; }
 fi

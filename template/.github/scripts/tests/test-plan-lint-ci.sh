@@ -24,8 +24,13 @@
 # hooks/tests/run-all.sh (STUB_HOOK_FAIL=1 makes it red), so the real suite
 # runs once per guarded PR, in `plan-lint-ci.sh guards` (a consumer) or the
 # Hook self-tests job (dev-brain), never twice.
+#
+# DEV_BRAIN_HOOK_SUITE is set by locked-core.yml for the Guard self-tests step
+# this file runs in ("skip" unless the pin changed), so it is cleared here once
+# for every invocation; the cases that test it set it themselves.
 # shellcheck disable=SC2016  # check expressions are eval'd later
 set -u
+unset DEV_BRAIN_HOOK_SUITE
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 SCRIPT="$HERE/../plan-lint-ci.sh"
 SELF_PLUGIN=$(cd "$HERE/../../../.." 2>/dev/null && pwd -P)
@@ -53,7 +58,8 @@ WORK="$TMP/work"; mkdir -p "$WORK"
 # Tracked and untracked (not ignored) files, so a change under test is in the stand-in too.
 (cd "$PLUGIN" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - 2>/dev/null) | (cd "$WORK" && tar -xf -)
 # The stub hook suite (see the header): a summary line like the real one.
-printf '#!/usr/bin/env bash\n# stand-in for the self-test; the real suite runs in plan-lint-ci.sh guards\necho "SUMMARY stub pass=1 fail=${STUB_HOOK_FAIL:-0}"\necho "TOTAL pass=1 fail=${STUB_HOOK_FAIL:-0}"\n[ "${STUB_HOOK_FAIL:-0}" = 0 ]\n' > "$WORK/hooks/tests/run-all.sh"
+# STUB_HOOK_MARK=<file>: the stub creates it, so a case can prove the suite was (not) invoked.
+printf '#!/usr/bin/env bash\n# stand-in for the self-test; the real suite runs in plan-lint-ci.sh guards\n[ -z "${STUB_HOOK_MARK:-}" ] || : > "$STUB_HOOK_MARK"\necho "SUMMARY stub pass=1 fail=${STUB_HOOK_FAIL:-0}"\necho "TOTAL pass=1 fail=${STUB_HOOK_FAIL:-0}"\n[ "${STUB_HOOK_FAIL:-0}" = 0 ]\n' > "$WORK/hooks/tests/run-all.sh"
 chmod +x "$WORK/hooks/tests/run-all.sh"
 g -C "$WORK" init -q -b main && g -C "$WORK" add -A && g -C "$WORK" commit -q -m plugin-old
 OLD_PIN=$(g -C "$WORK" rev-parse HEAD)
@@ -103,6 +109,33 @@ check "guards: check-conf, the hook self-tests and the command pins run from the
 check "guards leaves no global git identity behind" '[ ! -f "$TMP/home/.gitconfig" ]'
 OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV STUB_HOOK_FAIL=1 HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" guards 2>&1); RC=$?
 check "guards: a red hook suite is RED, and the command pins still run after it" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "hook self-tests failed" && printf "%s" "$OUT" | grep -q "SUMMARY autopilot-pins.sh"' "$(printf '%s' "$OUT" | grep -E 'error' | head -3)"
+
+echo "## DEV_BRAIN_HOOK_SUITE: the hook suite only when the pin changes"
+MARK="$TMP/hook-suite-ran"
+# hs <value|-> : guards with DEV_BRAIN_HOOK_SUITE=<value> ("-" = unset); MARKED=yes when the stub suite ran.
+hs() {
+  rm -f "$MARK"
+  if [ "$1" = - ]; then
+    OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV -u DEV_BRAIN_HOOK_SUITE STUB_HOOK_MARK="$MARK" HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" guards 2>&1); RC=$?
+  else
+    OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV DEV_BRAIN_HOOK_SUITE="$1" STUB_HOOK_MARK="$MARK" HOME="$TMP/home" DEV_BRAIN_URL="$BARE" DEV_BRAIN_FETCH_BACKOFF=0 bash "$SCRIPT" guards 2>&1); RC=$?
+  fi
+  if [ -f "$MARK" ]; then MARKED=yes; else MARKED=no; fi
+}
+hs skip
+check "guards, DEV_BRAIN_HOOK_SUITE=skip: the hook suite (run-all.sh) is not invoked" '[ "$RC" -eq 0 ] && [ "$MARKED" = no ] && ! printf "%s" "$OUT" | grep -q "TOTAL pass="' "marked=$MARKED $(printf '%s' "$OUT" | grep -E 'TOTAL|error' | head -2)"
+check "guards, DEV_BRAIN_HOOK_SUITE=skip: check-conf and the command pins still run" '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "check-conf: OK" && printf "%s" "$OUT" | grep -q "SUMMARY autopilot-pins.sh"' "$(printf '%s' "$OUT" | grep -E 'FAIL|error' | head -3)"
+check "guards, DEV_BRAIN_HOOK_SUITE=skip: one notice line says the suite was skipped and why" '[ "$(printf "%s\n" "$OUT" | grep -c "^::notice::dev-brain hook self-tests skipped (DEV_BRAIN_HOOK_SUITE=skip)")" -eq 1 ] && printf "%s" "$OUT" | grep -q "pin did not change"' "$(printf '%s' "$OUT" | grep -i notice | head -2)"
+printf '# empty\n' > "$C/.claude/guard.conf"
+hs skip
+check "guards, DEV_BRAIN_HOOK_SUITE=skip: an invalid guard.conf is still RED (check-conf always runs)" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "GUARD_EXPECTED_ROW is unset"'
+cp "$PLUGIN/hooks/guard.conf.example" "$C/.claude/guard.conf"
+hs -
+check "guards, DEV_BRAIN_HOOK_SUITE unset (the default): the hook suite runs" '[ "$RC" -eq 0 ] && [ "$MARKED" = yes ] && printf "%s" "$OUT" | grep -q "TOTAL pass=" && ! printf "%s" "$OUT" | grep -q "hook self-tests skipped"' "marked=$MARKED"
+hs run
+check "guards, DEV_BRAIN_HOOK_SUITE=run: the hook suite runs" '[ "$RC" -eq 0 ] && [ "$MARKED" = yes ]' "marked=$MARKED"
+hs skpi
+check "guards, an unknown DEV_BRAIN_HOOK_SUITE value is a usage error before any fetch (never a silent skip)" '[ "$RC" -eq 2 ] && [ "$MARKED" = no ] && printf "%s" "$OUT" | grep -q "DEV_BRAIN_HOOK_SUITE" && ! printf "%s" "$OUT" | grep -q "fetching"' "$(printf '%s' "$OUT" | head -2)"
 
 echo "## fetch mode: one fetch per job"
 ENVF="$TMP/github.env"; : > "$ENVF"
