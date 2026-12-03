@@ -48,11 +48,13 @@ Reviews are cheap → deep. Use the lowest tier that covers the risk:
 
 | Agent | Purpose | Used By |
 |-------|---------|---------|
-| **schema-guard** | 3-layer schema validation (the schema source of truth vs its runtime mirror vs the live database; the `schema` skill) | `/dev-brain:audit`, `/dev-brain:sync-plan`, `/dev-brain:start`, `/dev-brain:autoloop` |
+| **schema-guard** | 3-layer schema validation (the schema source of truth vs its runtime mirror vs the live database; the `schema` skill); the project's own `.claude/agents/schema-guard.md` wins where it exists (below) | `/dev-brain:audit`, `/dev-brain:sync-plan`, `/dev-brain:start`, `/dev-brain:autoloop` |
 | **security-reviewer** | OWASP security audit (auth bypass, injection, ownership and tenant isolation, secrets) | `/dev-brain:audit`, `/dev-brain:save`, `/simplify`, every merge gate |
 | **autopilot-task** | One unattended task in its own worktree: failing test first, implement, `/dev-brain:verify`; never merges | `/dev-brain:autopilot` |
 
 These agents come from the dev-brain plugin (its `agents/` directory), not from the project's `.claude/agents/`. They use specialized prompts and tool restrictions (schema-guard is read-only, security-reviewer is report-only). A project's own agents live in `.claude/agents/` beside them.
+
+One exception (IELTS #1992 review J1): the plugin's schema-guard has Read, Grep and Glob only, so it cannot reach the live database. When the project defines `.claude/agents/schema-guard.md` (for example one with a read-only database MCP server), every command that runs a schema check launches it (`subagent_type=schema-guard`) instead of the plugin's (`subagent_type=dev-brain:schema-guard`); when the plugin's agent ran, the report says the live-database layer was not checked unless the agent states it was. Each command carries this check itself. security-reviewer and autopilot-task are always the plugin's: the merge gate must not be replaceable by a project file, so a `.claude/agents/security-reviewer.md` or `.claude/agents/autopilot-task.md` is never launched in their place.
 
 ## Git & Branching
 

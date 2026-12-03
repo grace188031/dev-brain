@@ -43,7 +43,8 @@ in `.claude/guard.conf`; the component's directory and gates are `GUARD_STOP_<na
   comment line directly above the statement).
 
 Agent triggers:
-- Modifying a schema mirror or the schema source of truth: run the `schema-guard` agent.
+- Modifying a schema mirror or the schema source of truth: run the `schema-guard` agent (the project's
+  `.claude/agents/schema-guard.md` when it exists, otherwise `dev-brain:schema-guard`, which has no database access).
 - Modifying auth routes, payment routes or the auth module: run the `security-reviewer` agent.
 
 Provider selection: a vendor SDK lives behind an adapter selected by a `*_PROVIDER` setting, with

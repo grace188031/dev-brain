@@ -159,7 +159,7 @@ Launch these checks in parallel since both are read-only and independent:
 
 From the story md's `## Files Likely Touched`, determine the appropriate subagent:
 
-**If Files Likely Touched includes any `models/` paths** (the schema mirrors; `GUARD_LOCKED_PATHS_ERE` in `.claude/guard.conf` names the locked ones) → launch a **schema-guard** agent (Agent tool, subagent_type=dev-brain:schema-guard) to verify current schema consistency before making changes to model files.
+**If Files Likely Touched includes any `models/` paths** (the schema mirrors; `GUARD_LOCKED_PATHS_ERE` in `.claude/guard.conf` names the locked ones) → launch a **schema-guard** agent (Agent tool) to verify current schema consistency before making changes to model files: when `.claude/agents/schema-guard.md` exists at the repo root, launch the project's own agent (subagent_type=schema-guard), otherwise the plugin's (subagent_type=dev-brain:schema-guard), which reads files only; when the plugin's agent ran, the report says the live-database layer was not checked unless the agent states it was.
 
 Prompt:
 "Verify schema parity for tables related to these model files: {model_files_from_files_likely_touched}. Compare the schema source of truth, its ORM mirrors, and the live database. Report any existing mismatches that could affect this story's implementation."

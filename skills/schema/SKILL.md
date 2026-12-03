@@ -30,7 +30,8 @@ story doc):
 3. **Mirror**: update the corresponding mirror model (locked: approval file).
 4. **Verify parity**: column names, types, nullability, defaults and constraints match between
    owner and mirror; the `schema-guard` agent does the three-way compare (owner, mirror, live
-   database when a read-only database MCP server is configured).
+   database when a read-only database MCP server is configured). The live layer needs the project's
+   own `.claude/agents/schema-guard.md`; the plugin's `dev-brain:schema-guard` reads files only.
 5. **Never** a second migration tool (no Alembic next to Prisma): the owner owns all migrations.
 6. **Regenerate the docs**: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/docs/prisma_to_mermaid.py`
    and commit `plan_sync/DATABASE.md` (its ER diagram and enum tables are generated between

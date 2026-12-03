@@ -100,7 +100,7 @@ echo "{component}" > .claude/.autoloop-scope
 **Skip if `/dev-brain:start` was already run for this story** (check: does the current branch name contain the story ID being started? If yes, display "Pre-checks already completed during /dev-brain:start" and skip).
 
 Otherwise, run the same pre-checks as `/dev-brain:start` Step 6b+c:
-- **Schema Pre-Check** (if the story md's `## Files Likely Touched` includes `models/` paths): Launch **schema-guard** agent (subagent_type=dev-brain:schema-guard) to verify current schema parity before making model changes
+- **Schema Pre-Check** (if the story md's `## Files Likely Touched` includes `models/` paths): Launch **schema-guard** agent to verify current schema parity before making model changes: when `.claude/agents/schema-guard.md` exists at the repo root, launch the project's own agent (subagent_type=schema-guard), otherwise the plugin's (subagent_type=dev-brain:schema-guard), which reads files only; when the plugin's agent ran, the report says the live-database layer was not checked unless the agent states it was
 - **Architecture Pre-Check**: Use Explore subagent to verify story plan against architecture docs (API_CONTRACT.md, DATABASE.md, ARCHITECTURE.md, FLOWCHART.md, the project's domain doc as relevant)
 - **Bug Scan**: Grep bug reports for filenames in the story md's `## Files Likely Touched`
 
