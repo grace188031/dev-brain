@@ -62,7 +62,7 @@ Use glob pattern: `**/story-{epic}-{seq}*.md`
 
 If no file matches but the story exists in plan.json, create it now from
 `${CLAUDE_PLUGIN_ROOT}/skills/plan-templates/STORY_TEMPLATE.md` at the path the entry's `file` field names (or
-`stories/story-{epic}-{seq}-{slug}.md`), filled from the plan.json `title`, `priority`,
+`<plan dir>/stories/story-{epic}-{seq}-{slug}.md`), filled from the plan.json `title`, `priority`,
 `storyPoints` and `dependencies`; plan.json is an index in every plan (story-56-4), so the Goal,
 the ACs and the files come from the user, never from plan.json. Then read it as usual.
 Step 7 sets its status.
@@ -205,7 +205,7 @@ Check for documented bugs that mention files this story will touch.
 
 ## Step 7: Update Story Status
 
-Set the story to `In Progress` in BOTH places, in the same commit (STORY_TEMPLATE.md sections A and C):
+Set the story to `In Progress` in BOTH places, in the same commit (`${CLAUDE_PLUGIN_ROOT}/skills/plan-templates/STORY_TEMPLATE.md` sections A and C):
 
 1. The story's markdown file: first word of the `Status:` line becomes `In Progress` (legacy `Active`
    and `To Do` are migrated, not reused).

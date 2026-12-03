@@ -109,8 +109,8 @@ Since story-58-1 the status flip rides in the PR itself: it becomes true when
 the PR merges, and nothing writes to `staging` afterwards (the hooks deny a push
 to `staging` and `gh api` writes to `repos/*/contents/*` and `repos/*/git/*`).
 `/dev-brain:autopilot` (story-58-2) follows the same rule. Skip this step when no story
-ID was detected in Step 1. A bug branch sets `Fixed` (BUG_TEMPLATE.md section
-A) through `/dev-brain:troubleshoot` Phase 8 instead.
+ID was detected in Step 1. A bug branch sets `Fixed` (`${CLAUDE_PLUGIN_ROOT}/skills/plan-templates/BUG_TEMPLATE.md`
+section A) through `/dev-brain:troubleshoot` Phase 8 instead.
 
 Find the files as in Step 10a, then edit them with the Edit tool (or the
 snippet below) and stage them in Step 4 with the rest of the change:

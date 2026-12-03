@@ -24,7 +24,7 @@ import json, os, re, glob
 from collections import Counter
 
 # Terminal statuses — stories in these states are NOT actionable and must be excluded
-# from the candidate queue. Vocabulary: the plugin's skills/plan-templates/STORY_TEMPLATE.md
+# from the candidate queue. Vocabulary: ${CLAUDE_PLUGIN_ROOT}/skills/plan-templates/STORY_TEMPLATE.md
 # section A (Done, Deferred, Superseded, Removed are terminal); Killed, Cancelled and Wontfix
 # are legacy tokens kept terminal until story-56-2 migrates them. Draft, Planned, To Do,
 # In Progress, Active and Blocked are all non-terminal.
@@ -116,7 +116,8 @@ for comp, plan in plans.items():
 
 # Build done set as (component, sid) tuples for accurate dep resolution
 done_keys = {(comp, sid) for (comp, sid), info in all_stories.items() if info["status"] == "Done"}
-# A bug dependency is met once the bug is Fixed or Documented (BUG_TEMPLATE.md section A)
+# A bug dependency is met once the bug is Fixed or Documented
+# (${CLAUDE_PLUGIN_ROOT}/skills/plan-templates/BUG_TEMPLATE.md section A)
 for comp, plan in plans.items():
     done_keys |= {(comp, b["id"]) for b in plan.get("bugs", []) if b.get("status") in ("Fixed", "Documented")}
 # Flat set fallback for unqualified deps that don't specify a component. It is used only when the
