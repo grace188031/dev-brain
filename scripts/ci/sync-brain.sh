@@ -17,8 +17,9 @@
 #
 # CLAUDE.md: the content between <!-- dev-brain:core:start --> and
 # <!-- dev-brain:core:end --> is replaced by template/CLAUDE.core.md. Without
-# both markers the file is left alone and the script exits 3 with the lines
-# to add, so a project's own sections are never overwritten.
+# both markers the script exits 3 with the lines to add BEFORE it writes any
+# file (in --check mode after printing the drift lines), so a project's own
+# sections and files are never overwritten.
 #
 # Prints a unified diff for every file it changes (for the PR body), then one
 # summary line. Running it twice is a no-op ("sync-brain: no changes").
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
     --check) CHECK=yes; shift ;;
     --root) ROOT=$2; shift 2 ;;
     --template) TEMPLATE=$2; shift 2 ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { print }' "$0"; exit 0 ;;
     *) echo "sync-brain: unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -113,6 +114,20 @@ apply() {
   CHANGED=$((CHANGED + 1))
 }
 
+# ── pre-check: the CLAUDE.md core markers, before anything is written ──
+CORE="$TEMPLATE/CLAUDE.core.md"
+CM="$ROOT/CLAUDE.md"
+START='<!-- dev-brain:core:start -->'; END='<!-- dev-brain:core:end -->'
+MARKERS=ok
+if [ -f "$CORE" ]; then
+  if [ ! -f "$CM" ] || ! grep -qF "$START" "$CM" || ! grep -qF "$END" "$CM"; then MARKERS=missing; fi
+fi
+markers_msg() {
+  echo "sync-brain: CLAUDE.md has no dev-brain core markers; add these two lines where the shared core should go and run again:" >&2
+  printf '  %s\n  %s\n' "$START" "$END" >&2
+}
+if [ "$MARKERS" = missing ] && [ "$CHECK" = no ]; then markers_msg; exit 3; fi
+
 # ── the manifest ──
 while IFS= read -r rel; do
   rel=${rel%%#*}; rel=$(printf '%s' "$rel" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
@@ -124,15 +139,11 @@ while IFS= read -r rel; do
 done < "$TEMPLATE/sync-brain.manifest"
 
 # ── CLAUDE.md core ──
-CORE="$TEMPLATE/CLAUDE.core.md"
+if [ "$MARKERS" = missing ]; then
+  # Only reached in --check mode: the drift lines above are printed first.
+  markers_msg; exit 3
+fi
 if [ -f "$CORE" ]; then
-  CM="$ROOT/CLAUDE.md"
-  START='<!-- dev-brain:core:start -->'; END='<!-- dev-brain:core:end -->'
-  if [ ! -f "$CM" ] || ! grep -qF "$START" "$CM" || ! grep -qF "$END" "$CM"; then
-    echo "sync-brain: CLAUDE.md has no dev-brain core markers; add these two lines where the shared core should go and run again:" >&2
-    printf '  %s\n  %s\n' "$START" "$END" >&2
-    exit 3
-  fi
   awk -v start="$START" -v end="$END" -v core="$CORE" '
     $0 == start { print; while ((getline line < core) > 0) print line; close(core); skip = 1; next }
     $0 == end { skip = 0 }
