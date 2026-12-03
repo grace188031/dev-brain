@@ -24,10 +24,16 @@ project's `.claude/rules/merge-gates.md` (refreshed by sync-brain); plan_lint in
   from the pinned dev-brain version; the pin is the source of truth. Project values live inside
   `# sync-brain:keep <name>` blocks, which the refresh preserves; an edit outside a keep block is
   made in dev-brain's `template/` and bumped into each consumer.
-- Every `uses:` is pinned by full commit SHA with a `# vX.Y.Z` trailing comment; Dependabot
-  `github-actions` keeps the pins fresh. CI-only tools are exact-pinned in
-  `.github/requirements-ci.txt` (Dependabot `pip` block for `/.github`), never inline in a `run:`
-  line, where no Dependabot ecosystem sees them.
+- Every `uses:` is pinned by full commit SHA with a `# vX.Y.Z` trailing comment. CI-only tools
+  are exact-pinned in `.github/requirements-ci.txt`, never inline in a `run:` line, where no
+  Dependabot ecosystem sees them.
+- dev-brain owns the action SHAs and the CI-tool pins (user ruling 2026-12-03): they arrive by
+  sync, and dev-brain's own `.github/dependabot.yml` (`github-actions` over `.github/workflows`
+  and `template/.github/workflows`, `pip` over `template/.github`) keeps them fresh. A consumer's
+  `dependabot.yml` has no `github-actions` ecosystem and no `pip` block for `/.github`, and a
+  consumer never bumps those pins by hand (the next refresh overwrites it). A bump reaches a
+  consumer as: dev-brain Dependabot PR -> dev-brain release -> the consumer bumps its plugin pin
+  in `.claude/settings.json` and runs sync-brain.
 - Semgrep is ONE reusable workflow, `.github/workflows/semgrep.yml`, called with `target`, `packs`
   and `advisory`; edit the scan there, never copy it back into a caller. It runs
   `semgrep scan ... --metrics=off` (CE, no app token). It is NOT offline: the rule packs are
