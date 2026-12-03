@@ -127,5 +127,121 @@ H=$(grep -nE '^[[:space:]]*(-[[:space:]]*)?uses:' template/.github/workflows/*.y
   | grep -vE 'uses:[[:space:]]*\./' | grep -vE 'uses:[[:space:]]*[^[:space:]@]+@[0-9a-f]{40}[[:space:]]+#[[:space:]]*v[0-9]' || true)
 report "$H" "every uses: in template/.github/workflows and .github/workflows is a 40-hex SHA with a # vX comment" "uses: not pinned to a SHA with a version comment"
 
+# 8. the template Locked Core workflow's Guard self-tests job: fetch only when a step needs
+# it, the hook suite only on a pin change, the project's keep blocks in place.
+LC=template/.github/workflows/locked-core.yml
+# step_block <id>: the lines of the step whose `id:` is <id> (from its `- name:` to the next step).
+step_block() {
+  awk -v id="$1" '
+    /^      - name:/ { if (hit) exit; buf = "" }
+    /^  [a-z-]+:$/ && buf != "" { if (hit) exit; buf = "" }
+    { buf = buf $0 "\n" }
+    $0 ~ "^        id: " id "$" { hit = 1 }
+    END { if (hit) printf "%s", buf }' "$LC"
+}
+line_no() { grep -nE -- "$1" "$LC" | head -1 | cut -d: -f1; }
+DECIDE=$(step_block decide); FETCH=$(step_block fetch); GUARDS=$(step_block guards); REPORT=$(step_block report)
+if [ -n "$DECIDE" ] && [ "$(line_no 'id: checkout$')" -lt "$(line_no 'id: decide$')" ] && [ "$(line_no 'id: decide$')" -lt "$(line_no 'id: fetch$')" ] \
+   && ! grep -vE '^[[:space:]]*#' <<< "$DECIDE" | grep -qE 'bash |sh |python3? |node |\.sh|\.py'; then
+  ok "locked-core.yml: a decide step runs after checkout and before the fetch, as inline shell only (no project script)"
+else bad "locked-core.yml: no decide step between checkout and fetch, or it runs a script" "$(grep -nE 'id: (checkout|decide|fetch)$' "$LC")"; fi
+if grep -qE "^        if: .*steps\.decide\.outputs\.plans == 'true'.*steps\.decide\.outputs\.guards == 'true'" <<< "$FETCH" && ! grep -E '^        if:' <<< "$FETCH" | grep -qE 'always\(\)|cancelled\(\)|failure\(\)'; then
+  ok "locked-core.yml: the fetch step runs only when decide says plans or guards will run (and never after a failed decide)"
+else bad "locked-core.yml: the fetch step's if: does not read the decide outputs" "$(grep -n 'if:' <<< "$FETCH")"; fi
+H=""
+for s in plans guards; do
+  B=$(step_block "$s")
+  grep -qE "^        if: always\(\) && steps\.fetch\.outcome == 'success' && steps\.decide\.outputs\.$s == 'true'$" <<< "$B" || H="$H$s: $(grep 'if:' <<< "$B")"$'\n'
+done
+report "$H" "locked-core.yml: Plan lint and Guard self-tests run when wanted AND the fetch succeeded, each despite the other's failure (always())" "locked-core.yml: a plans/guards if: lost always(), the fetch outcome or the decide output"
+if grep -qE '^          DEV_BRAIN_HOOK_SUITE: \$\{\{ steps\.decide\.outputs\.pin == '\''true'\'' && '\''run'\'' \|\| '\''skip'\'' \}\}$' <<< "$GUARDS"; then
+  ok "locked-core.yml: the guards step sets DEV_BRAIN_HOOK_SUITE (run only when the pin changed)"
+else bad "locked-core.yml: the guards step does not set DEV_BRAIN_HOOK_SUITE from the pin output" "$(grep -n 'DEV_BRAIN_HOOK_SUITE' "$LC")"; fi
+H=""
+for k in pr-branches plan-lint-paths guard-tests guard-extra-steps locked-re; do
+  o=$(grep -cE "# sync-brain:keep $k$" "$LC"); e=$(grep -cE "# sync-brain:end $k$" "$LC")
+  { [ "$o" -eq 1 ] && [ "$e" -eq 1 ] && [ "$(line_no "# sync-brain:keep $k$")" -lt "$(line_no "# sync-brain:end $k$")" ]; } || H="$H$k: keep=$o end=$e"$'\n'
+done
+report "$H" "locked-core.yml: every keep block (pr-branches, plan-lint-paths, guard-tests, guard-extra-steps, locked-re) is opened once and closed after" "locked-core.yml: a keep block is missing, doubled or unclosed"
+# shellcheck disable=SC2016  # literal workflow text: `$` in single quotes is intended
+if grep -q '# sync-brain:keep plan-lint-paths' <<< "$DECIDE" && grep -qE '^          PLAN=\$\(grep -E '\''.*'\'' <<< "\$CHANGED" \|\| true\)$' <<< "$DECIDE"; then
+  ok "locked-core.yml: the plan-lint-paths block lives in the decide step and keeps its PLAN=\$(grep -E '...' <<< \"\$CHANGED\" || true) line"
+else bad "locked-core.yml: plan-lint-paths is not in the decide step in its consumer format" "$(grep -n 'PLAN=' "$LC")"; fi
+G=$(line_no 'id: guards$'); X=$(line_no '^      # sync-brain:keep guard-extra-steps$'); XE=$(line_no '^      # sync-brain:end guard-extra-steps$'); R=$(line_no 'name: Name the failed step$')
+if [ -n "$X" ] && [ -n "$XE" ] && [ "$G" -lt "$X" ] && [ "$XE" -lt "$R" ] && ! sed -n "$((X + 1)),$((XE - 1))p" "$LC" | grep -qvE '^[[:space:]]*(#.*)?$'; then
+  ok "locked-core.yml: the guard-extra-steps keep block sits at step level between Guard self-tests and Name the failed step, empty (comments only) by default"
+else bad "locked-core.yml: guard-extra-steps is misplaced, not at step level, or not empty" "guards=$G keep=$X end=$XE report=$R"; fi
+if grep -q 'steps\.decide\.outcome' <<< "$REPORT" && grep -q '"Decide' <<< "$REPORT" && grep -q 'steps\.decide\.outputs' <<< "$REPORT"; then
+  ok "locked-core.yml: Name the failed step tracks the decide step and its outputs"
+else bad "locked-core.yml: Name the failed step does not list the decide step" "$(grep -n 'for pair' "$LC")"; fi
+# The file parses as YAML (PyYAML, else Ruby's YAML; a note when neither exists) and the job's step ids are in order.
+YP=""
+if python3 -c 'import yaml' 2>/dev/null; then
+  YP=$(python3 -I -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])); print(" ".join(s.get("id", "-") for s in d["jobs"]["guard-self-tests"]["steps"]))' "$LC" 2>&1)
+elif command -v ruby >/dev/null 2>&1; then
+  YP=$(ruby -ryaml -e 'd = YAML.load_file(ARGV[0]); puts d["jobs"]["guard-self-tests"]["steps"].map { |s| s["id"] || "-" }.join(" ")' "$LC" 2>&1)
+fi
+if [ -z "$YP" ]; then echo "NOTE  no YAML parser (PyYAML or Ruby) here; the parse check did not run"
+elif [ "$YP" = "checkout decide fetch plans guards report" ]; then ok "locked-core.yml parses as YAML; Guard self-tests steps: $YP"
+else bad "locked-core.yml does not parse, or its Guard self-tests steps are not checkout decide fetch plans guards report" "$YP"; fi
+# The decide step's own shell, run in a throwaway repository: what each kind of diff decides.
+DT=$(mktemp -d "${TMPDIR:-/tmp}/decide-test.XXXXXX")
+# run_body: the step's `run: |` lines, de-indented, up to the first less-indented line.
+run_body() { awk '/^        run: \|$/ { r = 1; next } r { if ($0 !~ /^          / && $0 !~ /^[[:space:]]*$/) exit; sub(/^          /, ""); print }'; }
+printf '%s\n' "$DECIDE" | run_body > "$DT/decide.sh"
+dg() { git -C "$DT/repo" -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.email=t@example.invalid -c user.name=t "$@"; }
+mkdir -p "$DT/repo/docs" "$DT/repo/plan_sync" "$DT/repo/.claude"
+echo a > "$DT/repo/docs/README.md"; echo a > "$DT/repo/plan_sync/BOARD.md"; echo a > "$DT/repo/.claude/guard.conf"; echo '{}' > "$DT/repo/.claude/settings.json"
+dg init -q -b base && dg add -A && dg commit -qm base && dg update-ref refs/remotes/origin/base HEAD
+# decide_case <file to change> <base ref>: DOUT = the outputs written, DRC = the exit code.
+decide_case() {
+  dg checkout -q base; dg checkout -q -B "case" base
+  [ -z "$1" ] || { echo b >> "$DT/repo/$1"; dg commit -qam "$1"; }
+  : > "$DT/out"
+  # bash -e: what a workflow `run:` without `shell:` runs under (bash -e {0}).
+  (cd "$DT/repo" && env BASE_REF="$2" GITHUB_OUTPUT="$DT/out" bash -e "$DT/decide.sh" >/dev/null 2>&1); DRC=$?
+  DOUT=$(tr '\n' ' ' < "$DT/out")
+}
+H=""
+if [ ! -s "$DT/decide.sh" ]; then H="the decide step has no run: | block"
+else
+  for c in "docs/README.md|plans=false guards=false pin=false " "plan_sync/BOARD.md|plans=true guards=false pin=false " \
+           ".claude/guard.conf|plans=false guards=true pin=false " ".claude/settings.json|plans=false guards=true pin=true "; do
+    decide_case "${c%%|*}" base
+    [ "$DRC" -eq 0 ] && [ "$DOUT" = "${c#*|}" ] || H="$H${c%%|*}: rc=$DRC got '$DOUT' want '${c#*|}'"$'\n'
+  done
+  decide_case docs/README.md no-such-base
+  [ "$DRC" -ne 0 ] && [ -z "$DOUT" ] || H="${H}a bad base ref: rc=$DRC outputs '$DOUT' (must fail with no outputs)"$'\n'
+fi
+report "$H" "locked-core.yml decide step: docs-only needs nothing, a plan file needs plans, guard.conf needs guards, settings.json needs guards + the hook suite, a bad base ref is RED" "locked-core.yml decide step decided wrong"
+# The report step's own shell over every outcome combination: what it names, and its exit code.
+printf '%s\n' "$REPORT" | run_body > "$DT/report.sh"
+# rcase "<checkout decide fetch plans guards>" <want> <job status> <rc> <ERE the named failure must match>
+rcase() {
+  local o; read -r -a o <<< "$1"
+  : > "$DT/rout"
+  ROUT=$(env CHECKOUT="${o[0]}" DECIDE="${o[1]}" FETCH="${o[2]}" PLANS="${o[3]}" GUARDS="${o[4]}" WANT="$2" JOB_STATUS="$3" GITHUB_OUTPUT="$DT/rout" bash -e "$DT/report.sh" 2>&1); RRC=$?
+  RF=$(sed -n 's/^failed=//p' "$DT/rout")
+  { [ "$RRC" -eq "$4" ] && grep -qE -- "$5" <<< "$RF"; } || H="$H$1 | $2 | $3: rc=$RRC failed='$RF' (want rc=$4, /$5/) $ROUT"$'\n'
+}
+H=""
+if [ ! -s "$DT/report.sh" ]; then H="the report step has no run: | block"
+else
+  rcase "success failure skipped skipped skipped" "//" failure 1 '^Decide what this pull request needs \(failure\)$'
+  rcase "success success skipped skipped skipped" "false/false/false" success 0 '^$'
+  grep -q 'Every needed step passed' <<< "$ROUT" || H="${H}nothing needed: no 'Every needed step passed' line"$'\n'
+  rcase "success success failure skipped skipped" "true/true/false" failure 1 '^Fetch and verify the pinned dev-brain plugin \(failure\)$'
+  rcase "success success success failure success" "true/true/false" failure 1 '^Plan lint \(failure\)$'
+  rcase "success success success success failure" "false/true/true" failure 1 '^Guard self-tests \(failure\)$'
+  rcase "success success cancelled skipped skipped" "true/true/false" cancelled 1 'Fetch and verify the pinned dev-brain plugin \(cancelled\)'
+  rcase "success success success success skipped" "false/false/false" cancelled 1 'no tracked step reported the failure \(job status: cancelled\)'
+  rcase "success success success success success" "false/true/false" failure 1 'no tracked step reported the failure \(job status: failure\)'
+  rcase "success success skipped skipped skipped" "//" success 1 '^Decide what this pull request needs \(no plans/guards/pin outputs'
+  rcase "success success success skipped success" "true/true/false" success 1 '^Plan lint \(wanted but skipped\)$'
+  rcase "failure skipped skipped skipped skipped" "//" failure 1 '^Checkout repository \(failure\)$'
+fi
+rm -rf "$DT"
+report "$H" "locked-core.yml report step: names decide/fetch/plans/guards failures and cancellations, a failure only the job status shows, a decide without outputs, a wanted check that skipped; never 'passed' in a failing job" "locked-core.yml report step misreports a combination"
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
