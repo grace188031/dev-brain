@@ -101,7 +101,8 @@ jobs:
           fi
           # sync-brain:keep backend-re
           # The paths that make the backend gates apply: the backend tree, the
-          # release scripts (their self-test is a gate below), the files this
+          # project's release config under scripts/release/ (checked by the
+          # release scripts step below, which runs the plugin's scripts), the files this
           # workflow runs from, and the dev-brain plugin pin with the script
           # that fetches it (the Quality Gate loads the pinned plugin, so a pin
           # bump must re-run it). Mirror of the push `paths:` list above,
@@ -145,7 +146,8 @@ jobs:
       # plugin is fetched and verified BEFORE any project-owned code runs (the
       # dependency install below already executes PR code), so the PR cannot
       # rewrite the pin or the script in the runner checkout first. The
-      # backend tests load the plugin's generators and plan_lint through the
+      # backend tests load the plugin's generators and plan_lint, and the
+      # release scripts step runs the plugin's release scripts, through the
       # DEV_BRAIN_ROOT this step appends to $GITHUB_ENV.
       # continue-on-error so the gates below still run and report (bug-580: no
       # gate hides behind another); `outcome` stays `failure`, so a failed
@@ -342,16 +344,30 @@ jobs:
         # sync-brain:end pytest
 
       # sync-brain:keep release-scripts-step
-      # story-58-5 B3: scripts/release/ gates every promotion and tag
-      # (/dev-brain:save Step 12); its stdlib unittest suite runs here because
-      # BACKEND_RE lists scripts/release/, so a change to it is always tested.
-      # A project without release scripts deletes this whole step AND its Gate
-      # line below (`release-scripts-gate`).
+      # story-58-5 B3: the release scripts gate every promotion and tag
+      # (/dev-brain:save Step 12). They are the dev-brain plugin's
+      # (scripts/release/*.py in the pinned plugin, loaded through the
+      # DEV_BRAIN_ROOT the fetch step exported); this project keeps only their
+      # data, scripts/release/release.config.json. The step runs the pinned
+      # plugin's own release tests, then validates this project's config and
+      # the GUARD_INTEGRATION_BRANCH they read (release_config.py --check).
+      # BACKEND_RE lists scripts/release/, so a config change always runs it.
+      # It runs from the repository root (working-directory: .), not the
+      # backend component's directory. An unset DEV_BRAIN_ROOT means the fetch
+      # failed: red here too, never a silent pass. A project without releases
+      # deletes this whole step AND its Gate line below
+      # (`release-scripts-gate`).
       - name: Release scripts self-test
         id: release_scripts
         if: ${{ always() && steps.install.outcome == 'success' }}
         working-directory: .
-        run: python3 -m unittest discover scripts/release/tests
+        run: |
+          if [ -z "${DEV_BRAIN_ROOT:-}" ]; then
+            echo "::error::DEV_BRAIN_ROOT is unset (the dev-brain fetch step failed): the plugin's release scripts cannot be tested"
+            exit 1
+          fi
+          python3 -m unittest discover -s "$DEV_BRAIN_ROOT/scripts/release/tests"
+          python3 "$DEV_BRAIN_ROOT/scripts/release/release_config.py" --check --root .
       # sync-brain:end release-scripts-step
 
       # bug-580: one explicit verdict, so no gate can hide behind another and the
