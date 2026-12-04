@@ -16,8 +16,9 @@
 #   0. Reads HEAD's committed .claude/settings.json and .claude/guard.conf and
 #      validates them: the pin as new-app.sh validates it (one marketplace, a
 #      github source, a strict <owner/name> repo, a 40 lower-case hex ref,
-#      every enabledPlugins entry a plain <plugin>@<declared marketplace> with
-#      a JSON boolean, exactly one enabled from the marketplace), autoUpdate
+#      every enabledPlugins entry a plain <plugin>@<marketplace> with a JSON
+#      boolean, exactly one enabled from the marketplace; a plugin of a
+#      marketplace neither declared nor built in is a WARNING only), autoUpdate
 #      false and DEV_BRAIN_VERSION x.y.z (as the consumer CI's plan-lint-ci.sh
 #      requires). When this checkout has an origin, the marketplace repo must
 #      be it (credentials stripped first), unless --allow-other-marketplace.
@@ -292,16 +293,18 @@ checkout_cmds() {
   show_cmd git -C "$PLUGIN" checkout "v$1"
 }
 
-# This checkout's origin (only ever kept with its userinfo stripped).
+# This checkout's origin. The URL is never printed (a token can sit in its userinfo, a
+# query, a fragment or an scp user): only ORIGIN_SHOWN, its <owner/name> or "unreadable".
 ORIGIN_URL=$(git -C "$PLUGIN" config --get remote.origin.url 2>/dev/null) || ORIGIN_URL=""
-ORIGIN_URL=$(strip_userinfo "$ORIGIN_URL")
 ORIGIN=$(origin_slug "$ORIGIN_URL")
+ORIGIN_SHOWN=$(pi_origin_shown "$ORIGIN_URL")
 
 # read_pin <settings file> <guard file> <label> <version required: yes|no>: validate and set
 # MKT, PLUG, MREPO, OLD_REF, OLD_VER, LABEL; refuses on anything off.
 read_pin() {
   local auto
   pi_read_pin "$(cat "$1")" "$3" || refuse "$PIN_ERR"
+  pi_warn_plugins
   # shellcheck disable=SC2016  # jq variable
   auto=$(jq -c --arg k "$PIN_MKT" '.extraKnownMarketplaces[$k].autoUpdate' "$1" 2>/dev/null) || auto=""
   [ "$auto" = false ] || refuse "marketplace $PIN_MKT: autoUpdate must be false (got ${auto:-missing}); consumer CI refuses any other value"
@@ -312,7 +315,7 @@ read_pin() {
   if [ -z "$ORIGIN" ] && [ -z "$ORIGIN_URL" ] && [ "$MODE" != prepare ]; then
     say "this script's checkout has no origin remote (an installed plugin root?): the marketplace repo is not compared"
   elif [ -z "$ORIGIN" ] || [ "$ORIGIN" != "$(tr '[:upper:]' '[:lower:]' <<< "$PIN_REPO")" ]; then
-    say "WARNING: the consumer's marketplace repo $PIN_REPO is not this checkout's origin (${ORIGIN:-unreadable: ${ORIGIN_URL:-no origin remote}})."
+    say "WARNING: the consumer's marketplace repo $PIN_REPO is not this checkout's origin ($ORIGIN_SHOWN)."
     [ "$OTHER_MKT" = yes ] || refuse "marketplace repo $PIN_REPO is not this checkout's origin ${ORIGIN:-(unreadable)}; run from a clone of $PIN_REPO, or pass --allow-other-marketplace to go on"
     say "going on with $PIN_REPO (--allow-other-marketplace)"
   fi
@@ -554,7 +557,7 @@ fi
 step 0 "Prerequisites: this dev-brain checkout, the consumer, its pin"
 PVER=$(jq -r '.version // empty' "$PLUGIN/.claude-plugin/plugin.json" 2>/dev/null) || PVER=""
 [[ $PVER =~ $VER_RE ]] || prereq "$PLUGIN/.claude-plugin/plugin.json has no x.y.z version: is this a dev-brain checkout?"
-say "this dev-brain checkout: $PLUGIN, version $PVER, origin ${ORIGIN:-${ORIGIN_URL:-none}}"
+say "this dev-brain checkout: $PLUGIN, version $PVER, origin $ORIGIN_SHOWN"
 if [ -n "$WANT" ] && [ "$WANT" != "$PVER" ]; then
   say "you asked for $WANT, but this checkout is version $PVER." >&2
   checkout_cmds "$WANT"

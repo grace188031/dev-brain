@@ -16,7 +16,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 SCRIPT=${BOOTSTRAP_SCRIPT:-$HERE/../bootstrap.sh}
 case $SCRIPT in /*) ;; *) SCRIPT="$PWD/$SCRIPT" ;; esac
-unset STUB_FAIL STUB_FAIL_WRITE STUB_FAIL_LABEL_LIST STUB_BIG_404 STUB_SHA_SUFFIX STUB_REPO_VIEW
+unset STUB_FAIL STUB_FAIL_WRITE STUB_FAIL_LABEL_LIST STUB_BIG_404 STUB_SHA_SUFFIX STUB_REPO_VIEW STUB_LEGACY_CONTEXTS STUB_EMPTY_PROTECTION
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/test-bootstrap.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 STATE="$WORK/state.json"
@@ -436,6 +436,26 @@ jq '.protection.main.required_status_checks.checks |= map(select(.context != "Se
 run --check
 check "baseline name in neither list: FAIL names it missing" 1 \
   "$(grep -c '^  FAIL  main required checks: missing: Secrets Scan' <<< "$OUT")"
+
+# 23. A protection with no required_status_checks at all (an empty body, or the
+#     key null) is a FAIL on the required-checks row, never ok.
+reset; run
+jq '.protection.main = {}' "$STATE" > "$STATE.t" && mv "$STATE.t" "$STATE"
+run --check
+check "empty protection body: --check exits 1" 1 "$RC"
+check "empty protection body: the required-checks row is a FAIL" 1 "$(grep -c '^  FAIL  main required checks: no required status checks' <<< "$OUT")"
+check "empty protection body: no ok required-checks row for main" 0 "$(grep -c '^  ok    main required checks' <<< "$OUT")"
+reset; run
+jq '.protection.main.required_status_checks = null' "$STATE" > "$STATE.t" && mv "$STATE.t" "$STATE"
+run --check
+check "required_status_checks null: the required-checks row is a FAIL" 1 "$(grep -c '^  FAIL  main required checks: no required status checks' <<< "$OUT")"
+# ... and an empty response body (gh exits 0, prints nothing): jq reads no input,
+# so a diff computed from it is empty; the row must still be a FAIL, never ok.
+reset; run
+STUB_EMPTY_PROTECTION=main run --check
+check "empty protection response: --check exits 1" 1 "$RC"
+check "empty protection response: the required-checks row is a FAIL" 1 "$(grep -c '^  FAIL  main required checks: no required status checks' <<< "$OUT")"
+check "empty protection response: no ok required-checks row for main" 0 "$(grep -c '^  ok    main required checks' <<< "$OUT")"
 
 echo "test-bootstrap: $PASS passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]

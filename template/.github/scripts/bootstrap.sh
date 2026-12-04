@@ -458,6 +458,11 @@ for b in "${BRANCHES[@]}"; do
   # list (a protection set through the old API or the web UI may name a check
   # in contexts only); the app pin exists only in checks[], so a baseline name
   # in contexts only, or pinned to another app, is a FAIL naming the pin.
+  # An empty answer, a non-object, or no required_status_checks object is a FAIL
+  # (a diff computed from no input would be empty and read as ok).
+  if ! jq -e 'type == "object" and (.required_status_checks | type) == "object"' >/dev/null 2>&1 <<< "$P"; then
+    diff="no required status checks in the protection read back"
+  else
   diff=$(jq -r --argjson want "$CHECKS_JSON" --argjson app "$ACTIONS_APP_ID" '
     ([.required_status_checks.checks[]?.context] + (.required_status_checks.contexts // [])) as $names |
     [.required_status_checks.checks[]? | select(.app_id == $app) | .context] as $pinned |
@@ -466,6 +471,7 @@ for b in "${BRANCHES[@]}"; do
     [(if ($missing | length) > 0 then "missing: \($missing | join(", "))" else empty end),
      (if ($unpinned | length) > 0 then "not pinned to app_id \($app): \($unpinned | join(", "))" else empty end)]
     | join("; ")' <<< "$P") || die "cannot parse the protection of $b"
+  fi
   if [ -z "$diff" ]; then
     ok "$b required checks (app_id $ACTIONS_APP_ID): $(jq -r 'join(", ")' <<< "$CHECKS_JSON")"
   else

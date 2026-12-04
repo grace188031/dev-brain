@@ -12,7 +12,8 @@
 # Output: the result, with the per-file drift lines, in the job summary
 # (GITHUB_STEP_SUMMARY; stdout without it) and on stdout.
 # Exit (sync-brain --check's own codes, passed through):
-#   0  no drift (green);
+#   0  no drift (green), only when sync-brain also printed its own final
+#      `sync-brain: no drift` line (exit 0 without it is red, exit 1);
 #   1  drift: red, with the list and the two commands that fix it;
 #   2  usage or a missing template, 3 CLAUDE.md core markers missing,
 #   4  keep markers missing: red, with the script's own message;
@@ -43,6 +44,14 @@ fence() { say '```'; [ -n "$1" ] && say "$1"; say '```'; }
 
 case $rc in
   0)
+    # Exit 0 alone is not "no drift": sync-brain --check's own last line must say so
+    # (scripts/ci/sync-brain.sh prints exactly `sync-brain: no drift` and exits 0).
+    if [ "$(tail -n 1 "$OUT")" != "sync-brain: no drift" ]; then
+      echo "::error::sync drift: sync-brain exited 0 without its no-drift line (its last line must be 'sync-brain: no drift'); the check could not be confirmed."
+      say "## Sync drift" "" "sync-brain exited 0 without its no-drift line, so \"no drift\" could not be confirmed. Its output:" ""
+      fence "$(cat "$OUT")"
+      exit 1
+    fi
     say "## Sync drift" "" "No drift: every synced file matches the pinned dev-brain template."
     echo "sync drift: none"
     exit 0 ;;

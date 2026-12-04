@@ -27,7 +27,12 @@ cat > "$P/scripts/ci/sync-brain.sh" <<'EOS'
 #!/usr/bin/env bash
 printf '%s\n' "$PWD $*" > "$STUB_LOG"
 case $STUB_RC in
-  0) echo "sync-brain: no drift" ;;
+  0) case ${STUB_MODE:-} in
+       noline) echo "sync-brain: 3 file(s) updated; review the diff above and open a PR" ;;
+       notlast) echo "sync-brain: no drift"; echo "sync-brain: something after it" ;;
+       empty) ;;
+       *) echo "sync-brain: no drift" ;;
+     esac ;;
   1) echo "sync-brain: keep: .github/workflows/sync-drift.yml: new file, created from the template"
      echo "sync-brain: drift: .github/workflows/ci.yml"
      echo "sync-brain: drift: .github/workflows/sync-drift.yml"
@@ -56,6 +61,25 @@ run 0 "$P"
 if [ "$RC" -eq 0 ] && has "$SUM" "No drift" && has "$TMP/stub.log" "$C --check --root ."; then
   ok "exit 0 from sync-brain --check: green, 'No drift' in the summary, run as --check --root . from the repo root"
 else bad "no drift" "rc=$RC log=$(cat "$TMP/stub.log") summary=$(cat "$SUM")"; fi
+
+# Exit 0 alone is not green: sync-brain's own final "sync-brain: no drift" line is required.
+for mode in noline notlast empty; do
+  STUB_MODE=$mode run 0 "$P"
+  if [ "$RC" -eq 1 ] && has "$OUT" "sync-brain exited 0 without its no-drift line" && ! has "$SUM" "No drift"; then
+    ok "exit 0 without the final no-drift line ($mode): red, never green"
+  else bad "exit 0 without the no-drift line ($mode)" "rc=$RC out=$(cat "$OUT") summary=$(cat "$SUM")"; fi
+done
+# The line this script requires is the one the real sync-brain.sh prints (pinned when the
+# plugin is at hand: dev-brain's own checkout, or DEV_BRAIN_ROOT in a consumer's job).
+REAL=""
+for cand in "${DEV_BRAIN_ROOT:-/nonexistent}/scripts/ci/sync-brain.sh" "$HERE/../../../../scripts/ci/sync-brain.sh"; do
+  [ -f "$cand" ] && { REAL=$cand; break; }
+done
+if [ -z "$REAL" ]; then
+  echo "SKIP  the real sync-brain.sh is not at hand: its no-drift line is not pinned here"
+elif grep -qxF '  echo "sync-brain: no drift"; exit 0' "$REAL"; then
+  ok "the real sync-brain.sh prints exactly 'sync-brain: no drift' as its last line on no drift"
+else bad "the real sync-brain.sh no longer prints 'sync-brain: no drift' the way sync-drift.sh requires" "$REAL"; fi
 
 run 1 "$P"
 if [ "$RC" -eq 1 ] && has "$SUM" "sync-brain: drift: .github/workflows/ci.yml" && has "$SUM" "sync-brain: drift: .github/workflows/sync-drift.yml" \

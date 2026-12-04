@@ -326,6 +326,20 @@ check "token in origin's userinfo, same repository: the token is never printed" 
 PLUGDIR=$FP_TOK2
 run_case -- o/app-one --template o/app-template
 check "token in origin's userinfo, other repository: WARNING and exit 1, origin named without the token" '[ "$RC" -eq 1 ] && has "WARNING" && has "someone/fork" && ! has "$TOK" && ! has "x-access-token"'
+# Userinfo is stripped from the authority only: an `@` in the path is not userinfo, so
+# a non-GitHub origin whose path holds `@github.com/<the repo>` is never read as GitHub.
+FP_PATHAT="$TMP/plugin-pathat"; make_plugin "$FP_PATHAT" yes "https://evil.example/x@github.com/grace188031/dev-brain.git"
+PLUGDIR=$FP_PATHAT
+run_case -- o/app-one --template o/app-template
+check "an @ in the origin's path is not userinfo: a non-GitHub origin is not this repository (WARNING, exit 1)" '[ "$RC" -eq 1 ] && has "WARNING" && has "unreadable" && ! logged bootstrap'
+# An origin it cannot parse is named "unreadable", never printed (it may carry a token).
+n=0
+for u in "https://github.com/grace188031/dev-brain.git?access_token=$TOK" "https://github.com/grace188031/dev-brain.git#$TOK" \
+         "$TOK@github.com:grace188031/dev-brain.git" "https:/u:$TOK@github.com/grace188031/dev-brain.git"; do
+  n=$((n + 1)); FPU="$TMP/plugin-unread$n"; make_plugin "$FPU" yes "$u"; PLUGDIR=$FPU
+  run_case -- o/app-one --template o/app-template
+  check "an unparsable origin ($n): WARNING 'unreadable', exit 1, the value never printed" '[ "$RC" -eq 1 ] && has "unreadable" && ! has "$TOK" && ! has "access_token"'
+done
 PLUGDIR=$FP
 
 # 9g. every enabledPlugins entry is validated; a refusal names the key, never the value
@@ -337,7 +351,16 @@ run_case -- o/app-one --template o/app-template
 check "enabledPlugins string value: refused, the value never printed" '[ "$RC" -eq 1 ] && has "\"evil@dev-brain\"" && ! has "VALUE-MUST-NOT-PRINT"'
 FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "tool@other-market": true}'
 run_case -- o/app-one --template o/app-template
-check "a plugin of an undeclared marketplace: exit 1 naming the key, no claude call" '[ "$RC" -eq 1 ] && has "\"tool@other-market\" names a marketplace not declared" && ! logged claude'
+check "a plugin of an undeclared, non-built-in marketplace: a WARNING naming the key, the run goes on (exit 0)" '[ "$RC" -eq 0 ] && has "WARNING: enabledPlugins \"tool@other-market\"" && logged "claude plugin install dev-brain@dev-brain"'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "x@claude-plugins-official": true, "y@claude-plugins-official": false}'
+run_case -- o/app-one --template o/app-template
+check "plugins of the built-in marketplace (true or false): exit 0, no enabledPlugins WARNING" '[ "$RC" -eq 0 ] && ! has "WARNING: enabledPlugins"'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "x@claude-plugins-official": "true"}'
+run_case -- o/app-one --template o/app-template
+check "a built-in marketplace entry with a string value is still refused" '[ "$RC" -eq 1 ] && has "\"x@claude-plugins-official\" has a value that is not the JSON boolean" && ! logged claude'
+FIX_SETTINGS='.enabledPlugins = {"x@claude-plugins-official": true}'
+run_case -- o/app-one --template o/app-template
+check "no plugin enabled from the dev-brain marketplace: refused" '[ "$RC" -eq 1 ] && ! logged claude'
 FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "bad key@dev-brain": false}'
 run_case -- o/app-one --template o/app-template
 check "a key that is not <plugin>@<marketplace>: exit 1 naming it" '[ "$RC" -eq 1 ] && has "\"bad key@dev-brain\" is not <plugin>@<marketplace>" && ! logged claude'

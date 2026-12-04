@@ -28,15 +28,20 @@
 #      `github`, its repo a strict <owner/name>, its ref exactly 40 lower-case
 #      hex characters, and exactly one plugin <name>@<that marketplace> enabled
 #      (both halves a plain name). Every enabledPlugins entry is checked, not
-#      only that one: its key a plain <plugin>@<marketplace>, its value the
-#      JSON boolean true or false, its marketplace a declared
-#      extraKnownMarketplaces name; a refusal names the key, never the value,
-#      and the recovery then says to fix .claude/settings.json first instead of
-#      printing the refused values in a command. The marketplace repo must be
-#      this checkout's `origin` (https and ssh forms compared as <owner/name>,
-#      any userinfo such as x-access-token:<token>@ stripped before the compare
-#      and before any print): on a mismatch a WARNING names both and the run
-#      stops, unless --allow-other-marketplace.
+#      only that one: its key must be a plain <plugin>@<marketplace> and its
+#      value the JSON boolean true or false (a string "true" is refused); a
+#      refusal names the key, never the value, and the recovery then says to
+#      fix .claude/settings.json first instead of printing the refused values
+#      in a command. Entries of OTHER marketplaces are not this script's
+#      business and never stop it: one whose marketplace is neither declared
+#      under extraKnownMarketplaces nor built into Claude Code
+#      (claude-plugins-official) gives a one-line WARNING naming the key.
+#      The marketplace repo must be this checkout's `origin` (https and ssh
+#      forms compared as <owner/name>; userinfo such as
+#      x-access-token:<token>@ is stripped from the authority before the
+#      compare; the origin URL itself is never printed, only its
+#      <owner/name> or "unreadable"): on a mismatch a WARNING names both and
+#      the run stops, unless --allow-other-marketplace.
 #   2. THIS checkout's template/.github/scripts/bootstrap.sh, run with the
 #      clone as working directory (it reads the clone's .claude/guard.conf and
 #      plan_sync/board.config.json): --repo <owner/name>, then --repo
@@ -303,16 +308,18 @@ say "cloned at $(git rev-parse --short HEAD) on $(git rev-parse --abbrev-ref HEA
 S=.claude/settings.json
 HEAD_S=$(git show "HEAD:$S" 2>/dev/null) || pin_fail "the clone has no committed $S"
 pi_read_pin "$HEAD_S" "the committed $S" || pin_fail "$PIN_ERR"
+pi_warn_plugins
 MKT=$PIN_MKT; SREPO=$PIN_REPO; SREF=$PIN_REF; PLUGS=$PIN_PLUG
 PLUG=$PLUGS; MREPO=$SREPO; REF=$SREF
 say "the clone pins $MREPO at $REF; plugin $PLUG"
 # The marketplace must be the repository this checkout is a clone of.
-# Never kept raw: an https origin can carry a token (x-access-token:<token>@github.com).
+# The origin URL is never printed: it can carry a token in its userinfo, a query or a
+# fragment. Only the <owner/name> parsed from it is shown, or "unreadable".
 ORIGIN_URL=$(git -C "$PLUGIN" remote get-url origin 2>/dev/null) || ORIGIN_URL=""
-ORIGIN_URL=$(strip_userinfo "$ORIGIN_URL")
 ORIGIN=$(origin_slug "$ORIGIN_URL")
+ORIGIN_SHOWN=$(pi_origin_shown "$ORIGIN_URL")
 if [ -z "$ORIGIN" ] || [ "$ORIGIN" != "$(tr '[:upper:]' '[:lower:]' <<< "$MREPO")" ]; then
-  say "WARNING: the clone's marketplace repo $MREPO is not this checkout's origin (${ORIGIN:-unreadable: ${ORIGIN_URL:-no origin remote}}): the plugin would be installed from a repository this script was not run from."
+  say "WARNING: the clone's marketplace repo $MREPO is not this checkout's origin ($ORIGIN_SHOWN): the plugin would be installed from a repository this script was not run from."
   [ "$OTHER_MKT" = yes ] || pin_fail "marketplace repo $MREPO is not this checkout's origin ${ORIGIN:-(unreadable)}; check the template's .claude/settings.json, or pass --allow-other-marketplace to go on"
   say "going on with $MREPO (--allow-other-marketplace)"
 fi

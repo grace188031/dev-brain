@@ -378,6 +378,11 @@ check "a bad plugin id: exit 1 naming the key, nothing called" '[ "$RC" -eq 1 ] 
 CONS_JQ='.extraKnownMarketplaces["dev-brain"].source.source = "git"'
 run_case -- --prepare
 check "a source that is not github: exit 1, nothing called" '[ "$RC" -eq 1 ] && nothing_written && [ -z "$LOG" ]'
+# The shared helper's enabledPlugins rule (scripts/lib/plugin-install.sh, tested in
+# full by test-new-app.sh): other marketplaces warn, a built-in one is silent.
+CONS_JQ='.enabledPlugins += {"x@claude-plugins-official": true, "tool@other-market": true}'
+run_case -- --prepare
+check "a plugin of an undeclared marketplace: WARNING naming the key, the run goes on; a built-in one is silent" '[ "$RC" -eq 0 ] && has "WARNING: enabledPlugins \"tool@other-market\"" && ! has "\"x@claude-plugins-official\""'
 CONS_JQ=""
 
 # 8. claude's rewrites of settings.json, settled against the step-2 file
@@ -440,6 +445,14 @@ run_case -- --prepare
 check "token in origin, the fetch fails: exit 1, the token never printed" '[ "$RC" -eq 1 ] && has "fetch" && ! has "$TOK" && nothing_written && [ -z "$LOG" ]'
 git -C "$FP" config --unset "url.$TMP/no-such-repo.git.insteadOf"
 git -C "$FP" remote set-url origin "$GHURL"; git -C "$FP" config "url.$BARE.insteadOf" "$GHURL"
+# The shared helper (scripts/lib/plugin-install.sh, tested in full by test-new-app.sh): an
+# origin it cannot parse (here a token in the fragment) is "unreadable", never printed.
+FRAGURL="$GHURL#$TOK"
+git -C "$FP" config --add "url.$BARE.insteadOf" "$FRAGURL"
+git -C "$FP" remote set-url origin "$FRAGURL"
+run_case -- --prepare
+check "an origin it cannot parse (a token in the fragment): 'unreadable', exit 1, the URL never printed" '[ "$RC" -eq 1 ] && has "unreadable" && ! has "$TOK"'
+git -C "$FP" remote set-url origin "$GHURL"; git -C "$FP" config --unset-all "url.$BARE.insteadOf"; git -C "$FP" config "url.$BARE.insteadOf" "$GHURL"
 
 # 12b. the default mode: after the bump PR merged, make the local plugin match the pin
 CONS_REF=$REF7; CONS_VER=0.1.7
