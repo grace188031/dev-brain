@@ -187,8 +187,10 @@ jobs:
         run: |
           set -uo pipefail
           OUT="$RUNNER_TEMP/zizmor-bad.json"
-          zizmor --offline --format=json scripts/ci/tests/fixtures/zizmor-bad.yml > "$OUT"
-          rc=$?
+          # GitHub runs this as `bash -e`: the expected non-zero exit must not end
+          # the step before it is read.
+          rc=0
+          zizmor --offline --format=json scripts/ci/tests/fixtures/zizmor-bad.yml > "$OUT" || rc=$?
           echo "zizmor exit on the bad fixture: $rc"
           if [ "$rc" -lt 11 ] || [ "$rc" -gt 14 ]; then
             echo "::error::zizmor did not report findings on scripts/ci/tests/fixtures/zizmor-bad.yml (exit $rc; findings are 11-14)."; exit 1
