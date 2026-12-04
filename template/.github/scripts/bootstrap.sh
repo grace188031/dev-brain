@@ -28,7 +28,8 @@
 #      apply first reads each branch's current protection and STOPS (exit 2, no
 #      write) when it is stricter than that baseline (more approvals, code-owner
 #      or last-push reviews, dismiss-stale, dismissal or push restrictions,
-#      required checks not in guard.conf, signed commits, linear history,
+#      required checks not in guard.conf (named in `checks` or in the legacy
+#      `contexts` list a GET also returns), signed commits, linear history,
 #      conversation resolution, a locked branch, blocked creations), naming
 #      each setting. --force-protection replaces it with the baseline anyway.
 #      --check reports such settings as `info` lines, not FAIL: the read-back
@@ -283,7 +284,8 @@ stricter_settings() {
     (if $r.require_last_push_approval == true then "approval of the last push required" else empty end),
     (if ((($r.dismissal_restrictions // {}) | ((.users // []) + (.teams // []) + (.apps // []))) | length) > 0 then "review dismissal restricted" else empty end),
     (if (.restrictions // null) != null then "push restricted to named users, teams or apps" else empty end),
-    (([.required_status_checks.checks[]?.context] | unique) - $want | if length > 0 then "required checks not in guard.conf: \(join(", "))" else empty end),
+    (([.required_status_checks.checks[]?.context] + (.required_status_checks.contexts // []) | unique) - $want
+      | if length > 0 then "required checks not in guard.conf: \(join(", "))" else empty end),
     (if .required_signatures.enabled == true then "signed commits required" else empty end),
     (if .required_linear_history.enabled == true then "linear history required" else empty end),
     (if .required_conversation_resolution.enabled == true then "conversation resolution required" else empty end),
@@ -450,15 +452,24 @@ for b in "${BRANCHES[@]}"; do
     1) bad "$b protection: none"; continue ;;
     *) die "cannot read the protection of $b" ;;
   esac
-  got=$(jq -c '[.required_status_checks.checks[]? | "\(.context)@\(.app_id)"] | sort' <<< "$P")
-  want=$(jq -c --argjson app "$ACTIONS_APP_ID" '[.[] | "\(.)@\($app)"] | sort' <<< "$CHECKS_JSON")
-  # At least the baseline: every conf check pinned to the Actions app; extra
-  # required checks are stricter and reported as info below.
-  missing=$(jq -c --argjson got "$got" '. - $got' <<< "$want")
-  if [ "$missing" = "[]" ]; then
-    ok "$b required checks (app_id $ACTIONS_APP_ID): $(jq -r 'map(sub("@[0-9]+$"; "")) | join(", ")' <<< "$want")"
+  # At least the baseline: every conf check required and pinned to the Actions
+  # app; extra required checks are stricter and reported as info below. The
+  # required names are the union of checks[].context and the legacy contexts[]
+  # list (a protection set through the old API or the web UI may name a check
+  # in contexts only); the app pin exists only in checks[], so a baseline name
+  # in contexts only, or pinned to another app, is a FAIL naming the pin.
+  diff=$(jq -r --argjson want "$CHECKS_JSON" --argjson app "$ACTIONS_APP_ID" '
+    ([.required_status_checks.checks[]?.context] + (.required_status_checks.contexts // [])) as $names |
+    [.required_status_checks.checks[]? | select(.app_id == $app) | .context] as $pinned |
+    ($want - $names) as $missing |
+    (($want - $missing) - $pinned) as $unpinned |
+    [(if ($missing | length) > 0 then "missing: \($missing | join(", "))" else empty end),
+     (if ($unpinned | length) > 0 then "not pinned to app_id \($app): \($unpinned | join(", "))" else empty end)]
+    | join("; ")' <<< "$P") || die "cannot parse the protection of $b"
+  if [ -z "$diff" ]; then
+    ok "$b required checks (app_id $ACTIONS_APP_ID): $(jq -r 'join(", ")' <<< "$CHECKS_JSON")"
   else
-    bad "$b required checks: got $got, expected $want (missing $missing)"
+    bad "$b required checks: $diff"
   fi
   for f in '.required_status_checks.strict|true' '.enforce_admins.enabled|true' \
            '.allow_force_pushes.enabled|false' '.allow_deletions.enabled|false' \
