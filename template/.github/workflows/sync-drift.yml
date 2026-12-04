@@ -1,0 +1,57 @@
+name: Sync Drift
+
+# Shipped by the dev-brain plugin (template/.github/workflows/sync-drift.yml)
+# and refreshed by scripts/ci/sync-brain.sh. Everything between a
+# `# sync-brain:keep <name>` and its `# sync-brain:end <name>` is this
+# project's own and survives a refresh.
+#
+# Once a week, compare this repository's synced files with the PINNED dev-brain
+# version's template (`sync-brain.sh --check`), and turn red on any drift: a
+# synced file edited by hand outside its keep blocks, or a plugin pin that moved
+# without the sync that should follow it. Found within a week, not at the next
+# sync. The per-file drift lines and the two commands that fix it go to the job
+# summary. All the logic is in .github/scripts/sync-drift.sh (self-test:
+# .github/scripts/tests/test-sync-drift.sh).
+#
+# NOT a required check, and never one: no pull_request trigger, so it draws no
+# row on a PR. Scheduled workflows run from the default branch's copy of this
+# file, so it starts once a release carries it to main. No issue is opened
+# (simpler than the lessons sweep): a failed scheduled run emails this
+# repository's watchers, and that is the notification. A failed fetch of the
+# pinned plugin is red too, never green.
+# No token at all beyond the read-only checkout: dev-brain is public, so
+# `plan-lint-ci.sh fetch` reads the pinned plugin without one.
+on:
+  schedule:
+    # sync-brain:keep drift-schedule
+    # Thursdays 05:43 UTC; any weekly time works.
+    - cron: '43 5 * * 4'
+    # sync-brain:end drift-schedule
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    name: Sync drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The same fetch every dev-brain job uses: the pinned commit, verified
+      # (on dev-brain's main, the release tag), with no token; it exports
+      # DEV_BRAIN_ROOT for the next step. A failure here fails the job.
+      - name: Fetch the pinned dev-brain plugin
+        run: bash .github/scripts/plan-lint-ci.sh fetch
+
+      - name: Compare the synced files with the pinned template
+        run: bash .github/scripts/sync-drift.sh

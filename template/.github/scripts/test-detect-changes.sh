@@ -122,7 +122,8 @@ for p in .github/workflows/ci.yml .github/workflows/locked-core.yml .github/scri
          .claude/scripts/brain-guard.sh .claude/scripts/tests/test-brain-guard.sh \
          .github/scripts/bootstrap.sh .github/scripts/tests/test-bootstrap.sh .github/scripts/tests/stub-gh/gh \
          .github/scripts/lint-shell.sh .github/scripts/tests/test-lint-shell.sh \
-         .github/workflows/lessons-sweep.yml .github/scripts/lessons-sweep.sh .github/scripts/tests/test-lessons-sweep.sh; do
+         .github/workflows/lessons-sweep.yml .github/scripts/lessons-sweep.sh .github/scripts/tests/test-lessons-sweep.sh \
+         .github/workflows/sync-drift.yml .github/scripts/sync-drift.sh .github/scripts/tests/test-sync-drift.sh; do
   check "B2 locked: $p" "hit" "$(lc_hit "$p")"
 done
 for p in .github/dependabot.yml .claude/commands/save.md .claude/rules/merge-gates.md \
@@ -162,11 +163,20 @@ done
 # LOCKED_RE does not lock it, but a project may. A project that adds
 # `^\.github/CODEOWNERS$` to its locked-re block moves the path from
 # PROJECT_NOT_LOCKED to PROJECT_LOCKED here.
+# The release configuration scripts/release/release.config.json (what the
+# plugin's release scripts tag and bump) is a project case too: the template's
+# locked-re default locks it since v0.1.7, but a keep-block default reaches new
+# consumers only, so a fixed case would turn an existing consumer red on its pin
+# bump. A consumer that adds `^scripts/release/release\.config\.json$` to its
+# own locked-re block adds the path and its neighbours to the lists below.
 # sync-brain:keep project-locked-cases
 PROJECT_LOCKED="frontend/app/tests/e2e/bypass.ts frontend/app/tests/e2e/fixtures.ts
-  frontend/app/tests/e2e/results.smoke.ts frontend/app/playwright.config.ts"
+  frontend/app/tests/e2e/results.smoke.ts frontend/app/playwright.config.ts
+  scripts/release/release.config.json"
 PROJECT_NOT_LOCKED="frontend/app/tests/unit/x.test.ts frontend/app/tests/e2ex/a.ts x/frontend/app/tests/e2e/a.ts
-  frontend/app/playwright.config.ts.bak frontend/app/vitest.config.ts .github/CODEOWNERS"
+  frontend/app/playwright.config.ts.bak frontend/app/vitest.config.ts .github/CODEOWNERS
+  scripts/release/release.config.json.bak scripts/release/release.config.example.json
+  x/scripts/release/release.config.json scripts/releasex/release.config.json scripts/release/other.json"
 # sync-brain:end project-locked-cases
 set -f # the lists are split on whitespace only, never globbed
 for p in ${PROJECT_LOCKED:-}; do

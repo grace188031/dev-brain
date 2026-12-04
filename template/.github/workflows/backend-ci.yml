@@ -471,7 +471,7 @@ jobs:
     name: Semgrep (backend)
     needs: changes
     if: ${{ !cancelled() }}
-    uses: ./.github/workflows/semgrep.yml
+    uses: ./.github/workflows/semgrep.yml # zizmor: ignore[self-repository] a job-level reusable call resolves server-side at the caller's commit, no runner filesystem; `$/` (2026-07) not yet adopted
     with:
       enabled: ${{ needs.changes.result != 'success' || needs.changes.outputs.backend == 'true' }}
       # sync-brain:keep semgrep-target

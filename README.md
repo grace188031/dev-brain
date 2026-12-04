@@ -17,7 +17,7 @@ guard, command and lesson, enforced by hooks and CI rather than remembered.
 | Agents | `agents/` | `dev-brain:security-reviewer` (the per-user ownership check is an unconditional P0; the tenant half applies only with a tenant module), `dev-brain:schema-guard` (read-only three-way schema compare), `dev-brain:autopilot-task`. |
 | Skills | `skills/` | Path-scoped rules that load with matching files (`ci`, `tests`, `backend`, `frontend`, `monitoring`, `plan-docs`, `schema`), the plan templates and `plan.schema.json` (`plan-templates`), and the shared `lessons` (one table row per lesson). |
 | Scripts | `scripts/` | `ci/wait-green.sh` (waits for a PR's required rows, writes the GREEN marker), `ci/sync-brain.sh` (refreshes the consumer files GitHub cannot load from a plugin), `plan_lint.py`, `plan_migrate.py`, `new-app.sh` (the one-script path for a new app from an app template), `plan_board.py`, `lessons_check.py` (the lesson loop's shape, duplicate, sweep and append checks), `docs/prisma_to_mermaid.py`, `docs/openapi_to_table.py`, the release scripts `release/release_bump.py` (computes and writes the next version per component and the CHANGELOG section), `release/release_tag.py` (the fail-closed gates around a promotion and its tags) and `release/dependabot_check.py` (may Claude merge this Dependabot PR), with `release/release_config.py` (their config contract) and `release/release.config.example.json`, all stdlib. |
-| Template | `template/` | What `sync-brain.sh` copies into a consumer: the CI workflows and scripts, `dependabot.yml`, `requirements-ci.txt`, `.semgrepignore`, the always-on rules `merge-gates.md` and `consoles.md`, the fail-closed check `.claude/scripts/brain-guard.sh` and its self-test `.claude/scripts/tests/test-brain-guard.sh`, the GitHub-side setup script `.github/scripts/bootstrap.sh` and its self-test, the shell lint `.github/scripts/lint-shell.sh` and its self-test (Locked Core runs the lint on every pull request over every tracked shell script: a pipe into a quiet `grep` under `pipefail` and a `$(gh api ... || true)` are findings, a deliberate use carries `# lint-shell: ok <reason>` on the same line), the weekly `lessons-sweep.yml` (not a required check; it opens one issue listing the project lessons not yet in dev-brain), and the CLAUDE.md core. Not synced: `template/.claude/settings.example.json`, which a consumer copies by hand into its `.claude/settings.json` once. |
+| Template | `template/` | What `sync-brain.sh` copies into a consumer: the CI workflows and scripts, `dependabot.yml`, `requirements-ci.txt`, `.semgrepignore`, the always-on rules `merge-gates.md` and `consoles.md`, the fail-closed check `.claude/scripts/brain-guard.sh` and its self-test `.claude/scripts/tests/test-brain-guard.sh`, the GitHub-side setup script `.github/scripts/bootstrap.sh` and its self-test, the shell lint `.github/scripts/lint-shell.sh` and its self-test (Locked Core runs the lint on every pull request over every tracked shell script: a pipe into a quiet `grep` under `pipefail` and a `$(gh api ... || true)` are findings, a deliberate use carries `# lint-shell: ok <reason>` on the same line), the weekly `lessons-sweep.yml` (not a required check; it opens one issue listing the project lessons not yet in dev-brain), the weekly `sync-drift.yml` and its script `.github/scripts/sync-drift.sh` with its self-test (not a required check; it runs the pinned plugin's `sync-brain.sh --check` and is red on drift, so a hand-edited synced file or a pin moved without a sync shows within a week; a failed scheduled run emails the watchers, no issue is opened), and the CLAUDE.md core. Not synced: `template/.claude/settings.example.json`, which a consumer copies by hand into its `.claude/settings.json` once. |
 
 This repository is public (since 2026-12-01): it holds no secrets, no credentials and no project
 data (a history scan with gitleaks and the contract test ran before it was opened). Anyone can
@@ -196,6 +196,18 @@ Claude Code installs a new copy of a plugin only when its version changes, and i
 `plugin.json` `version` first. A pin moved to a later commit with the same version would leave
 every local install on the old code while CI certifies the new one. That is why a pin must be
 a release.
+
+#### Upgrading to v0.1.7 from v0.1.6
+
+- `.github/workflows/locked-core.yml`: in the `locked-re` keep block, add
+  `|^scripts/release/release\.config\.json$` to `LOCKED_RE` (the release configuration decides
+  what the release scripts tag and bump, so a PR editing it needs the review label). The sync
+  does not touch that block, so only a new consumer gets it from the template default. Add the
+  path to `.github/CODEOWNERS` too if you keep one, and in `test-detect-changes.sh`'s
+  `project-locked-cases` keep block add `scripts/release/release.config.json` to
+  `PROJECT_LOCKED` and its neighbours (for example `scripts/release/release.config.json.bak`,
+  `scripts/release/release.config.example.json`) to `PROJECT_NOT_LOCKED`; nothing turns red if
+  you skip it, the path is just not gated.
 
 #### Upgrading to v0.1.6 from v0.1.5
 
@@ -518,6 +530,9 @@ for t in scripts/ci/tests/*.sh template/.github/scripts/test-*.sh template/.gith
 BRAIN_GUARD_SETTINGS=template/.claude/settings.example.json bash template/.claude/scripts/tests/test-brain-guard.sh
 shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
 bash template/.github/scripts/lint-shell.sh      # no pipe into a quiet grep under pipefail, no gh api || true
+python3 -m venv /tmp/zz && /tmp/zz/bin/pip install --require-hashes --only-binary :all: -r .github/requirements-ci.txt
+/tmp/zz/bin/zizmor --offline .github/workflows template/.github/workflows        # no findings, exit 0
+/tmp/zz/bin/zizmor --offline scripts/ci/tests/fixtures/zizmor-bad.yml             # MUST fail (exit 11-14)
 claude plugin validate .
 ```
 
@@ -538,3 +553,6 @@ Required status checks (the job names in `.github/workflows/ci.yml`): `Hook self
 `Plugin manifest`. Strict (branches must be up to date), no force pushes, no deletions, enforced
 for administrators, a PR required before merging. Read back with
 `gh api repos/<owner>/dev-brain/branches/main/protection`.
+The `zizmor (workflow security)` job (zizmor, offline, over `.github/workflows/` and
+`template/.github/workflows/`, plus its known-bad fixture) runs on every PR too; it is required
+only once the user adds that name to the protection.

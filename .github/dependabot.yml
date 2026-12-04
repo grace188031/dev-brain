@@ -72,3 +72,22 @@ updates:
         update-types:
           - "minor"
           - "patch"
+
+  # dev-brain's OWN CI tool pins in .github/requirements-ci.txt (zizmor for
+  # the zizmor job of ci.yml; not synced to consumers). Exact pins with
+  # --hash lines: Dependabot's pip updater rewrites the hashes with the version.
+  - package-ecosystem: "pip"
+    directory: "/.github"
+    target-branch: "main"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    cooldown:
+      default-days: 7
+    schedule:
+      interval: "weekly"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
