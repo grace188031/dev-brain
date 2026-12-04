@@ -15,9 +15,12 @@ could get wrong, so none of them depends on the model noticing:
           an @mention) or the skip marker. Exit 0 clean, 1 refused (one line per
           finding naming its class; a secret, an email, an id or a connection
           string is never echoed in full), 2 usage. It is a best-effort pattern
-          filter, not a guarantee: another organisation's repository inside a
-          public URL, a phone or card number, a name, or a private fact in plain
-          words passes, and is left to the model's read and the user's review.
+          filter, not a guarantee. Known passes, left to the model's read and the
+          user's review: another organisation's repository inside a public URL, a
+          single-label or name:port host (db-prod-01, postgres-primary:5432,
+          grafana:3000), a two-label internal name on no known TLD
+          (payments.billing), a bucket, project or region name, a phone or card
+          number, a person's name, and any private fact in plain words.
   dedupe  --lessons LESSONS.md [--also F ...] [--open-prs-json F] --text T | --text-file F
           Compare one lesson with every row of the files given (table rows of
           every section, and bullet lines) and with the open lesson PRs
@@ -426,7 +429,8 @@ def corpus(lessons: Path, also: list[Path]) -> list[Entry]:
 # manual promotion, a miss publishes private data (security review P1-2).
 # It is a best-effort pattern filter, NOT a guarantee. Known passes, left to the
 # model's own read in promote-lesson step 2 and to the user, who reviews and
-# merges every lesson PR: another organisation's repository named inside a public
+# merges every lesson PR (the full list is in the module docstring): another
+# organisation's repository named inside a public
 # URL (`https://github.com/<org>/<private repo>/issues/12`), a phone or card
 # number, a person's or customer's name, and any private fact written as plain
 # words.
@@ -462,11 +466,53 @@ CODE_WORD_CC = set("id is in it to do at as by no me us so py sh js ts md rb go 
 # Two-label names that read as hosts but are well-known library or code names.
 CODE_NAMES = {"socket.io", "request.app", "logger.info", "user.name", "logger.warn", "console.info", "app.info",
               "flask.app", "fastapi.app", "express.app", "next.app"}
-SECRET_NAME = (r"(?<![A-Za-z0-9])[A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
-               r"private[_-]?key|bearer|credentials?)[A-Za-z0-9_-]*\s*[=:]\s*")
+# One rule for every credential syntax (gate review S1): a credential word anywhere in
+# an identifier, flag, quoted key or XML tag (`DB_PASSWORD`, `--api-key`, `"apiKey"`,
+# `<password>`, `x-api-key`), then an introducer (any mix of quotes, `=`, `:`, `>` and
+# spaces), then the next token: the VALUE. `auth` counts only as a whole name part
+# (`auth=`, `x_auth_token`), never inside `author` or `oauth`.
+CRED_NAME = re.compile(
+    r"(?<![A-Za-z0-9_.-])(-{0,2}[A-Za-z0-9_.-]*?(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|apikey|"
+    r"access[_-]?key|signing[_-]?key|encryption[_-]?key|private[_-]?key|client[_-]?secret|credentials?|bearer|"
+    r"(?:(?<![A-Za-z0-9])|(?<=[_-]))auth(?![A-Za-z0-9]))[A-Za-z0-9_-]*)", re.I)
+CRED_INTRO = re.compile(r"[\"'\s=:>]+")
 PLACEHOLDER = re.compile(
     r"(<[^>]*>|\$\{\{.*|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|x{3,}|\*{3,}|\.{3}|…|true|false|yes|no|required|optional|"
     r"none|null|empty|redacted|changeme|placeholder|example|read|write|unset|\S{0,3})$", re.I)
+# Clients whose -u user:pass / -p<password> options carry a credential with no keyword (S2).
+CRED_CLIENTS = re.compile(r"\b(?:curl|wget|mysql|psql|mongo|mongosh|redis-cli|docker|podman|ssh|scp|sshpass|ftp|lftp|"
+                          r"smbclient|az|aws|gcloud|kubectl|helm)\b")
+
+
+def _cred_value(after: str) -> tuple[str, bool, int] | None:
+    """(value, quoted, length consumed) of the token after a credential name's introducer."""
+    if after.startswith("${{"):
+        end = after.find("}}")
+        return after[: end + 2 if end >= 0 else len(after)], False, end + 2 if end >= 0 else len(after)
+    if after[:1] in "\"'":
+        q = after[0]
+        end = after.find(q, 1)
+        if end < 0:
+            return None
+        return after[1:end], True, end + 1
+    if after.startswith("<"):
+        end = after.find(">")
+        return (after[: end + 1], False, end + 1) if end >= 0 else None
+    m = re.match(r"[^\s`'\",;)<}\]]+", after)
+    return (m.group(0).rstrip(".:"), False, m.end()) if m else None
+
+
+def _value_like(v: str, quoted: bool, strict: bool) -> bool:
+    """A credential VALUE, not a placeholder, a flag, a variable or a word of prose."""
+    if not v or PLACEHOLDER.fullmatch(v) or v.startswith("-") or re.fullmatch(r"\$\{?\w+\}?|%\w+%", v):
+        return False
+    if quoted or strict:
+        return True
+    if re.search(r"\d", v) and re.search(r"[A-Za-z]", v):
+        return True                                  # letters and digits: hunter2, 4f9a8b7c6d5e
+    if re.search(r"[A-Za-z]", v) and re.search(r"[^A-Za-z0-9]", v.strip("()")):
+        return True                                  # letters and symbols: correct-horse-battery
+    return False
 
 
 def _redact(v: str) -> str:
@@ -514,15 +560,42 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
 
     if SKIP_MARK.search(rest) or "dev-brain:skip" in rest:
         take("skip marker", "<!-- dev-brain:skip ... -->: a promoted line would be invisible to dedupe", "dev-brain:skip")
-    # a secret word anywhere in an assigned name (DB_PASSWORD=..., api_key: ...), unless the value is a placeholder
-    for m in list(re.finditer(SECRET_NAME, rest, re.I)):
-        after = rest[m.end():]
-        if after.startswith("${{"):
+    # a credential name followed by a value, in any syntax (S1); see CRED_NAME
+    src = rest
+    for m in list(CRED_NAME.finditer(src)):
+        intro = CRED_INTRO.match(src, m.end())
+        if not intro:
+            continue                                 # the identifier goes on (`secrets.X`): no value here
+        got = _cred_value(src[intro.end():])
+        if got is None:
             continue
-        val = re.match(r"['\"]?([^\s`'\",;)]*)", after).group(1)
-        if PLACEHOLDER.fullmatch(val):
+        val, quoted, used = got
+        sep = intro.group(0)
+        if sep.startswith(">") and src[max(0, m.start() - 1):m.start()] != "<":
+            continue                                 # the end of a placeholder (`<realistic password>`), not a tag
+        # `=` assigns: any value but a placeholder is a secret. A flag, a quoted key, a
+        # `:` or a tag takes the value test. Plain prose ("the token is checked",
+        # "no credentials (401)") only refuses a letters-and-digits or quoted value.
+        strict = "=" in sep
+        if not (strict or quoted or m.group(1).startswith("-") or re.search(r"[\"':>]", sep)):
+            if not (quoted or (re.search(r"\d", val) and re.search(r"[A-Za-z]", val) and len(val) >= 6)):
+                continue
+        if _value_like(val, quoted, strict):
+            span = src[m.start(): intro.end() + used]
+            take("secret-looking token", _redact(span), span)
+    # -u user:pass and -p<password> on a database, container or cloud client's command line (S2)
+    if CRED_CLIENTS.search(rest):
+        for m in list(re.finditer(r"(?<!\S)(?:-u|--user)[ =]\S+:\S+|(?<!\S)-p(\S+)|(?<!\S)(?:-p|--password)\s+(\S+)", rest)):
+            v = m.group(1) or m.group(2) or ""
+            if m.group(0).startswith(("-u", "--user")) or (v and not v.isdigit() and not v.startswith("-")):
+                take("secret-looking token", _redact(m.group(0)), m.group(0))
+    # a quoted bare hex of 16+ (unless right after commit, sha or pin)
+    src = rest
+    for m in list(re.finditer(r"([\"'])([0-9a-fA-F]{16,})\1", src)):
+        before = re.findall(r"[A-Za-z]+", src[max(0, m.start() - 24):m.start()])
+        if before and before[-1].lower() in ("commit", "sha", "sha1", "pin"):
             continue
-        take("secret-looking token", _redact(m.group(0) + val), m.group(0) + val)
+        take("secret-looking token", _redact(m.group(2)), m.group(0))
     # private key blocks and known token shapes
     for r, fl in [(r"-----BEGIN [A-Z ]*PRIVATE KEY[^\n]*", 0),
                   (r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{8,}", 0),
@@ -592,8 +665,9 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
         elif len(joined) >= 32 and re.fullmatch(r"[0-9a-fA-F]+", joined):
             take("secret-looking token", _redact(v), v)
     # hex runs of 32+ (a 40-hex commit SHA right after "commit", "sha" or "pin" is provenance)
-    for m in list(re.finditer(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32,}(?![0-9a-fA-F])", rest)):
-        before = re.findall(r"[A-Za-z]+", rest[max(0, m.start() - 24):m.start()])
+    src = rest
+    for m in list(re.finditer(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32,}(?![0-9a-fA-F])", src)):
+        before = re.findall(r"[A-Za-z]+", src[max(0, m.start() - 24):m.start()])
         if len(m.group(0)) == 40 and before and before[-1].lower() in ("commit", "sha", "sha1", "pin"):
             rest = rest.replace(m.group(0), " ")
             continue
@@ -624,9 +698,10 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
             take("account or org id", _redact(m.group(0)), m.group(0))
     # IPv4: always refused, except a version-like number (every octet under 100) right
     # after "version ", "v" or "@"; a sentence-final period is not part of the number
-    for m in list(re.finditer(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\w|\.\d)", rest)):
+    src = rest
+    for m in list(re.finditer(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\w|\.\d)", src)):
         octets = [int(g) for g in m.groups()]
-        pre = rest[:m.start()]
+        pre = src[:m.start()]
         if all(o < 100 for o in octets) and re.search(r"(?:\bversion |(?<![A-Za-z])v|@)$", pre, re.I):
             continue
         if all(o <= 255 for o in octets):
@@ -638,11 +713,12 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
         if re.search(r"[0-9A-Fa-f]", v):
             take("ip address", v, v)
     # hostnames, matched without regard to case, with underscores, after a dot or before a suffix
-    for m in list(re.finditer(r"(?<![A-Za-z0-9])((?:[A-Za-z0-9_-]+\.)+[A-Za-z]{2,})(?![A-Za-z0-9])", rest)):
+    src = rest
+    for m in list(re.finditer(r"(?<![A-Za-z0-9])((?:[A-Za-z0-9_-]+\.)+[A-Za-z]{2,})(?![A-Za-z0-9])", src)):
         name = m.group(1)
-        if name.startswith("*.") or rest[max(0, m.start() - 2):m.start()] == "*.":
+        if src[max(0, m.start() - 2):m.start()] == "*.":
             continue                       # a wildcard (*.vendor.app) names a platform, not a host
-        word = re.search(r"\S*$", rest[:m.start()]).group(0) + re.match(r"\S*", rest[m.end():]).group(0)
+        word = re.search(r"\S*$", src[:m.start()]).group(0) + re.match(r"\S*", src[m.end():]).group(0)
         if _is_host(name, "/" in word):
             take("hostname", name.lower(), name)
     return found

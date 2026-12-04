@@ -493,6 +493,56 @@ class ShapeTests(unittest.TestCase):
                 rc, out = self.shape(text)
                 self.assertEqual(rc, 0, f"{text}: {out}")
 
+    def test_gate_review_credential_forms_are_refused(self) -> None:
+        """Gate review S1 and S2: a credential name followed by a value, in any syntax."""
+        w = "Winter" + "2026!"
+        cases = [
+            # S1: quoted keys, CLI flags
+            f'The config had "password": "{w}" checked in, so add a secret scan.',
+            'The config had "apiKey": "9f8e7d6c5b4a" checked in, so add a secret scan.',
+            'json: {"token":"a1b2c3d4e5f6"} came back in the error page.',
+            f'The fixture had {{"db_password": "{w}"}} in it.',
+            "settings: 'secret_key': 'django-insecure-abc' was committed.",
+            '"client_secret" : "a1b2c3d4e5f6"',
+            "Run the migration with --password hunter2 only against the scratch database.",
+            "Login with --token 8c1f4e2a9b7d6c5e fails when the clock is skewed.",
+            "Deploy with --api-key 4f9a8b7c6d5e from the runner.",
+            # S1: the other must-refuse forms
+            "SIGNING_KEY=correct-horse-battery", "ENCRYPTION_PASSPHRASE=open sesame 42", "auth=Winter2026",
+            f"<password>{w}</password>", "x-api-key 4f9a8b7c6d5e4f3a", f"password '{w}'",
+            # S2: credentials with no keyword
+            f"curl -u admin:{w} against the health route", f"Run mysql -u root -p{w} only on the scratch box.",
+            f"docker login -u ci -p {w} leaks in ps.",
+            # a quoted bare hex of 16+
+            'The header carried "8c1f4e2a9b7d6c5e" for a day.',
+        ]
+        for text in cases:
+            with self.subTest(text=text):
+                self.refused(text)
+
+    def test_gate_review_must_accept(self) -> None:
+        for text in ["Set `GH_TOKEN: ${{ github.token }}` in the step env.", "Write `token: <redacted>` in docs.",
+                     "Set `persist-credentials: false` on checkout.", "Pass `password: ${DB_PASSWORD}` in.",
+                     "Merge with `--match-head-commit <sha>` only.", "Read `${{ secrets.X }}` in one step.",
+                     "Set `API_KEY=<your key>` in the example.", "Rotate the token after a leak.", "Never log the password.",
+                     "The secret scan runs on every PR.", "Use a token with read scope.", "The token is checked first.",
+                     "A password that expires is still a password.", "Plan token rotation each quarter.",
+                     "No credentials (401), another owner's resource (denied), and the wrong role (403).",
+                     "Run `mkdir -p dir` first.", "Connect with `ssh -p 2222 host` from the runner.",
+                     "Pin commit \"0123456789abcdef0123456789abcdef01234567\" and nothing else."]:
+            with self.subTest(text=text):
+                rc, out = self.shape(text)
+                self.assertEqual(rc, 0, f"{text}: {out}")
+
+    def test_two_hex_runs_on_one_line_use_their_own_offsets(self) -> None:
+        """Gate review S5: an earlier replacement must not shift the commit/sha/pin look-behind."""
+        key = "ab" * 16
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        rc, out = self.shape(f"Key {key} leaked once; pin commit {sha} stays.")
+        self.assertEqual((rc, out.count("REFUSED")), (1, 1), out)
+        rc, out = self.shape(f"Pin commit {sha} stays; key {key} leaked once.")
+        self.assertEqual((rc, out.count("REFUSED")), (1, 1), out)
+
     def test_hex_next_to_commit_sha_or_pin_stays_allowed(self) -> None:
         for text in ["Pin commit 0123456789abcdef0123456789abcdef01234567 and nothing else.",
                      "The pin 0123456789abcdef0123456789abcdef01234567 is a release."]:

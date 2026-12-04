@@ -508,7 +508,7 @@ mv "$LC" "$LN"
 expect_bash allow "lesson clone: push -u origin HEAD with -C from the consumer's feature checkout" "git -C $LN push -u origin HEAD" "$R"
 expect_bash allow "lesson clone: push -u origin HEAD with -C from the consumer's staging checkout" "git -C $LN push -u origin HEAD" "$S"
 expect_bash deny  "lesson clone: a push to main is still a protected target"          "git -C $LN push origin HEAD:main" "$R"
-expect_bash allow "lesson clone: gh pr create --base main with the cwd inside the clone" "gh pr create --base main --title t --body-file b.md" "$LN"
+expect_bash allow "lesson clone: gh pr create --repo <slug> --head lesson/... --base main with the cwd inside the clone" "gh pr create --repo o/dev-brain --head lesson/app-2026-12-03-quote-globs --base main --title t --body-file b.md" "$LN"
 expect_bash deny  "lesson clone: the same gh pr create typed from the consumer checkout (cd in the command does not move the cwd)" "cd $LN && gh pr create --base main --title t --body-file b.md" "$R"
 expect_bash deny  "lesson clone: --repo does not lift the consumer's base rule (the cwd decides)" "gh pr create --repo o/dev-brain --head lesson/x --base main --title t --body-file b.md" "$R"
 
