@@ -810,7 +810,7 @@ the lesson reaches this repo only through a later pin bump.
    dev-brain's current `main` and its open lesson PRs, append, optional draft check, the publish
    confirmation (the user's yes for that one line), PR. Keep its result line. With no user to
    ask, nothing is published: the result is `not promoted: awaiting the user's confirmation`.
-5. **A failure here never fails or undoes the save.** No network, a shape refusal, a `gh` error,
+5. **A failure here never fails or undoes the save.** No network, a scan refusal (shape or gitleaks), a `gh` error,
    a denied command, a dirty clone: print one line, `lessons: <path:line> not promoted: <reason>`,
    clean up the throwaway clone, and go on with the next line, then Step 11.
 6. **Record** each result in the SAVE COMPLETE summary under `Lessons -> dev-brain`: the

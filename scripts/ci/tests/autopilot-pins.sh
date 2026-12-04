@@ -577,7 +577,18 @@ present 'never the working tree, and is read by the script, never sourced' "$PRO
 present 'branch name carry the nickname: no `owner/name`, file path, line or PR number of this repo.' "$PROMOTE"
 present 'the `note` line of `<S>/origin.json`' "$PROMOTE"
 present 'Source: <origin>. Promoted by /dev-brain:promote-lesson.' "$PROMOTE"
-present '--title "docs(lessons): promote <id> from <short>"' "$PROMOTE"
+# The PR title is a scanned and shown file (review C11), not a string typed into the command.
+present 'docs(lessons): promote <id> from <short>' "$PROMOTE"
+present '--title "$(cat <S>/title.txt)" --body-file <S>/body.md' "$PROMOTE"
+absent_in '--title "docs(lessons): promote <id> from <short>"' "$PROMOTE"
+present 'git -C <D> branch --show-current > <S>/branch.txt && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan' "$PROMOTE"
+present '<S>/branch.txt <S>/title.txt' "$PROMOTE"
+present "--forbid '<source repo>' --forbid '<repo name>'" "$PROMOTE"
+present 'the staged row'"'"'s lesson cell (`<S>/row.txt`), which must be the same' "$PROMOTE"
+# the last scan call comes before the confirmation (review C11 d)
+scan9=$(grep -n 'lessons_check.py scan --text-file <S>/row.txt' "$PROMOTE" | head -1 | cut -d: -f1)
+conf9=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
+if [ -n "$scan9" ] && [ -n "$conf9" ] && [ "$scan9" -lt "$conf9" ]; then ok "the final scan call precedes the publish confirmation"; else bad "the final scan call precedes the publish confirmation (scan=$scan9 conf=$conf9)"; fi
 absent_in 'there is no setting for a nickname' "$PROMOTE"
 absent_in 'there is no nickname setting' "$PLUGIN/README.md"
 present 'GUARD_PROJECT_NICKNAME' "$PLUGIN/skills/lessons/SKILL.md"
