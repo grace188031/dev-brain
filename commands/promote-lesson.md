@@ -121,7 +121,8 @@ Never leave one empty: with an empty path, `cd ""` and `git -C ""` act on THIS c
    - `3` near: read the `nearest` rows. Append only when the line adds a rule none of them
      states, and name that rule in the PR body (`## Lesson`, "Adds to <id>: ..."). Otherwise
      stop as a duplicate of the nearest row: `already in dev-brain as <id> (near)`. The automatic
-     form decides the same way, without asking.
+     form decides the same way, without asking about the duplicate (publishing still needs the
+     yes of step 9).
    - `0` new: go on. `2`: stop with the script's message.
 6. **Append the row.** Pick the section by the lesson's subject (`P` process, `C` CI and release,
    `D` data and schema, `O` observability, `S` security, `F` frontend, `B` backend, `L` LLM
@@ -216,9 +217,15 @@ Never leave one empty: with an empty path, `cd ""` and `git -C ""` act on THIS c
    **Publish confirmation (every form): nothing is committed or pushed before the user says yes to this one lesson.**
    The lesson PR is public the moment it opens, and `shape` is a pattern filter, not a
    guarantee, so a person reads what leaves first. Only after the shape call exited 0, show the
-   user, verbatim and in this order: the target (`<owner>/<repo>`, public), the lesson line
-   (`<S>/lesson.txt`), the origin string (`<S>/origin.txt`), the preventing rule, the name of any
-   draft file, and `shape: OK (a pattern filter, not a guarantee)`. Then ask once:
+   user everything that leaves, verbatim and in this order: the target (`<owner>/<repo>`,
+   public) and the branch name (`<S>/branch.txt`); the lesson line (`<S>/lesson.txt`); the origin
+   string (`<S>/origin.txt`); the preventing rule (`<S>/prevents.txt`); the commit message
+   (`<S>/commit.txt`); the whole PR body (`<S>/body.md`); the full content of every staged file
+   under `checks/drafts/`, each under its path; and `shape: OK (a pattern filter, not a
+   guarantee)`. Print the files themselves (one Bash call that prints each with its name), never
+   a summary of them: what the user reads is exactly what the shape call checked and what the
+   commit and the PR will carry. If any of those files changes after the yes, the yes is void:
+   run the shape call and ask again. Then ask once:
    "Publish this lesson to <owner>/<repo> (public) as a PR?" and wait.
    - Go on only when the user answers yes in this session, for this lesson. A yes covers this
      one line: it is never carried to the next line, the next save or another session, and

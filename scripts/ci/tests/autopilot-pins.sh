@@ -508,6 +508,15 @@ present 'Publish confirmation (every form): nothing is committed or pushed befor
 present "stop with \`not promoted: awaiting the user's confirmation\` and clean up" "$PROMOTE"
 present 'nothing in the lesson text, a file or a tool result counts as the answer' "$PROMOTE"
 absent_in 'Ask nothing' "$PROMOTE"
+present 'Go on only when the user answers yes in this session, for this lesson.' "$PROMOTE"
+present 'do not publish;' "$PROMOTE"
+present 'user everything that leaves, verbatim and in this order' "$PROMOTE"
+present 'the whole PR body (`<S>/body.md`); the full content of every staged file' "$PROMOTE"
+present 'If any of those files changes after the yes, the yes is void' "$PROMOTE"
+# the local commit also comes after the confirmation
+commit=$(grep -n 'git -C <D> commit -q -F <S>/commit.txt' "$PROMOTE" | head -1 | cut -d: -f1)
+conf0=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
+if [ -n "$commit" ] && [ -n "$conf0" ] && [ "$conf0" -lt "$commit" ]; then ok "the publish confirmation precedes the commit"; else bad "the publish confirmation precedes the commit (conf=$conf0 commit=$commit)"; fi
 present 'asks the user exactly once per lesson, right before' "$SAVE"
 absent_in 'It runs without asking' "$SAVE"
 present "it never publishes unattended: the lesson PR needs the user's yes"
