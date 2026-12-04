@@ -489,7 +489,9 @@ def _cred_value(after: str) -> tuple[str, bool, int] | None:
     if after.startswith("${{"):
         end = after.find("}}")
         return after[: end + 2 if end >= 0 else len(after)], False, end + 2 if end >= 0 else len(after)
-    if after[:1] in "\"'":
+    if not after:
+        return None  # the name ends the text: no value follows
+    if after[0] in "\"'":
         q = after[0]
         end = after.find(q, 1)
         if end < 0:

@@ -510,6 +510,8 @@ class ShapeTests(unittest.TestCase):
             # S1: the other must-refuse forms
             "SIGNING_KEY=correct-horse-battery", "ENCRYPTION_PASSPHRASE=open sesame 42", "auth=Winter2026",
             f"<password>{w}</password>", "x-api-key 4f9a8b7c6d5e4f3a", f"password '{w}'",
+            f"<password>{w}</password>",  # ends the text right after the closing tag
+            f"the value sat in <password>{w}</password>",
             # S2: credentials with no keyword
             f"curl -u admin:{w} against the health route", f"Run mysql -u root -p{w} only on the scratch box.",
             f"docker login -u ci -p {w} leaks in ps.",
