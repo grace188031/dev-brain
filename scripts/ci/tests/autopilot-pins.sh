@@ -474,5 +474,31 @@ START=$PLUGIN/commands/start.md
 present 'Push in a separate Bash call' "$START"
 present 'the guard hook judges the branch checked out when a call starts' "$START"
 
+# app-template PR #2 (v0.1.6 F3): the review loop did not converge (4 rounds: 10, 6, 10, 9 findings,
+# important 2, 1, 1, 0). ONE stop rule, stated once in the synced merge-gates.md and referenced by the
+# same sentence from save.md, autopilot.md and the CLAUDE.md core; the per-head gate around it is unchanged.
+MG=$PLUGIN/template/.claude/rules/merge-gates.md
+STOP='Once a review round has no `important` finding AND the merge-gate security review of the current head is PASS, the loop stops: the remaining nits are not fixed in another round.'
+STOP_REF='The review-loop stop rule in `.claude/rules/merge-gates.md` says when the review rounds end and where the remaining nits go.'
+present "$STOP" "$MG"
+n=$(cd "$PLUGIN" && grep -rlF -- "$STOP" commands agents skills template | wc -l | tr -d ' ')
+if [ "$n" = 1 ]; then ok "stop rule: stated in exactly one file"; else bad "stop rule: stated in $n files (want 1: merge-gates.md, the others reference it)"; fi
+present 'They go to the user at "merge #N?", each with a proposed owner (fix in this PR now / follow-up story or bug / accept as is, with the reason), and are recorded as a comment on the PR.' "$MG"
+present 'A fix push made after that point for a nit the user chose to fix now needs the security review re-run on the new head (the gate is per head commit) but does not reopen the nit loop' "$MG"
+present 'a finding is `important` when the merge-gate security reviewer labels it P0 or P1' "$MG"
+present 'every other finding (P2, P3, medium, low, a `/code-review` nit or pre-existing note) is a nit' "$MG"
+# What the stop rule does NOT change, pinned beside it.
+present 'a head that was not security-reviewed is never merged, by Claude or on the user'"'"'s yes' "$MG"
+present 'any P0 or P1 or `important` finding, including one the re-run finds in the fix push, is fixed or given `FALSE_POSITIVE` or `ALREADY_FIXED`' "$MG"
+present 'a locked-path PR still needs the user'"'"'s `security-reviewed` label' "$MG"
+present 'open nits make the PR "merge #N?"' "$MG"
+present 'the autopilot allow-list is unchanged' "$MG"
+present 'the merge gate is a fresh `dev-brain:security-reviewer` agent spawned by the merging session on the exact head SHA (PASS, no P0 or P1)' "$MG"
+present 'and on GREEN writes `.claude/.green-<pr>` with the PR head SHA' "$MG"
+present 'A push after the review means a new review.' "$SAVE"
+present 'The class check and the review are ONE unit tied to `$SHA`; both are redone whenever the SHA moves.'
+present 'Write `VERDICT: PASS` only when there is no P0 and no P1 finding'
+for f in "$SAVE" "$F" "$CORE"; do present "$STOP_REF" "$f"; done
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -207,6 +207,8 @@ a release.
   no `checks` key at all (HTTP 200 and `status: ready` are still required). If your
   `readiness-health` block sets `HEALTH_CHECK_KEYS` empty, or leaves it out, while your route
   reports a `database` check, set `HEALTH_CHECK_KEYS: database` in that block in the pin-bump PR.
+- `.claude/rules/merge-gates.md` (shared part) and the CLAUDE.md core gain the review-loop stop
+  rule; the sync writes both, and your `project` keep block in `merge-gates.md` is untouched.
 
 #### Upgrading to v0.1.5 from v0.1.4
 
