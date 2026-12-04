@@ -173,6 +173,9 @@ jobs:
           # 5b. The weekly lessons sweep script's self-test (DEV_BRAIN_ROOT is
           #    exported above). A fixed line, as above.
           bash .github/scripts/tests/test-lessons-sweep.sh || rc=1
+          # 5c. The weekly sync drift script's self-test (a stub sync-brain.sh;
+          #    no network). A fixed line, as above.
+          bash .github/scripts/tests/test-sync-drift.sh || rc=1
           # 6. This project's own extra self-tests, last.
           # sync-brain:keep guard-tests
           # For example a project test of its own guard script:

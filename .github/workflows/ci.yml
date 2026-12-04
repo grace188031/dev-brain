@@ -82,7 +82,8 @@ jobs:
                    template/.github/scripts/test-detect-changes.sh template/.github/scripts/test-pr-body-check.sh \
                    template/.github/scripts/tests/test-check-health-ready.sh template/.github/scripts/tests/test-preview-smoke-guard.sh \
                    template/.github/scripts/tests/test-plan-lint-ci.sh template/.github/scripts/tests/test-bootstrap.sh \
-                   template/.github/scripts/tests/test-lint-shell.sh template/.github/scripts/tests/test-lessons-sweep.sh; do
+                   template/.github/scripts/tests/test-lint-shell.sh template/.github/scripts/tests/test-lessons-sweep.sh \
+                   template/.github/scripts/tests/test-sync-drift.sh; do
             echo "== $t"
             bash "$t" || { echo "::error::$t failed"; rc=1; }
           done

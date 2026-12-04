@@ -28,6 +28,7 @@
 .github/workflows/pr-body-check.yml
 .github/workflows/preview-smoke.yml
 .github/workflows/lessons-sweep.yml
+.github/workflows/sync-drift.yml
 
 # The CI scripts the workflows run, and their self-tests.
 .github/scripts/detect-changes.sh
@@ -42,6 +43,11 @@
 .github/scripts/tests/test-check-health-ready.sh
 .github/scripts/lessons-sweep.sh
 .github/scripts/tests/test-lessons-sweep.sh
+# The weekly Sync Drift check (sync-drift.yml runs sync-drift.sh, which runs the
+# pinned plugin's sync-brain.sh --check), and its self-test. Keep block:
+# drift-schedule (the cron line) in the workflow; the scripts have none.
+.github/scripts/sync-drift.sh
+.github/scripts/tests/test-sync-drift.sh
 
 # CI tool pins and the Dependabot configuration.
 .github/requirements-ci.txt
