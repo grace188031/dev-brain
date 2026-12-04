@@ -221,7 +221,8 @@ For a repository created from an app template. Branch names here are the convent
 
 ### The one-script path: `scripts/new-app.sh`
 
-From a clone of this repository checked out at the release tag your template pins, in a plain
+From a clone of this repository checked out at the release tag your template pins (v0.1.6 or
+later: the script runs that checkout's `template/.github/scripts/bootstrap.sh`), in a plain
 terminal (not a Claude Code session) where `gh` is logged in as you, for example with the
 `grace188031/app-template` template:
 
@@ -231,12 +232,18 @@ bash <dev-brain clone>/scripts/new-app.sh <owner>/<new-app> --template grace1880
 ```
 
 `--template` (or the environment variable `DEV_BRAIN_APP_TEMPLATE`) is required; there is no
-default. `--dry-run` prints every command without running any write; `--help` prints the
+default. The repository is private unless `--public`; on a GitHub Free account a private
+repository cannot have branch protection, rulesets or auto-merge, so step 2 stops there with
+exit 2. A repository name starting with `.` is refused. `--dry-run` prints every command without
+running any write; `--allow-other-marketplace` is described in step 1; `--help` prints the
 script's header. The script never logs in. Each step is announced with a numbered line, and the
-first failure stops the run (exit 1; exit 2 is a usage error or a missing tool) and prints what
-was done, what was not, and the commands for the remaining steps:
+first failure stops the run (exit 1; exit 2 is a usage error, a missing tool, or a dev-brain
+checkout older than v0.1.6) and prints what is actually done (repository created, clone present,
+bootstrap applied, plugin installed, `.claude/settings.json` restored), what is not, and the
+commands for the rest from that state:
 
-0. Checks that `gh`, `git`, `jq` and `claude` are on `PATH`, that `<dir>/<new-app>` and the
+0. Checks that `gh`, `git`, `jq` and `claude` are on `PATH`, that this checkout has
+   `template/.github/scripts/bootstrap.sh`, that `<dir>/<new-app>` and the
    repository do not exist yet, and that the template repository has GitHub's **"Template
    repository"** flag (`gh repo view <template> --json isTemplate`). Without the flag `gh repo
    create --template` fails, so the script stops and prints the fix: the template's Settings ->
@@ -244,20 +251,36 @@ was done, what was not, and the commands for the remaining steps:
    changes the flag itself.
 1. `gh repo create <owner>/<new-app> --private --template <template> --clone`. A repository made
    from a template can be empty for a few seconds; the script fetches again (10 tries, 3 seconds
-   apart) and stops if the clone still has no commit.
-2. Runs the clone's `.github/scripts/bootstrap.sh --repo <owner>/<new-app>`, then the same with
-   `--check` (manual steps 1 to 3 below). A template still on the old layout has it at
-   `scripts/bootstrap.sh`; a template with neither predates the script, and the run stops there.
+   apart) and stops if the clone still has no commit (the recovery is `git -C <clone> pull`).
+   Then it reads the pin from the clone's committed `.claude/settings.json`, each field on its
+   own: exactly one marketplace with a `github` source, a plain `<owner>/<name>` repository and a
+   `ref` of exactly 40 lower-case hex characters, and exactly one enabled plugin
+   `<name>@<that marketplace>` with plain names. Anything else stops the run before step 2. The
+   marketplace repository must be the `origin` of the dev-brain clone you run the script from
+   (https and ssh URLs compare equal); otherwise a WARNING names both and the run stops, unless
+   `--allow-other-marketplace`.
+2. Runs THIS dev-brain checkout's `template/.github/scripts/bootstrap.sh --repo <owner>/<new-app>`
+   with the clone as the working directory (it reads the clone's `.claude/guard.conf` and
+   `plan_sync/board.config.json`), then the same with `--check` (manual steps 1 to 3 below). It
+   never executes a script from the new clone: the bootstrap runs with your admin `gh` session.
+   Its exit 2 (usage, a prerequisite, a failed read or write, or existing protection stricter
+   than its baseline, which its own `--force-protection` lowers) stops the run with its message.
 3. Installs the plugin for this clone at project scope, before the first Claude Code session, so
-   no restart is needed. The marketplace, its repository, its `ref` (the pin, which must be a
-   full 40-character SHA) and the plugin come from the clone's committed `.claude/settings.json`.
-   In a clone Claude Code has never trusted, `claude plugin install` cannot see the repository's
+   no restart is needed, with the plugin and marketplace read in step 1. In a clone Claude Code has never trusted, `claude plugin install` cannot see the repository's
    `extraKnownMarketplaces` (it fails with `Plugin "dev-brain" not found in marketplace
    "dev-brain"`), so the script then runs `claude plugin marketplace add <repo>#<ref> --scope
    project` and installs again. It restores the committed `.claude/settings.json` after checking
    that the difference is only the rewrite described under "Bumping the pin", and stops with the
    diff, restoring nothing, on any other change. Any other new or changed file in the clone also
-   stops it. It prints `claude plugin list` as a best-effort confirmation.
+   stops it. It prints `claude plugin list` as a best-effort confirmation. Unverified risk: when a
+   `dev-brain` marketplace is already known on this machine at another ref, the first install may
+   come from THAT ref, not the clone's pin. The script therefore reads
+   `~/.claude/plugins/installed_plugins.json` (or `$CLAUDE_CONFIG_DIR/plugins/...`; entries
+   `{scope, version, gitCommitSha, projectPath}` under `.plugins["dev-brain@dev-brain"]`, as seen
+   on Claude Code 2.1.331) and prints a WARNING with both SHAs when this clone's entry is at
+   another commit, or says the check could not be made; it never fails the run on this. The fix
+   is `claude plugin marketplace update dev-brain`, or a marketplace remove and add at the pin,
+   then `claude plugin update dev-brain@dev-brain --scope project`.
 4. Runs this checkout's `scripts/ci/sync-brain.sh --check --root <clone>` and prints this
    checkout's version and commit next to the clone's pin, with a WARNING when they differ (the
    check then compares against another template). Drift or a sync-brain error fails the run,
@@ -272,7 +295,7 @@ What the script leaves for you:
 A re-run after a failure never destroys anything: the clone or the repository already exists,
 so it stops at step 0 and prints the commands for the remaining steps, each of which you can run
 by hand. The manual steps below are the reference for what each part sets, and the fallback for
-a template without the bootstrap script.
+a dev-brain checkout without the bootstrap script.
 
 ### The manual steps
 
@@ -292,7 +315,8 @@ a template without the bootstrap script.
 > GitHub branch protection plus the review label remain the boundary.
 
 What "Use this template" does NOT copy, and the step that supplies it. `bootstrap.sh` (in a
-consumer at `.github/scripts/bootstrap.sh`, synced from `template/`) does steps 1 to 3: run
+consumer at `.github/scripts/bootstrap.sh`, synced from `template/`; `new-app.sh` runs the
+dev-brain checkout's copy, never the new clone's) does steps 1 to 3: run
 `bash .github/scripts/bootstrap.sh --repo <owner>/<repo>` yourself, then the same with `--check`
 to verify. The steps below say what it sets.
 
