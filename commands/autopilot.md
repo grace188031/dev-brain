@@ -219,6 +219,9 @@ If anything changed, send it through the **plan-sync PR** (also used by Phase 4d
 git switch -c "chore/root/autopilot-plan-sync-$(date +%Y%m%d%H%M%S)" origin/staging
 git add {each plan.json path listed in plan_sync/board.config.json plans}
 git commit -F "$SCRATCH/plan-sync-msg.txt"   # chore(root): autopilot plan-sync; trailer per Caps
+```
+then, in a separate Bash call (the guard judges the branch checked out when a call starts, so a push in the call that left `staging` is denied whole):
+```bash
 git push -u origin HEAD
 gh pr create --base staging --body-file "$SCRATCH/plan-sync-body.md"
 ```
@@ -415,6 +418,9 @@ Create the feature branch from staging (if the worktree has tracked changes firs
 ```bash
 git fetch origin staging
 git switch -c {branch-name} origin/staging
+```
+Then push in a separate Bash call (the guard judges the branch checked out when a call starts):
+```bash
 git push -u origin HEAD
 ```
 
@@ -689,6 +695,9 @@ A regression is a test green at batch start and red after a merge, or a failed b
    ```bash
    git switch -c "revert/root/{task-id}-{sha8}" origin/staging
    git revert -m 1 {merge-sha} --no-edit
+   ```
+   then, in a separate Bash call (the guard judges the branch checked out when a call starts, so a push in the call that left `staging` is denied whole):
+   ```bash
    git push -u origin HEAD
    gh pr create --base staging --body-file "$SCRATCH/revert-body.md"   # names the test, the merge, the seen-red output
    ```

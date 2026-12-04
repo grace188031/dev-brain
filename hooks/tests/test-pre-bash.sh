@@ -39,6 +39,16 @@ expect_bash deny  "push --mirror"                       "git push --mirror origi
 expect_bash deny  "on staging: bare git push"           "git push" "$S"
 expect_bash deny  "on staging: git push origin"         "git push origin" "$S"
 expect_bash deny  "on staging: push -u origin HEAD"     "git push -u origin HEAD" "$S"
+# app-template PR #2 (v0.1.6 F1): the hook judges the branch checked out when the call STARTS, so a
+# branch creation and its push in ONE call, run from staging, is a push from staging and the whole
+# call is denied. Why /dev-brain:start, autopilot and the other commands push in a separate call
+# (scripts/ci/tests/autopilot-pins.sh pins that no command block has both).
+expect_bash deny  "on staging: checkout -b + push in one call" "git checkout -b feat/x origin/staging && git push -u origin feat/x" "$S"
+expect_bash deny  "on staging: checkout -b + push, one block on two lines" "git fetch origin staging
+git checkout -b feat/x origin/staging
+git push -u origin feat/x" "$S"
+expect_bash deny  "on staging: switch -c + push -u origin HEAD in one call" "git switch -c feat/x origin/staging && git push -u origin HEAD" "$S"
+expect_bash allow "on staging: checkout -b alone (the first of the two calls)" "git checkout -b feat/x origin/staging" "$S"
 expect_bash deny  "on main: push HEAD:feature"          "git push origin HEAD:feat/x" "$M"
 expect_bash deny  "git -C staging-checkout push"        "git -C $S push" "$R"
 g -C "$R" config branch.feat/root/story-99-1-fixture.merge refs/heads/staging

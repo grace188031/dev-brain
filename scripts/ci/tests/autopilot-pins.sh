@@ -452,5 +452,27 @@ CORE=$PLUGIN/template/CLAUDE.core.md
 present '.claude/agents/schema-guard.md' "$CORE"
 present 'security-reviewer and autopilot-task are always the plugin'"'"'s' "$CORE"
 
+# app-template PR #2 (v0.1.6 F1): the Bash guard judges the branch checked out when a call STARTS,
+# so `git checkout -b x origin/staging` and `git push -u origin x` in one call, run from `staging`,
+# is a push from `staging` and the whole call is denied (hooks/tests/test-pre-bash.sh pins it).
+# No fenced block in a command, agent, skill or synced rule creates, switches or renames a branch
+# AND pushes or opens a PR: the push is always its own Bash call, made on the new branch.
+# Fences nest the way the commands write them (a task prompt in a bare ``` fence holds ```bash
+# blocks): a fence with an info string opens a block, a bare one closes the innermost open block
+# (or opens one at the top level), and each block is judged on its own lines only.
+BLOCKS=$(cd "$PLUGIN" && find commands agents skills template/.claude/rules template/CLAUDE.core.md -name '*.md' -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
+  awk -v f="$f" '
+    /^[[:space:]]*```[[:space:]]*$/ && d > 0 { if (sw[d] && pu[d]) print f ":" st[d]; d--; next }
+    /^[[:space:]]*```/ { d++; sw[d] = 0; pu[d] = 0; st[d] = NR; next }
+    d > 0 && /git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+(checkout[[:space:]]+-[bB]|switch|branch[[:space:]]+-[mM])([[:space:]]|$)/ { sw[d] = 1 }
+    d > 0 && (/git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+push([[:space:]]|$)/ || /gh[[:space:]]+pr[[:space:]]+create/) { pu[d] = 1 }
+  ' "$f"
+done)
+if [ -z "$BLOCKS" ]; then ok "no fenced block both creates/switches a branch and pushes or opens a PR"
+else bad "branch switch and push in one block (the guard denies the whole call on staging): $(printf '%s' "$BLOCKS" | paste -sd' ' -)"; fi
+START=$PLUGIN/commands/start.md
+present 'Push in a separate Bash call' "$START"
+present 'the guard hook judges the branch checked out when a call starts' "$START"
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

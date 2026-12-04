@@ -97,6 +97,11 @@ IS_WORKTREE=$(git rev-parse --git-common-dir 2>/dev/null)
 git fetch origin staging
 git rebase origin/staging
 git branch -m {branch-name}
+```
+
+Push in a separate Bash call, after the rename:
+
+```bash
 git push -u origin {branch-name}
 ```
 
@@ -107,8 +112,17 @@ Display: `"Worktree detected — renamed branch to: {branch-name}"`
 ```bash
 git fetch origin staging
 git checkout -b {branch-name} origin/staging
+```
+
+Push in a separate Bash call, never in the same one:
+
+```bash
 git push -u origin {branch-name}
 ```
+
+Two calls because the guard hook judges the branch checked out when a call starts: in one call
+with the checkout, the push still runs from `staging` and the hook denies the whole call, so
+nothing runs; after the checkout the next call is on the feature branch.
 
 This creates the branch from `origin/staging` without checking out staging locally. The feature branch is immediately visible on GitHub, even before any code changes are made.
 
