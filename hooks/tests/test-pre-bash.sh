@@ -104,12 +104,12 @@ expect_bash deny  "merge --admin even with marker"      "gh pr merge 42 --admin 
 expect_bash deny  "gh -R repo pr merge --admin"         "gh -R o/r pr merge 42 --admin" "$R"
 green "$SHA" "$(date +%s)" 1111111111111111111111111111111111111111
 expect_bash deny  "marker script_sha != the plugin's wait-green.sh" "gh pr merge 42 --merge $MH" "$R"
-printf '%s' "$ERR" | grep -q "plugin's wait-green.sh"; _record "the script_sha deny names the plugin's script" $? "hint"
+grep -q "plugin's wait-green.sh" <<< "$ERR"; _record "the script_sha deny names the plugin's script" $? "hint"
 green "$SHA" "$(( $(date +%s) + 3600 ))"
 expect_bash deny  "marker dated in the future"          "gh pr merge 42 --merge $MH" "$R"
 green "fedcba9876543210fedcba9876543210fedcba98" "$(date +%s)"
 expect_bash deny  "merge, marker SHA != head SHA"       "gh pr merge 42 --merge --match-head-commit fedcba9876543210fedcba9876543210fedcba98" "$R"
-if printf '%s' "$ERR" | grep -q "$SHA" && printf '%s' "$ERR" | grep -q fedcba98; then _record "mismatch reason names both SHAs" 0 ""; else _record "mismatch reason names both SHAs" 1 "$ERR"; fi
+if grep -q "$SHA" <<< "$ERR" && grep -q fedcba98 <<< "$ERR"; then _record "mismatch reason names both SHAs" 0 ""; else _record "mismatch reason names both SHAs" 1 "$ERR"; fi
 green "$SHA" "$(( $(date +%s) - 3600 ))"
 expect_bash deny  "merge, marker older than 30 min"     "gh pr merge 42 --merge $MH" "$R"
 conf_set "$R" GUARD_GREEN_MAX_AGE 7200
@@ -272,7 +272,7 @@ R4=$(mkrepo)   # a one-line feature branch: the size cap cannot be what denies
 echo x > "$R4/small.txt" && g -C "$R4" add -A && g -C "$R4" commit -q -m small
 expect_bash allow "small feature PR with --base staging"         "gh pr create --base staging --title t --body b" "$R4"
 expect_bash deny  "no --base on a feature branch (would open against main)" "gh pr create --title t --body b" "$R4"
-printf '%s' "$ERR" | grep -q -- '--base staging'; _record "the deny names --base staging" $? "hint"
+grep -q -- '--base staging' <<< "$ERR"; _record "the deny names --base staging" $? "hint"
 expect_bash deny  "--fill without --base"                        "gh pr create --fill" "$R4"
 expect_bash deny  "a feature branch into main"                   "gh pr create --base main --title t --body b" "$R4"
 expect_bash deny  "--head feature into main"                     "gh pr create --base main --head feat/root/story-99-1-fixture --title t --body b" "$R4"
@@ -286,7 +286,7 @@ echo x > "$R5/small.txt" && g -C "$R5" add -A && g -C "$R5" commit -q -m small
 conf_set "$R5" GUARD_INTEGRATION_BRANCH ''
 expect_bash allow "GUARD_INTEGRATION_BRANCH='': --base main from a feature branch" "gh pr create --base main --title t --body b" "$R5"
 expect_bash deny  "GUARD_INTEGRATION_BRANCH='': still no implicit base"           "gh pr create --title t --body b" "$R5"
-printf '%s' "$ERR" | grep -q -- '--base main'; _record "the deny then names --base main" $? "hint"
+grep -q -- '--base main' <<< "$ERR"; _record "the deny then names --base main" $? "hint"
 
 echo "## heredocs piped into an interpreter are commands"
 expect_bash deny  "cat <<EOF | bash with a push"        "$(printf 'cat <<EOF | bash\ngit push origin staging\nEOF')" "$R"

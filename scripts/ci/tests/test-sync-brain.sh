@@ -192,9 +192,14 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
   check "... and a second run is a no-op" '[ "$RC" -eq 0 ] && [ "$OUT" = "sync-brain: no changes" ]' "$OUT"
   # The consumer-side fail-closed check and its self-test are synced files (user ruling
   # 2026-12-03): created byte-identical, and a differing consumer copy is drift.
-  for f in .claude/scripts/brain-guard.sh .claude/scripts/tests/test-brain-guard.sh; do
+  for f in .claude/scripts/brain-guard.sh .claude/scripts/tests/test-brain-guard.sh \
+           .github/scripts/bootstrap.sh .github/scripts/tests/test-bootstrap.sh .github/scripts/tests/stub-gh/gh \
+           .github/scripts/lint-shell.sh .github/scripts/tests/test-lint-shell.sh; do
     check "the sync creates $f byte-identical to the template" 'cmp -s "$PLUGIN/template/$f" "$R/$f"'
   done
+  # The stub gh is executed by test-bootstrap.sh from a temp copy, but the synced file keeps
+  # the template's exec bit too (sync-brain copies the mode bit when the template has it).
+  check "the synced stub gh is executable" '[ -x "$R/.github/scripts/tests/stub-gh/gh" ]'
   printf '# local edit\n' >> "$R/.claude/scripts/brain-guard.sh"
   OUT=$(cd "$R" && bash "$SB" --check 2>&1); RC=$?
   check "--check reports drift in a consumer's edited brain-guard.sh" '[ "$RC" -eq 1 ] && printf "%s\n" "$OUT" | grep -q "drift: .claude/scripts/brain-guard.sh"' "rc=$RC"
@@ -211,6 +216,19 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
     'grep -q "# mine" "$R/$LCY" && outside_keep "$R/$LCY" | grep -qE "^          bash \.claude/scripts/tests/test-brain-guard\.sh \|\| rc=1$"'
   check "... and the template's guard-tests default does not name brain-guard" \
     '! awk "/sync-brain:keep guard-tests/,/sync-brain:end guard-tests/" "$PLUGIN/template/$LCY" | grep -q brain-guard'
+  check "locked-core.yml runs test-bootstrap.sh outside any keep block, after a sync over a project's own guard-tests block" \
+    'grep -q "# mine" "$R/$LCY" && outside_keep "$R/$LCY" | grep -qE "^          bash \.github/scripts/tests/test-bootstrap\.sh \|\| rc=1$"'
+  OUT=$(cd "$R" && bash .github/scripts/tests/test-bootstrap.sh 2>&1); RC=$?
+  check "the synced test-bootstrap.sh passes from the consumer path" '[ "$RC" -eq 0 ]' "rc=$RC $(printf '%s\n' "$OUT" | tail -1)"
+  for l in "bash \\.github/scripts/tests/test-lint-shell\\.sh \\|\\| rc=1" "bash \\.github/scripts/lint-shell\\.sh \\|\\| rc=1"; do
+    check "locked-core.yml runs '$l' outside any keep block" 'outside_keep "$R/$LCY" | grep -qE "^          $l$"'
+  done
+  OUT=$(cd "$R" && bash .github/scripts/tests/test-lint-shell.sh 2>&1); RC=$?
+  check "the synced test-lint-shell.sh passes from the consumer path" '[ "$RC" -eq 0 ]' "rc=$RC $(printf '%s\n' "$OUT" | tail -1)"
+  # The lint over a consumer whose tracked files are exactly the synced template: no finding.
+  RL="$TMP/real-lint"; cp -R "$R" "$RL" && git -C "$RL" add -A
+  OUT=$(cd "$RL" && bash .github/scripts/lint-shell.sh 2>&1); RC=$?
+  check "the synced lint-shell.sh finds nothing in the synced template's own scripts" '[ "$RC" -eq 0 ]' "rc=$RC $(printf '%s\n' "$OUT" | head -3)"
   T0=$(date +%s)
   (cd "$R" && bash "$SB" >/dev/null 2>&1)
   check "... in under 10 seconds" '[ $(( $(date +%s) - T0 )) -lt 10 ]'
@@ -236,6 +254,19 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
   check "a project's own locked case survives a sync and runs" \
     'grep -q "extra/own-locked.txt" "$R/$TDC" && [ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "^PASS  project locked: extra/own-locked.txt "' \
     "rc=$RC $(printf '%s' "$OUT" | grep -E '^FAIL|own-locked' | head -3)"
+  # A project may lock .github/CODEOWNERS in its own LOCKED_RE: the case for that path is a
+  # project case (the project-locked-cases block), never a fixed one, so moving it from
+  # PROJECT_NOT_LOCKED to PROJECT_LOCKED is all the project does and the self-test passes.
+  awk '/# sync-brain:keep project-locked-cases/ { inb = 1 } inb { gsub(/ \.github\/CODEOWNERS/, "") }
+       /# sync-brain:end project-locked-cases/ { print "PROJECT_LOCKED=\"$PROJECT_LOCKED .github/CODEOWNERS\""; inb = 0 } { print }' \
+    "$R/$TDC" > "$TMP/tdc" && cat "$TMP/tdc" > "$R/$TDC"
+  sed "s|LOCKED_RE='|LOCKED_RE='^\\\\.github/CODEOWNERS\$\||" "$R/.github/workflows/locked-core.yml" > "$TMP/lc" \
+    && cat "$TMP/lc" > "$R/.github/workflows/locked-core.yml"
+  (cd "$R" && bash "$SB" >/dev/null 2>&1)
+  OUT=$(bash "$R/$TDC" 2>&1); RC=$?
+  check "a project that locks .github/CODEOWNERS (LOCKED_RE + PROJECT_LOCKED) passes the self-test" \
+    '[ "$RC" -eq 0 ] && grep -q "^PASS  project locked: .github/CODEOWNERS " <<< "$OUT"' \
+    "rc=$RC $(grep -E '^FAIL' <<< "$OUT" | head -3)"
   # A project with no cases of its own empties the block: the variables are then unset, and
   # the self-test (set -u) must still run its other cases and pass, not abort.
   awk '/sync-brain:keep project-locked-cases/ { print; skip = 1; next } /sync-brain:end project-locked-cases/ { skip = 0 } !skip' \

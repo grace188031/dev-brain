@@ -33,7 +33,7 @@ check() { # name expected actual
 old_detect() {
   local CHANGED="$1" RE="$2"
   set -o pipefail
-  if printf '%s\n' "$CHANGED" | grep -qE "$RE"; then echo true; else echo false; fi
+  if printf '%s\n' "$CHANGED" | grep -qE "$RE"; then echo true; else echo false; fi # lint-shell: ok the seen-red replay of the SIGPIPE defect; the pipe is the thing under test
 }
 
 # ---- 1. SIGPIPE: >100 KB list, the only match on line 1 -------------------
@@ -119,10 +119,11 @@ for p in .github/workflows/ci.yml .github/workflows/locked-core.yml .github/scri
          .github/scripts/test-detect-changes.sh .github/scripts/plan-lint-ci.sh .github/requirements-ci.txt \
          .semgrepignore scripts/ci/tests/own-pins.sh .claude/guard.conf .claude/settings.json .gitleaks.toml \
          .secretlintrc.json .secretlintignore plan_sync/docs-impact.json \
-         .claude/scripts/brain-guard.sh .claude/scripts/tests/test-brain-guard.sh; do
+         .claude/scripts/brain-guard.sh .claude/scripts/tests/test-brain-guard.sh \
+         .github/scripts/bootstrap.sh .github/scripts/tests/test-bootstrap.sh .github/scripts/tests/stub-gh/gh; do
   check "B2 locked: $p" "hit" "$(lc_hit "$p")"
 done
-for p in .github/dependabot.yml .github/CODEOWNERS .claude/commands/save.md .claude/rules/merge-gates.md \
+for p in .github/dependabot.yml .claude/commands/save.md .claude/rules/merge-gates.md \
          .claude/scriptsx/a.sh x/.claude/scripts/brain-guard.sh \
          scripts/other.sh docs/.semgrepignore x/.github/workflows/ci.yml backend/scripts/ci/x.sh \
          .claude/settings.local.json .claude/guard.conf.bak plan_sync/docs-impact.json.bak \
@@ -154,12 +155,16 @@ done
 #   PROJECT_NOT_LOCKED="src/auth/session.ts.bak src/authx/a.ts"
 # Either variable may be left out (an empty block runs no project case).
 # The default is the template's own project shape: the preview-smoke files
-# that send the hosting bypass secret (release-1966 F1).
+# that send the hosting bypass secret (release-1966 F1), and .github/CODEOWNERS
+# as not locked. CODEOWNERS is a project case, not a fixed one: the template's
+# LOCKED_RE does not lock it, but a project may. A project that adds
+# `^\.github/CODEOWNERS$` to its locked-re block moves the path from
+# PROJECT_NOT_LOCKED to PROJECT_LOCKED here.
 # sync-brain:keep project-locked-cases
 PROJECT_LOCKED="frontend/app/tests/e2e/bypass.ts frontend/app/tests/e2e/fixtures.ts
   frontend/app/tests/e2e/results.smoke.ts frontend/app/playwright.config.ts"
 PROJECT_NOT_LOCKED="frontend/app/tests/unit/x.test.ts frontend/app/tests/e2ex/a.ts x/frontend/app/tests/e2e/a.ts
-  frontend/app/playwright.config.ts.bak frontend/app/vitest.config.ts"
+  frontend/app/playwright.config.ts.bak frontend/app/vitest.config.ts .github/CODEOWNERS"
 # sync-brain:end project-locked-cases
 set -f # the lists are split on whitespace only, never globbed
 for p in ${PROJECT_LOCKED:-}; do

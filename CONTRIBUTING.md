@@ -13,7 +13,7 @@ for the forbidden literals.
 | The plan.json files, board options, generator inputs (schema file, API app dir, generated docs) | `plan_sync/board.config.json` | Python tools: `load_config()`; prose: name the key |
 | Release components (their paths and version files), the changelog, the review record, the Dependabot manifests and lockfiles | `scripts/release/release.config.json` | the plugin's `scripts/release/*.py` (`release_config.load()`; keys in `scripts/release/release_config.py`; branches from `.claude/guard.conf`) |
 | Docs that owe an update per path | `plan_sync/docs-impact.json` | consumer CI (`pr-body-check`) and `/dev-brain:save` |
-| Workflows, always-on rules (`merge-gates.md`, `consoles.md`), the fail-closed check `.claude/scripts/brain-guard.sh` and its self-test `.claude/scripts/tests/test-brain-guard.sh`, the CLAUDE.md core | the consumer repo, refreshed by `scripts/ci/sync-brain.sh` | not read by the plugin |
+| Workflows, always-on rules (`merge-gates.md`, `consoles.md`), the fail-closed check `.claude/scripts/brain-guard.sh` and its self-test `.claude/scripts/tests/test-brain-guard.sh`, the GitHub-side bootstrap `.github/scripts/bootstrap.sh` and its self-test, the CLAUDE.md core | the consumer repo, refreshed by `scripts/ci/sync-brain.sh` | not read by the plugin |
 | The brain-guard hook registration, the plugin pin (`extraKnownMarketplaces.dev-brain`) and `enabledPlugins` | the consumer's `.claude/settings.json`, copied by hand once from `template/.claude/settings.example.json` (not synced) | the pin by consumer CI (`plan-lint-ci.sh`); the hooks by Claude Code |
 
 `plan_sync/` is this toolkit's documentation directory, like `.claude/`: it is a

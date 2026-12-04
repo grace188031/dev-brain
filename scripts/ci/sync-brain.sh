@@ -154,7 +154,7 @@ uniq_names() { keep_names "$1" | awk '!seen[$0]++'; }
 # words <list>: a newline list on one line, or (none).
 words() { if [ -n "$1" ]; then printf '%s' "$1" | tr '\n' ' ' | sed 's/ $//'; else printf '(none)'; fi; }
 # missing_from <list a> <list b>: the names of a that b lacks.
-missing_from() { printf '%s\n' "$1" | while IFS= read -r n; do [ -n "$n" ] && ! printf '%s\n' "$2" | grep -qxF "$n" && echo "$n"; done; }
+missing_from() { printf '%s\n' "$1" | while IFS= read -r n; do [ -n "$n" ] && ! grep -qxF -- "$n" <<< "$2" && echo "$n"; done; }
 KEEPFAIL=0
 : > "$TMP/paths"
 while IFS= read -r rel; do
