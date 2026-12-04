@@ -26,13 +26,19 @@
 #      the -e/-- forms). Also caught: egrep/fgrep/zgrep (and zegrep, zfgrep,
 #      bzgrep, xzgrep), a path (`/usr/bin/grep`), a backslash or quotes
 #      (`\grep`, `"grep"`), a wrapper (`env`, `sudo`, `command`, `nice`,
-#      `nohup`, `time`, with option words only), `VAR=value` prefixes, and a
-#      group (`| { grep -q x; }`, `| (grep -q x)`). grep exits at the first
+#      `nohup`, `time`, `exec`, `stdbuf`, `busybox` with option words only,
+#      `timeout <duration>`), `VAR=value` prefixes, a group or keyword
+#      (`| { grep -q x; }`, `| (grep -q x)`, `| ! grep`, `| if grep`,
+#      `| while grep`), `ggrep`, and the abbreviations of --quiet/--silent
+#      (`--quie`). `set -o "pipefail"` (quoted) counts. grep exits at the first
 #      match, the writer can die of SIGPIPE on input larger than the pipe
 #      buffer, and under pipefail the whole pipeline reads as "no match".
 #   2. In any shell file: a `$( ... )` whose command is `gh [global flags] api`
 #      and whose exit status is thrown away: `$(gh api ... || true)`,
-#      `$(gh api ... || :)`, or `v=$(gh api ...) || true` / `|| :`. gh prints an
+#      `$(gh api ... || :)`, or an assignment followed by `|| true` / `|| :`
+#      (`v=$(gh api ...) || true`, `v="$(gh api ...)" || true`, redirects such
+#      as `2>/dev/null` before the `||` allowed). A nested `$( )`, quoted or
+#      not, inside the gh call is skipped whole. gh prints an
 #      HTTP error's JSON body on STDOUT and exits non-zero, so the error body
 #      is kept as if it were the answer.
 # Lines that end in `\` are joined with the next before the rules run (the
@@ -105,13 +111,17 @@ awk -v countfile="$TMP/scanned" '
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 # code(s): s without its comment: from the first `#` that starts a word
 # (line start or after a blank, ; & | ( )) outside quotes. "" for a comment line.
-function code(s,   i, c, sq, dq, prev) {
-  sq = 0; dq = 0; prev = " "
+# An ANSI-C string (dollar, single quote, ...) ends at an unescaped single
+# quote; a backslash-escaped one does not end it.
+function code(s,   i, c, sq, dq, an, prev) {
+  sq = 0; dq = 0; an = 0; prev = " "
   for (i = 1; i <= length(s); i++) {
     c = substr(s, i, 1)
-    if (sq) { if (c == SQ) sq = 0 }
+    if (an) { if (c == "\\") i++; else if (c == SQ) an = 0 }
+    else if (sq) { if (c == SQ) sq = 0 }
     else if (dq) { if (c == "\\") i++; else if (c == "\"") dq = 0 }
     else if (c == "\\") i++
+    else if (c == "$" && substr(s, i + 1, 1) == SQ) { an = 1; i++ }
     else if (c == SQ) sq = 1
     else if (c == "\"") dq = 1
     else if (c == "#" && prev ~ /[ \t;&|()]/) return substr(s, 1, i - 1)
@@ -120,7 +130,7 @@ function code(s,   i, c, sq, dq, prev) {
   return s
 }
 function sets_pipefail(c) {
-  return c ~ /(^|[;&|({ \t])(set|shopt)[ \t]+([^;&|#]*[ \t])?-[A-Za-z]*o[A-Za-z]*[ \t]+pipefail([ \t;&|)}]|$)/
+  return c ~ PIPEFAIL_RE
 }
 # unquoted_cut(s): s up to the first ; & | ) < > outside quotes.
 function unquoted_cut(s,   i, c, sq, dq) {
@@ -146,7 +156,8 @@ function quiet_grep_after(s,   w, n, i, j, c, skip, wd) {
     if (wd == "") continue
     if (skip) { skip = 0; continue }
     if (wd == "--") return 0
-    if (wd == "--quiet" || wd == "--silent") return 1
+    # --quiet / --silent and their unambiguous abbreviations (GNU grep accepts them).
+    if (wd ~ /^--q(u(i(et?)?)?)?$/ || wd ~ /^--si(l(e(nt?)?)?)?$/) return 1
     if (wd ~ /^--/) { if (wd == "--regexp" || wd == "--file" || wd == "--max-count" || wd == "--context" || wd == "--after-context" || wd == "--before-context") skip = 1; continue }
     if (wd ~ /^-[A-Za-z0-9]+$/) {
       for (j = 2; j <= length(wd); j++) {
@@ -171,18 +182,17 @@ function piped_quiet_grep(c,   rest, p, before) {
   return 0
 }
 # subst_end(s, i): s has "$(" at i; the index of its matching ")" (quotes and
-# nesting respected), or 0 when it does not close on this logical line.
-function subst_end(s, i,   j, c, depth, sq, dq) {
+# nesting respected: a nested $( ), quoted or not, is skipped whole by a
+# recursive call, so its own quotes and parentheses never leak out), or 0
+# when it does not close on this logical line.
+function subst_end(s, i,   j, c, depth, sq, dq, e) {
   depth = 1; sq = 0; dq = 0
   for (j = i + 2; j <= length(s); j++) {
     c = substr(s, j, 1)
     if (sq) { if (c == SQ) sq = 0; continue }
     if (c == "\\") { j++; continue }
-    if (dq) {
-      if (c == "\"") dq = 0
-      else if (c == "$" && substr(s, j + 1, 1) == "(") { depth++; j++ }
-      continue
-    }
+    if (c == "$" && substr(s, j + 1, 1) == "(") { e = subst_end(s, j); if (e == 0) return 0; j = e; continue }
+    if (dq) { if (c == "\"") dq = 0; continue }
     if (c == SQ) sq = 1
     else if (c == "\"") dq = 1
     else if (c == "(") depth++
@@ -191,16 +201,20 @@ function subst_end(s, i,   j, c, depth, sq, dq) {
   return 0
 }
 # gh_status_dropped(c): 1 when a $( gh ... api ... ) drops gh'"'"'s exit status.
-function gh_status_dropped(c,   i, e, body, after) {
+# The `||` after the substitution counts only for an assignment (v=$(...) or
+# v="$(...)", redirects allowed before the ||): as an argument (foo "$(...)")
+# the status is lost anyway and the || belongs to foo.
+function gh_status_dropped(c,   i, e, body, after, pre) {
   for (i = 1; i < length(c); i++) {
     if (substr(c, i, 2) != "$(") continue
     e = subst_end(c, i)
     if (e == 0) continue
     body = substr(c, i + 2, e - i - 2)
     if (body !~ GH_API) continue
-    after = substr(c, e + 1)
     if (body ~ /\|\|[ \t]*(true|:)[ \t]*$/) return 1
-    if (after ~ /^[ \t]*\|\|[ \t]*(true|:)([ \t;&|)}]|$)/) return 1
+    pre = substr(c, 1, i - 1); after = substr(c, e + 1)
+    if (pre ~ /[A-Za-z0-9_]=$/ && after ~ DROPPED_AFTER) return 1
+    if (pre ~ /[A-Za-z0-9_]="$/ && substr(after, 1, 1) == "\"" && substr(after, 2) ~ DROPPED_AFTER) return 1
   }
   return 0
 }
@@ -243,7 +257,15 @@ function scan(f,   line, nr, i, c, pf, raw, ok, why, k, rc, logical, mk, bad, cl
 }
 BEGIN {
   SQ = sprintf("%c", 39)
-  GREP_AFTER_PIPE = "\\|&?[ \t]*([{(][ \t]*)*([A-Za-z_][A-Za-z0-9_]*=[^ \t]*[ \t]+)*((env|sudo|command|nice|nohup|time)([ \t]+-[^ \t]*)*[ \t]+)*([A-Za-z_][A-Za-z0-9_]*=[^ \t]*[ \t]+)*[\\\\\"" SQ "]?([^ \t|;&()\"" SQ "]*/)?(z|bz|xz)?[ef]?grep[\"" SQ "]?([ \t]|$)"
+  # After the pipe: groups, `!`, if/while/until; VAR=value; wrappers (option
+  # words only; timeout with its duration); a path, backslash or quotes; the
+  # grep family (z, bz, xz, g prefixes; e, f).
+  PRE = "([{(!][ \t]*|(if|while|until)[ \t]+)"
+  ASSIGN = "([A-Za-z_][A-Za-z0-9_]*=[^ \t]*[ \t]+)"
+  WRAP = "((env|sudo|command|nice|nohup|time|exec|stdbuf|busybox)([ \t]+-[^ \t]*)*[ \t]+|timeout([ \t]+-[^ \t]*)*[ \t]+[0-9.]+[smhd]?[ \t]+)"
+  GREP_AFTER_PIPE = "\\|&?[ \t]*" PRE "*" ASSIGN "*" WRAP "*" ASSIGN "*" "[\\\\\"" SQ "]?([^ \t|;&()\"" SQ "]*/)?(z|bz|xz|g)?[ef]?grep[\"" SQ "]?([ \t]|$)"
+  PIPEFAIL_RE = "(^|[;&|({ \t])(set|shopt)[ \t]+([^;&|#]*[ \t])?-[A-Za-z]*o[A-Za-z]*[ \t]+[\"" SQ "]?pipefail[\"" SQ "]?([ \t;&|)}]|$)"
+  DROPPED_AFTER = "^([ \t]*[0-9]*(>>?|<)&?[ \t]*[^ \t;&|<>]+)*[ \t]*\\|\\|[ \t]*(true|:)([ \t;&|)}]|$)"
   GH_API = "(^|[;&|({ \t])gh([ \t]+-[^ \t]*([ \t]+[^- \t][^ \t]*)?)*[ \t]+api([ \t]|$)"
 }
 { scan($0) }
