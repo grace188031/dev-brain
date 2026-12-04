@@ -512,6 +512,16 @@ class ShapeTests(unittest.TestCase):
             f"<password>{w}</password>", "x-api-key 4f9a8b7c6d5e4f3a", f"password '{w}'",
             f"<password>{w}</password>",  # ends the text right after the closing tag
             f"the value sat in <password>{w}</password>",
+            # gate P1-1: a dotted key whose earlier segment is a credential word
+            f"properties: auth.password={w}", f'js: credentials.password = "{w}"',
+            f"spring: security.jwt.token.secret-key={w}", f"The properties file had jwt.token.secret={w} checked in.",
+            'config.auth.token = "a1b2c3d4e5f6"', f'this.credentials.secret = "{w}";', f"self.auth.password = '{w}'",
+            f"auth.jwt.secret: {w}", "password-reset.token=a1b2c3d4e5f6", 'settings.secrets.api_key = "9f8e7d6c5b4a"',
+            # gate P2: a letters-only password, a backticked value, `pass` as a name part
+            "Run with --password hunter against staging.", "password: correcthorse",
+            f"The config had password: `{w}` checked in.", "Run with --password `hunter2` against staging.",
+            "The env file set `API_KEY`=`4f9a8b7c6d5e`.", f"The fixture had DB_PASS={w} in it.",
+            f"compose had SMTP_PASS: {w} in the environment block.", f'"pass": "{w}"',
             # S2: credentials with no keyword
             f"curl -u admin:{w} against the health route", f"Run mysql -u root -p{w} only on the scratch box.",
             f"docker login -u ci -p {w} leaks in ps.",
@@ -531,7 +541,15 @@ class ShapeTests(unittest.TestCase):
                      "A password that expires is still a password.", "Plan token rotation each quarter.",
                      "No credentials (401), another owner's resource (denied), and the wrong role (403).",
                      "Run `mkdir -p dir` first.", "Connect with `ssh -p 2222 host` from the runner.",
-                     "Pin commit \"0123456789abcdef0123456789abcdef01234567\" and nothing else."]:
+                     "Pin commit \"0123456789abcdef0123456789abcdef01234567\" and nothing else.",
+                     # the gate's must-pass lines next to the dotted-key, `pass` and backtick rules
+                     "`${{ secrets.GITHUB_TOKEN }}` is read-only on a fork PR.", "`secrets.token` is unset on a fork.",
+                     "`process.env.API_KEY` must be set.", "Set `auth.token: read` only.",
+                     "The hooks run printed pass=775 fail=0.", "The tests pass: 12 of 12.",
+                     "Pass `--password-stdin`, not `--password`.", "Use `--password-file` instead of an env var.",
+                     "`GH_TOKEN`: the job token, read scope.", "The `password` field is never logged.",
+                     "Set `permissions: id-token: write`.", "The secret_key setting must come from the environment.",
+                     "Write `password: required` in the schema.", "A pass-through proxy hides the client address."]:
             with self.subTest(text=text):
                 rc, out = self.shape(text)
                 self.assertEqual(rc, 0, f"{text}: {out}")

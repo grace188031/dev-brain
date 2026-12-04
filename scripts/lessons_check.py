@@ -470,12 +470,15 @@ CODE_NAMES = {"socket.io", "request.app", "logger.info", "user.name", "logger.wa
 # an identifier, flag, quoted key or XML tag (`DB_PASSWORD`, `--api-key`, `"apiKey"`,
 # `<password>`, `x-api-key`), then an introducer (any mix of quotes, `=`, `:`, `>` and
 # spaces), then the next token: the VALUE. `auth` counts only as a whole name part
-# (`auth=`, `x_auth_token`), never inside `author` or `oauth`.
+# (`auth=`, `x_auth_token`), never inside `author` or `oauth`; `pass` only as the last
+# part of a compound or quoted name (`DB_PASS`, `"pass"`), never the word "pass". The
+# name may start after a dot (`auth.password=`, `this.credentials.secret =`): a
+# lookbehind that excluded the dot let every dotted key through (gate P1-1).
 CRED_NAME = re.compile(
-    r"(?<![A-Za-z0-9_.-])(-{0,2}[A-Za-z0-9_.-]*?(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|apikey|"
+    r"(?<![A-Za-z0-9_-])(-{0,2}[A-Za-z0-9_.-]*?(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|apikey|"
     r"access[_-]?key|signing[_-]?key|encryption[_-]?key|private[_-]?key|client[_-]?secret|credentials?|bearer|"
-    r"(?:(?<![A-Za-z0-9])|(?<=[_-]))auth(?![A-Za-z0-9]))[A-Za-z0-9_-]*)", re.I)
-CRED_INTRO = re.compile(r"[\"'\s=:>]+")
+    r"(?:(?<![A-Za-z0-9])|(?<=[_-]))auth(?![A-Za-z0-9])|(?<=[_\"'-])pass(?![A-Za-z0-9]))[A-Za-z0-9_-]*)", re.I)
+CRED_INTRO = re.compile(r"[\"'`\s=:>]+")
 PLACEHOLDER = re.compile(
     r"(<[^>]*>|\$\{\{.*|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|x{3,}|\*{3,}|\.{3}|…|true|false|yes|no|required|optional|"
     r"none|null|empty|redacted|changeme|placeholder|example|read|write|unset|\S{0,3})$", re.I)
@@ -491,7 +494,7 @@ def _cred_value(after: str) -> tuple[str, bool, int] | None:
         return after[: end + 2 if end >= 0 else len(after)], False, end + 2 if end >= 0 else len(after)
     if not after:
         return None  # the name ends the text: no value follows
-    if after[0] in "\"'":
+    if after[0] in "\"'`":
         q = after[0]
         end = after.find(q, 1)
         if end < 0:
@@ -579,7 +582,13 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
         # `:` or a tag takes the value test. Plain prose ("the token is checked",
         # "no credentials (401)") only refuses a letters-and-digits or quoted value.
         strict = "=" in sep
-        if not (strict or quoted or m.group(1).startswith("-") or re.search(r"[\"':>]", sep)):
+        flag = m.group(1).startswith("-")
+        # a password-type name: a flag takes any value, `:` a letters-only one of 8 or more
+        if re.search(r"(?:password|passwd|pwd|passphrase)$", m.group(1), re.I) and not PLACEHOLDER.fullmatch(val) \
+                and not val.startswith(("-", "$")) and (flag and not quoted and len(val) >= 4 and "=" not in sep
+                                                         or ":" in sep and re.fullmatch(r"[A-Za-z]{8,}", val)):
+            strict = True
+        if not (strict or quoted or flag or re.search(r"[\"':>]", sep)):
             if not (quoted or (re.search(r"\d", val) and re.search(r"[A-Za-z]", val) and len(val) >= 6)):
                 continue
         if _value_like(val, quoted, strict):
