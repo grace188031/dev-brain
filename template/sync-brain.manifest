@@ -27,6 +27,7 @@
 .github/workflows/locked-core.yml
 .github/workflows/pr-body-check.yml
 .github/workflows/preview-smoke.yml
+.github/workflows/lessons-sweep.yml
 
 # The CI scripts the workflows run, and their self-tests.
 .github/scripts/detect-changes.sh
@@ -39,6 +40,8 @@
 .github/scripts/tests/test-plan-lint-ci.sh
 .github/scripts/tests/test-preview-smoke-guard.sh
 .github/scripts/tests/test-check-health-ready.sh
+.github/scripts/lessons-sweep.sh
+.github/scripts/tests/test-lessons-sweep.sh
 
 # CI tool pins and the Dependabot configuration.
 .github/requirements-ci.txt
@@ -53,6 +56,22 @@
 # No keep blocks: a consumer's copy is replaced byte-identical on every sync.
 .claude/scripts/brain-guard.sh
 .claude/scripts/tests/test-brain-guard.sh
+
+# The GitHub-side bootstrap the user runs once per consumer (default branch,
+# integration branch, branch protection, review label, release-tag ruleset),
+# its self-test and the stub gh that self-test runs against. Under
+# .github/scripts/, so LOCKED_RE and CODEOWNERS already cover them.
+# No keep blocks: a consumer's copy is replaced byte-identical on every sync.
+.github/scripts/bootstrap.sh
+.github/scripts/tests/test-bootstrap.sh
+.github/scripts/tests/stub-gh/gh
+
+# The shell lint (a pipe into a quiet grep under pipefail; `$(gh api ... ||
+# true)`) over every tracked shell script, run by Locked Core on every pull
+# request, and its self-test. No keep blocks: replaced byte-identical; a
+# deliberate use carries `# lint-shell: ok <reason>` on the same line.
+.github/scripts/lint-shell.sh
+.github/scripts/tests/test-lint-shell.sh
 
 # Always-on rules that stay in the consumer (project additions go between
 # their markers; see each file's last paragraph).

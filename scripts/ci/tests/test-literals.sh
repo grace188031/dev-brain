@@ -191,8 +191,20 @@ elif command -v ruby >/dev/null 2>&1; then
   YP=$(ruby -ryaml -e 'd = YAML.load_file(ARGV[0]); puts d["jobs"]["guard-self-tests"]["steps"].map { |s| s["id"] || "-" }.join(" ")' "$LC" 2>&1)
 fi
 if [ -z "$YP" ]; then echo "NOTE  no YAML parser (PyYAML or Ruby) here; the parse check did not run"
-elif [ "$YP" = "checkout decide fetch plans guards report" ]; then ok "locked-core.yml parses as YAML; Guard self-tests steps: $YP"
-else bad "locked-core.yml does not parse, or its Guard self-tests steps are not checkout decide fetch plans guards report" "$YP"; fi
+elif [ "$YP" = "checkout decide fetch plans guards lint report" ]; then ok "locked-core.yml parses as YAML; Guard self-tests steps: $YP"
+else bad "locked-core.yml does not parse, or its Guard self-tests steps are not checkout decide fetch plans guards lint report" "$YP"; fi
+# The shell lint runs on EVERY pull request: an unconditional step (only a good
+# checkout), after the plugin-only steps, outside every keep block, tracked by the report.
+LINT=$(step_block lint)
+strip_keep_lc() { awk '/sync-brain:keep/ { inb = 1; next } /sync-brain:end/ { inb = 0; next } !inb' "$LC"; }
+# shellcheck disable=SC2016  # literal workflow text: `$` in single quotes is intended
+if grep -qxF "        if: always() && steps.checkout.outcome == 'success'" <<< "$LINT" \
+   && grep -qxF '        run: bash .github/scripts/lint-shell.sh' <<< "$LINT" \
+   && grep -qxF '        run: bash .github/scripts/lint-shell.sh' <<< "$(strip_keep_lc)" \
+   && [ "$(line_no 'id: guards$')" -lt "$(line_no 'id: lint$')" ] \
+   && grep -q 'LINT: \${{ steps\.lint\.outcome }}' <<< "$REPORT" && grep -q '"Shell lint=\$LINT"' <<< "$REPORT"; then
+  ok "locked-core.yml: the shell lint step runs on every PR (if: always() && checkout success), after the guards step, outside keep blocks, tracked by the report"
+else bad "locked-core.yml: the shell lint step is missing, conditional, inside a keep block, before the plugin steps or untracked" "$LINT"; fi
 # The decide step's own shell, run in a throwaway repository: what each kind of diff decides.
 DT=$(mktemp -d "${TMPDIR:-/tmp}/decide-test.XXXXXX")
 # run_body: the step's `run: |` lines, de-indented, up to the first less-indented line.
@@ -225,11 +237,12 @@ fi
 report "$H" "locked-core.yml decide step: docs-only needs nothing, a plan file needs plans, guard.conf needs guards, settings.json needs guards + the hook suite, a bad base ref is RED" "locked-core.yml decide step decided wrong"
 # The report step's own shell over every outcome combination: what it names, and its exit code.
 printf '%s\n' "$REPORT" | run_body > "$DT/report.sh"
-# rcase "<checkout decide fetch plans guards>" <want> <job status> <rc> <ERE the named failure must match>
+# rcase "<checkout decide fetch plans guards [lint]>" <want> <job status> <rc> <ERE the named failure must match>
+# (lint defaults to success)
 rcase() {
   local o; read -r -a o <<< "$1"
   : > "$DT/rout"
-  ROUT=$(env CHECKOUT="${o[0]}" DECIDE="${o[1]}" FETCH="${o[2]}" PLANS="${o[3]}" GUARDS="${o[4]}" WANT="$2" JOB_STATUS="$3" GITHUB_OUTPUT="$DT/rout" bash -e "$DT/report.sh" 2>&1); RRC=$?
+  ROUT=$(env CHECKOUT="${o[0]}" DECIDE="${o[1]}" FETCH="${o[2]}" PLANS="${o[3]}" GUARDS="${o[4]}" LINT="${o[5]:-success}" WANT="$2" JOB_STATUS="$3" GITHUB_OUTPUT="$DT/rout" bash -e "$DT/report.sh" 2>&1); RRC=$?
   RF=$(sed -n 's/^failed=//p' "$DT/rout")
   { [ "$RRC" -eq "$4" ] && grep -qE -- "$5" <<< "$RF"; } || H="$H$1 | $2 | $3: rc=$RRC failed='$RF' (want rc=$4, /$5/) $ROUT"$'\n'
 }
@@ -248,9 +261,13 @@ else
   rcase "success success skipped skipped skipped" "//" success 1 '^Decide what this pull request needs \(no plans/guards/pin outputs'
   rcase "success success success skipped success" "true/true/false" success 1 '^Plan lint \(wanted but skipped\)$'
   rcase "failure skipped skipped skipped skipped" "//" failure 1 '^Checkout repository \(failure\)$'
+  rcase "failure skipped skipped skipped skipped skipped" "//" failure 1 '^Checkout repository \(failure\)$'
+  rcase "success success skipped skipped skipped failure" "false/false/false" failure 1 '^Shell lint \(failure\)$'
+  rcase "success success skipped skipped skipped skipped" "false/false/false" success 1 '^Shell lint \(did not run'
+  rcase "success failure skipped skipped skipped failure" "//" failure 1 '^Decide what this pull request needs \(failure\); Shell lint \(failure\)$'
 fi
 rm -rf "$DT"
-report "$H" "locked-core.yml report step: names decide/fetch/plans/guards failures and cancellations, a failure only the job status shows, a decide without outputs, a wanted check that skipped; never 'passed' in a failing job" "locked-core.yml report step misreports a combination"
+report "$H" "locked-core.yml report step: names decide/fetch/plans/guards/lint failures and cancellations, a failure only the job status shows, a decide without outputs, a wanted check that skipped; never 'passed' in a failing job" "locked-core.yml report step misreports a combination"
 
 # 9. what lands in a consumer does not name the origin app as fact (consumer review, v0.1.4):
 # every template/ or guard.conf.example line that names it, its result or its generated output

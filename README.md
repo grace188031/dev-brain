@@ -13,11 +13,11 @@ guard, command and lesson, enforced by hooks and CI rather than remembered.
 | Component | Where | What it is |
 |---|---|---|
 | Hooks | `hooks/` | Eight hook scripts registered by `hooks/hooks.json`: the pre-bash and pre-edit guards (protected branches, GREEN-marker merges, locked files, markers, coverage floors, test deletion, PR size), the stop hook (lint and gates per touched component), session-start context plus the guards-loaded marker, the formatter, the board refresh after a plan edit, compaction context, the notification. Self-tests: `hooks/tests/run-all.sh` (its last line prints the case count). |
-| Commands | `commands/` | 19 workflow commands, invoked as `/dev-brain:<name>`: `save`, `start`, `autoloop`, `autopilot`, `find-next`, `progress`, `sync-plan`, `troubleshoot`, `release-review`, `audit`, `verify`, `test`, `fix`, `research`, `screenshot`, `simplify`, `check-bugs`, `compact-checkpoint`, `promote-lesson`. |
+| Commands | `commands/` | 19 workflow commands, invoked as `/dev-brain:<name>`: `save`, `start`, `autoloop`, `autopilot`, `find-next`, `progress`, `sync-plan`, `troubleshoot`, `release-review`, `audit`, `verify`, `test`, `fix`, `research`, `screenshot`, `simplify`, `check-bugs`, `compact-checkpoint`, `promote-lesson`. After a merge, `save` sends each lesson the PR added to the project's `plan_sync/LESSONS.md` to dev-brain (Step 11a: `promote-lesson --from-pr`, at most three per save), asking once per lesson before anything is published; `promote-lesson` refuses a line by shape or as a duplicate before it opens the dev-brain lesson PR, adds an unwired draft check under `checks/drafts/` when the lesson is mechanically checkable, and `promote-lesson --sweep` lists what is not yet in dev-brain. The lesson PR is public: its origin names the consumer repo (`owner/name`), the file path and line, the date and the merged PR's number, by design; there is no nickname setting, so do not promote from a repo whose name must stay private. |
 | Agents | `agents/` | `dev-brain:security-reviewer` (the per-user ownership check is an unconditional P0; the tenant half applies only with a tenant module), `dev-brain:schema-guard` (read-only three-way schema compare), `dev-brain:autopilot-task`. |
-| Skills | `skills/` | Path-scoped rules that load with matching files (`ci`, `tests`, `backend`, `frontend`, `monitoring`, `plan-docs`, `schema`), the plan templates and `plan.schema.json` (`plan-templates`), and the shared `lessons` (180 rows). |
-| Scripts | `scripts/` | `ci/wait-green.sh` (waits for a PR's required rows, writes the GREEN marker), `ci/sync-brain.sh` (refreshes the consumer files GitHub cannot load from a plugin), `plan_lint.py`, `plan_migrate.py`, `plan_board.py`, `docs/prisma_to_mermaid.py`, `docs/openapi_to_table.py`, the release scripts `release/release_bump.py` (computes and writes the next version per component and the CHANGELOG section), `release/release_tag.py` (the fail-closed gates around a promotion and its tags) and `release/dependabot_check.py` (may Claude merge this Dependabot PR), with `release/release_config.py` (their config contract) and `release/release.config.example.json`, all stdlib. |
-| Template | `template/` | What `sync-brain.sh` copies into a consumer: the CI workflows and scripts, `dependabot.yml`, `requirements-ci.txt`, `.semgrepignore`, the always-on rules `merge-gates.md` and `consoles.md`, the fail-closed check `.claude/scripts/brain-guard.sh` and its self-test `.claude/scripts/tests/test-brain-guard.sh`, and the CLAUDE.md core. Not synced: `template/.claude/settings.example.json`, which a consumer copies by hand into its `.claude/settings.json` once. |
+| Skills | `skills/` | Path-scoped rules that load with matching files (`ci`, `tests`, `backend`, `frontend`, `monitoring`, `plan-docs`, `schema`), the plan templates and `plan.schema.json` (`plan-templates`), and the shared `lessons` (one table row per lesson). |
+| Scripts | `scripts/` | `ci/wait-green.sh` (waits for a PR's required rows, writes the GREEN marker), `ci/sync-brain.sh` (refreshes the consumer files GitHub cannot load from a plugin), `plan_lint.py`, `plan_migrate.py`, `new-app.sh` (the one-script path for a new app from an app template), `plan_board.py`, `lessons_check.py` (the lesson loop's shape, duplicate, sweep and append checks), `docs/prisma_to_mermaid.py`, `docs/openapi_to_table.py`, the release scripts `release/release_bump.py` (computes and writes the next version per component and the CHANGELOG section), `release/release_tag.py` (the fail-closed gates around a promotion and its tags) and `release/dependabot_check.py` (may Claude merge this Dependabot PR), with `release/release_config.py` (their config contract) and `release/release.config.example.json`, all stdlib. |
+| Template | `template/` | What `sync-brain.sh` copies into a consumer: the CI workflows and scripts, `dependabot.yml`, `requirements-ci.txt`, `.semgrepignore`, the always-on rules `merge-gates.md` and `consoles.md`, the fail-closed check `.claude/scripts/brain-guard.sh` and its self-test `.claude/scripts/tests/test-brain-guard.sh`, the GitHub-side setup script `.github/scripts/bootstrap.sh` and its self-test, the shell lint `.github/scripts/lint-shell.sh` and its self-test (Locked Core runs the lint on every pull request over every tracked shell script: a pipe into a quiet `grep` under `pipefail` and a `$(gh api ... || true)` are findings, a deliberate use carries `# lint-shell: ok <reason>` on the same line), the weekly `lessons-sweep.yml` (not a required check; it opens one issue listing the project lessons not yet in dev-brain), and the CLAUDE.md core. Not synced: `template/.claude/settings.example.json`, which a consumer copies by hand into its `.claude/settings.json` once. |
 
 This repository is public (since 2026-12-01): it holds no secrets, no credentials and no project
 data (a history scan with gitleaks and the contract test ran before it was opened). Anyone can
@@ -183,10 +183,40 @@ An existing consumer bumps in ONE PR, in this order:
 No template workflow runs `sync-brain.sh --check`, so CI does not flag a bumped pin with stale
 synced files. Step 3 is the only check.
 
+**The settings.json rewrite.** Observed with Claude Code 2.1.331, not documented: `claude plugin
+install` can reorder the keys of `.claude/settings.json` (same content), and `claude plugin
+marketplace add --scope project` also drops `"autoUpdate": false` from the marketplace entry.
+The committed file is the reviewed, locked one, so after either command check that
+`git diff -- .claude/settings.json` shows only that, then restore it:
+`git restore .claude/settings.json`. Any other difference is not this rewrite: read it before
+restoring anything. `scripts/new-app.sh` makes this check for a new app and restores the file
+only in those two cases.
+
 Claude Code installs a new copy of a plugin only when its version changes, and it reads the
 `plugin.json` `version` first. A pin moved to a later commit with the same version would leave
 every local install on the old code while CI certifies the new one. That is why a pin must be
 a release.
+
+#### Upgrading to v0.1.6 from v0.1.5
+
+- `backend-ci.yml`: a database is opt-in. The template defaults of two keep blocks changed:
+  `readiness-health` now has `HEALTH_CHECK_KEYS: ''` (v0.1.5: `database`) and the `pytest`
+  step's `env:` no longer exports `DATABASE_URL`. The sync keeps your blocks as they are, so an
+  existing consumer sees no change in them. Only the fixed line of `check-health-ready.sh`
+  changed: an empty or unset `HEALTH_CHECK_KEYS` no longer falls back to `database`, it allows
+  no `checks` key at all (HTTP 200 and `status: ready` are still required). If your
+  `readiness-health` block sets `HEALTH_CHECK_KEYS` empty, or leaves it out, while your route
+  reports a `database` check, set `HEALTH_CHECK_KEYS: database` in that block in the pin-bump PR.
+- Pin: set `ref` in `.claude/settings.json` to the v0.1.6 release commit and
+  `DEV_BRAIN_VERSION=0.1.6` in `.claude/guard.conf`.
+- Shell lint: Locked Core now runs `.github/scripts/lint-shell.sh` on every pull request. After
+  the sync run it yourself and rewrite each finding (or mark it `# lint-shell: ok <reason>` on
+  the same line) in the pin-bump PR; hook scripts with a shell shebang are scanned too.
+- Lessons sweep: the new weekly `lessons-sweep.yml` lists the rows of `plan_sync/LESSONS.md`
+  that are not in dev-brain. Mark project-only rows `<!-- dev-brain:skip <reason> -->`, and any
+  table without a Lesson or Rule column (the sweep reports "could not run" on one).
+- `.claude/rules/merge-gates.md` (shared part) and the CLAUDE.md core gain the review-loop stop
+  rule; the sync writes both, and your `project` keep block in `merge-gates.md` is untouched.
 
 #### Upgrading to v0.1.5 from v0.1.4
 
@@ -206,9 +236,89 @@ a release.
 
 ## New consumer bootstrap
 
-For a repository created from an app template with GitHub's "Use this template". Branch names
-here are the conventional ones (`main` default, `staging` integration); the project's are
-`GUARD_DEFAULT_BRANCH` and `GUARD_INTEGRATION_BRANCH` in `.claude/guard.conf`.
+For a repository created from an app template. Branch names here are the conventional ones
+(`main` default, `staging` integration); the project's are `GUARD_DEFAULT_BRANCH` and
+`GUARD_INTEGRATION_BRANCH` in `.claude/guard.conf`.
+
+### The one-script path: `scripts/new-app.sh`
+
+From a clone of this repository checked out at the release tag your template pins (v0.1.6 or
+later: the script runs that checkout's `template/.github/scripts/bootstrap.sh`), in a plain
+terminal (not a Claude Code session) where `gh` is logged in as you, for example with the
+`grace188031/app-template` template:
+
+```
+git -C <dev-brain clone> checkout v<version>
+bash <dev-brain clone>/scripts/new-app.sh <owner>/<new-app> --template grace188031/app-template --dir ~/code
+```
+
+`--template` (or the environment variable `DEV_BRAIN_APP_TEMPLATE`) is required; there is no
+default. The repository is private unless `--public`; on a GitHub Free account a private
+repository cannot have branch protection, rulesets or auto-merge, so step 2 stops there with
+exit 2. A repository name starting with `.` is refused. `--dry-run` prints every command without
+running any write; `--allow-other-marketplace` is described in step 1; `--help` prints the
+script's header. The script never logs in. Each step is announced with a numbered line, and the
+first failure stops the run (exit 1; exit 2 is a usage error, a missing tool, or a dev-brain
+checkout older than v0.1.6) and prints what is actually done (repository created, clone present,
+bootstrap applied, plugin installed, `.claude/settings.json` restored), what is not, and the
+commands for the rest from that state:
+
+0. Checks that `gh`, `git`, `jq` and `claude` are on `PATH`, that this checkout has
+   `template/.github/scripts/bootstrap.sh`, that `<dir>/<new-app>` and the
+   repository do not exist yet, and that the template repository has GitHub's **"Template
+   repository"** flag (`gh repo view <template> --json isTemplate`). Without the flag `gh repo
+   create --template` fails, so the script stops and prints the fix: the template's Settings ->
+   General -> tick "Template repository", or `gh repo edit <template> --template`. It never
+   changes the flag itself.
+1. `gh repo create <owner>/<new-app> --private --template <template> --clone`. A repository made
+   from a template can be empty for a few seconds; the script fetches again (10 tries, 3 seconds
+   apart) and stops if the clone still has no commit (the recovery is `git -C <clone> pull`).
+   Then it reads the pin from the clone's committed `.claude/settings.json`, each field on its
+   own: exactly one marketplace with a `github` source, a plain `<owner>/<name>` repository and a
+   `ref` of exactly 40 lower-case hex characters, and exactly one enabled plugin
+   `<name>@<that marketplace>` with plain names. Anything else stops the run before step 2. The
+   marketplace repository must be the `origin` of the dev-brain clone you run the script from
+   (https and ssh URLs compare equal); otherwise a WARNING names both and the run stops, unless
+   `--allow-other-marketplace`.
+2. Runs THIS dev-brain checkout's `template/.github/scripts/bootstrap.sh --repo <owner>/<new-app>`
+   with the clone as the working directory (it reads the clone's `.claude/guard.conf` and
+   `plan_sync/board.config.json`), then the same with `--check` (manual steps 1 to 3 below). It
+   never executes a script from the new clone: the bootstrap runs with your admin `gh` session.
+   Its exit 2 (usage, a prerequisite, a failed read or write, or existing protection stricter
+   than its baseline, which its own `--force-protection` lowers) stops the run with its message.
+3. Installs the plugin for this clone at project scope, before the first Claude Code session, so
+   no restart is needed, with the plugin and marketplace read in step 1. In a clone Claude Code has never trusted, `claude plugin install` cannot see the repository's
+   `extraKnownMarketplaces` (it fails with `Plugin "dev-brain" not found in marketplace
+   "dev-brain"`), so the script then runs `claude plugin marketplace add <repo>#<ref> --scope
+   project` and installs again. It restores the committed `.claude/settings.json` after checking
+   that the difference is only the rewrite described under "Bumping the pin", and stops with the
+   diff, restoring nothing, on any other change. Any other new or changed file in the clone also
+   stops it. It prints `claude plugin list` as a best-effort confirmation. Unverified risk: when a
+   `dev-brain` marketplace is already known on this machine at another ref, the first install may
+   come from THAT ref, not the clone's pin. The script therefore reads
+   `~/.claude/plugins/installed_plugins.json` (or `$CLAUDE_CONFIG_DIR/plugins/...`; entries
+   `{scope, version, gitCommitSha, projectPath}` under `.plugins["dev-brain@dev-brain"]`, as seen
+   on Claude Code 2.1.331) and prints a WARNING with both SHAs when this clone's entry is at
+   another commit, or says the check could not be made; it never fails the run on this. The fix
+   is `claude plugin marketplace update dev-brain`, or a marketplace remove and add at the pin,
+   then `claude plugin update dev-brain@dev-brain --scope project`.
+4. Runs this checkout's `scripts/ci/sync-brain.sh --check --root <clone>` and prints this
+   checkout's version and commit next to the clone's pin, with a WARNING when they differ (the
+   check then compares against another template). Drift or a sync-brain error fails the run,
+   naming the exit code.
+5. Prints where the clone is and what is left for you.
+
+What the script leaves for you:
+- Open Claude Code in the clone and trust the folder.
+- Set the repository variables and secrets (step 4 below).
+- Anything step 2's `--check` or step 4's sync check reported.
+
+A re-run after a failure never destroys anything: the clone or the repository already exists,
+so it stops at step 0 and prints the commands for the remaining steps, each of which you can run
+by hand. The manual steps below are the reference for what each part sets, and the fallback for
+a dev-brain checkout without the bootstrap script.
+
+### The manual steps
 
 > **No guards until step 8.** Until the plugin is installed, a clone of the new repository runs
 > WITHOUT the plugin's guards. An Anthropic-hosted Claude Code cloud session does not add the
@@ -225,7 +335,11 @@ here are the conventional ones (`main` default, `staging` integration); the proj
 > hook input mentions a merge, autopilot, a label, a marker, a tag or a force or delete push.
 > GitHub branch protection plus the review label remain the boundary.
 
-What "Use this template" does NOT copy, and the step that supplies it:
+What "Use this template" does NOT copy, and the step that supplies it. `bootstrap.sh` (in a
+consumer at `.github/scripts/bootstrap.sh`, synced from `template/`; `new-app.sh` runs the
+dev-brain checkout's copy, never the new clone's) does steps 1 to 3: run
+`bash .github/scripts/bootstrap.sh --repo <owner>/<repo>` yourself, then the same with `--check`
+to verify. The steps below say what it sets.
 
 | Not copied | Step |
 |---|---|
@@ -235,15 +349,16 @@ What "Use this template" does NOT copy, and the step that supplies it:
 | Repository variables (and secrets) | 4 |
 | The plugin install (it is per clone, never in git) | 8 |
 
-1. **Create the integration branch** (skip it when "Include all branches" was ticked):
+1. **Create the integration branch** (`bootstrap.sh` does this; by hand, skip it when "Include
+   all branches" was ticked):
 
    ```
    git fetch origin
    git push origin origin/main:refs/heads/staging
    ```
 
-2. **Protect `main` and `staging`.** Required status checks are the job names of the template
-   workflows: the name half of each `GUARD_EXPECTED_ROW` line (`workflow|name`) in
+2. **Protect `main` and `staging`** (`bootstrap.sh` does this; `--check` reads it back).
+   Required status checks are the job names of the template workflows: the name half of each `GUARD_EXPECTED_ROW` line (`workflow|name`) in
    `hooks/guard.conf.example`. The default two-component shape:
 
    | Workflow | Required check |
@@ -265,7 +380,7 @@ What "Use this template" does NOT copy, and the step that supplies it:
    no deletions (`.claude/rules/merge-gates.md` has the full rule). Read it back:
    `gh api repos/<owner>/<repo>/branches/<branch>/protection`.
 
-3. **Create the review label** (only the user adds it to a PR):
+3. **Create the review label** (`bootstrap.sh` does this; only the user adds it to a PR):
 
    ```
    gh label create security-reviewed --description "Security review done by the user"
@@ -282,6 +397,13 @@ What "Use this template" does NOT copy, and the step that supplies it:
    | `VERCEL_TEAM_SLUG` | `preview-smoke.yml` (the hosting console's team) | Preview Smoke not configured (warning), nothing sent |
    | `PREVIEW_CUSTOM_HOST` | `preview-smoke.yml` | no custom preview host |
    | any `SMOKE_<NAME>` the project adds to the `smoke-env` keep block | `preview-smoke.yml` | the spec that needs it should skip |
+
+   The readiness job needs the route (`HEALTH_PATH`, default `/health/ready`) to answer HTTP
+   200 with `status: ready`. The `checks` keys it may report are `HEALTH_CHECK_KEYS` in
+   `backend-ci.yml`'s `readiness-health` keep block, empty by default (no checks, no database
+   assumed); an app with a database sets `HEALTH_CHECK_KEYS: database` there, and adds its test
+   database URL (for example `DATABASE_URL: 'sqlite+aiosqlite:///test.db'`) to the `pytest` keep
+   block's `env:`, which has no database by default either.
 
    Set one with `gh variable set <NAME> --body <value>`. `preview-smoke.yml` also reads one
    optional secret, `VERCEL_AUTOMATION_BYPASS_SECRET`; without it the smoke does not run
@@ -358,6 +480,8 @@ What "Use this template" does NOT copy, and the step that supplies it:
    - Observed, not documented: a user-level settings `extraKnownMarketplaces.dev-brain` entry
      with an old `ref` can block the marketplace add at the new pin. Remove or update the
      user-level entry.
+   - Both commands can rewrite the committed `.claude/settings.json`: see "The settings.json
+     rewrite" under "Bumping the pin". Restore it after checking the diff.
 
 9. **Run the first sync.** Check first, from the repository root:
 
@@ -392,7 +516,8 @@ python3 -m unittest discover -s scripts/release/tests
 python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer      # TOTAL 0
 for t in scripts/ci/tests/*.sh template/.github/scripts/test-*.sh template/.github/scripts/tests/*.sh; do bash "$t"; done
 BRAIN_GUARD_SETTINGS=template/.claude/settings.example.json bash template/.claude/scripts/tests/test-brain-guard.sh
-shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
+shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
+bash template/.github/scripts/lint-shell.sh      # no pipe into a quiet grep under pipefail, no gh api || true
 claude plugin validate .
 ```
 

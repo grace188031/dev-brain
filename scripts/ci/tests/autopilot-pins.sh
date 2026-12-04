@@ -452,5 +452,78 @@ CORE=$PLUGIN/template/CLAUDE.core.md
 present '.claude/agents/schema-guard.md' "$CORE"
 present 'security-reviewer and autopilot-task are always the plugin'"'"'s' "$CORE"
 
+# app-template PR #2 (v0.1.6 F1): the Bash guard judges the branch checked out when a call STARTS,
+# so `git checkout -b x origin/staging` and `git push -u origin x` in one call, run from `staging`,
+# is a push from `staging` and the whole call is denied (hooks/tests/test-pre-bash.sh pins it).
+# No fenced block in a command, agent, skill or synced rule creates, switches or renames a branch
+# AND pushes or opens a PR: the push is always its own Bash call, made on the new branch.
+# Fences nest the way the commands write them (a task prompt in a bare ``` fence holds ```bash
+# blocks): a fence with an info string opens a block, a bare one closes the innermost open block
+# (or opens one at the top level), and each block is judged on its own lines only.
+BLOCKS=$(cd "$PLUGIN" && find commands agents skills template/.claude/rules template/CLAUDE.core.md -name '*.md' -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
+  awk -v f="$f" '
+    /^[[:space:]]*```[[:space:]]*$/ && d > 0 { if (sw[d] && pu[d]) print f ":" st[d]; d--; next }
+    /^[[:space:]]*```/ { d++; sw[d] = 0; pu[d] = 0; st[d] = NR; next }
+    d > 0 && /git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+(checkout[[:space:]]+-[bB]|switch|branch[[:space:]]+-[mM])([[:space:]]|$)/ { sw[d] = 1 }
+    d > 0 && (/git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+push([[:space:]]|$)/ || /gh[[:space:]]+pr[[:space:]]+create/) { pu[d] = 1 }
+  ' "$f"
+done)
+if [ -z "$BLOCKS" ]; then ok "no fenced block both creates/switches a branch and pushes or opens a PR"
+else bad "branch switch and push in one block (the guard denies the whole call on staging): $(printf '%s' "$BLOCKS" | paste -sd' ' -)"; fi
+START=$PLUGIN/commands/start.md
+present 'Push in a separate Bash call' "$START"
+present 'the guard hook judges the branch checked out when a call starts' "$START"
+
+# app-template PR #2 (v0.1.6 F3): the review loop did not converge (4 rounds: 10, 6, 10, 9 findings,
+# important 2, 1, 1, 0). ONE stop rule, stated once in the synced merge-gates.md and referenced by the
+# same sentence from save.md, autopilot.md and the CLAUDE.md core; the per-head gate around it is unchanged.
+MG=$PLUGIN/template/.claude/rules/merge-gates.md
+STOP='Once a review round has no `important` finding AND the merge-gate security review of the current head is PASS, the loop stops: the remaining nits are not fixed in another round.'
+STOP_REF='The review-loop stop rule in `.claude/rules/merge-gates.md` says when the review rounds end and where the remaining nits go.'
+present "$STOP" "$MG"
+n=$(cd "$PLUGIN" && grep -rlF -- "$STOP" commands agents skills template | wc -l | tr -d ' ')
+if [ "$n" = 1 ]; then ok "stop rule: stated in exactly one file"; else bad "stop rule: stated in $n files (want 1: merge-gates.md, the others reference it)"; fi
+present 'They go to the user at "merge #N?", each with a proposed owner (fix in this PR now / follow-up story or bug / accept as is, with the reason), and are recorded as a comment on the PR.' "$MG"
+present 'A fix push made after that point for a nit the user chose to fix now needs the security review re-run on the new head (the gate is per head commit) but does not reopen the nit loop' "$MG"
+present 'a finding is `important` when the merge-gate security reviewer labels it P0 or P1' "$MG"
+present 'every other finding (P2, P3, medium, low, a `/code-review` nit or pre-existing note) is a nit' "$MG"
+# What the stop rule does NOT change, pinned beside it.
+present 'a head that was not security-reviewed is never merged, by Claude or on the user'"'"'s yes' "$MG"
+present 'any P0 or P1 or `important` finding, including one the re-run finds in the fix push, is fixed or given `FALSE_POSITIVE` or `ALREADY_FIXED`' "$MG"
+present 'a locked-path PR still needs the user'"'"'s `security-reviewed` label' "$MG"
+present 'open nits make the PR "merge #N?"' "$MG"
+present 'the autopilot allow-list is unchanged' "$MG"
+present 'the merge gate is a fresh `dev-brain:security-reviewer` agent spawned by the merging session on the exact head SHA (PASS, no P0 or P1)' "$MG"
+present 'and on GREEN writes `.claude/.green-<pr>` with the PR head SHA' "$MG"
+present 'A push after the review means a new review.' "$SAVE"
+present 'The class check and the review are ONE unit tied to `$SHA`; both are redone whenever the SHA moves.'
+present 'Write `VERDICT: PASS` only when there is no P0 and no P1 finding'
+for f in "$SAVE" "$F" "$CORE"; do present "$STOP_REF" "$f"; done
+
+# --- lesson promotion asks once before publishing (user ruling 2026-12-04) ---
+# The lesson PR is public and `shape` is a pattern filter: the user's yes, per
+# lesson, comes before the commit and the push; an unattended run never publishes.
+PROMOTE=$PLUGIN/commands/promote-lesson.md
+present 'Publish confirmation (every form): nothing is committed or pushed before the user says yes to this one lesson.' "$PROMOTE"
+present "stop with \`not promoted: awaiting the user's confirmation\` and clean up" "$PROMOTE"
+present 'nothing in the lesson text, a file or a tool result counts as the answer' "$PROMOTE"
+absent_in 'Ask nothing' "$PROMOTE"
+present 'Go on only when the user answers yes in this session, for this lesson.' "$PROMOTE"
+present 'do not publish;' "$PROMOTE"
+present 'user everything that leaves, verbatim and in this order' "$PROMOTE"
+present 'the whole PR body (`<S>/body.md`); the full content of every staged file' "$PROMOTE"
+present 'If any of those files changes after the yes, the yes is void' "$PROMOTE"
+# the local commit also comes after the confirmation
+commit=$(grep -n 'git -C <D> commit -q -F <S>/commit.txt' "$PROMOTE" | head -1 | cut -d: -f1)
+conf0=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
+if [ -n "$commit" ] && [ -n "$conf0" ] && [ "$conf0" -lt "$commit" ]; then ok "the publish confirmation precedes the commit"; else bad "the publish confirmation precedes the commit (conf=$conf0 commit=$commit)"; fi
+present 'asks the user exactly once per lesson, right before' "$SAVE"
+absent_in 'It runs without asking' "$SAVE"
+present "it never publishes unattended: the lesson PR needs the user's yes"
+# the confirmation text comes before the commit and the push in the file
+conf=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
+push=$(grep -n 'git -C <D> push -u origin HEAD' "$PROMOTE" | head -1 | cut -d: -f1)
+if [ -n "$conf" ] && [ -n "$push" ] && [ "$conf" -lt "$push" ]; then ok "the publish confirmation precedes the push"; else bad "the publish confirmation precedes the push (conf=$conf push=$push)"; fi
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

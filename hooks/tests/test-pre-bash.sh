@@ -39,6 +39,16 @@ expect_bash deny  "push --mirror"                       "git push --mirror origi
 expect_bash deny  "on staging: bare git push"           "git push" "$S"
 expect_bash deny  "on staging: git push origin"         "git push origin" "$S"
 expect_bash deny  "on staging: push -u origin HEAD"     "git push -u origin HEAD" "$S"
+# app-template PR #2 (v0.1.6 F1): the hook judges the branch checked out when the call STARTS, so a
+# branch creation and its push in ONE call, run from staging, is a push from staging and the whole
+# call is denied. Why /dev-brain:start, autopilot and the other commands push in a separate call
+# (scripts/ci/tests/autopilot-pins.sh pins that no command block has both).
+expect_bash deny  "on staging: checkout -b + push in one call" "git checkout -b feat/x origin/staging && git push -u origin feat/x" "$S"
+expect_bash deny  "on staging: checkout -b + push, one block on two lines" "git fetch origin staging
+git checkout -b feat/x origin/staging
+git push -u origin feat/x" "$S"
+expect_bash deny  "on staging: switch -c + push -u origin HEAD in one call" "git switch -c feat/x origin/staging && git push -u origin HEAD" "$S"
+expect_bash allow "on staging: checkout -b alone (the first of the two calls)" "git checkout -b feat/x origin/staging" "$S"
 expect_bash deny  "on main: push HEAD:feature"          "git push origin HEAD:feat/x" "$M"
 expect_bash deny  "git -C staging-checkout push"        "git -C $S push" "$R"
 g -C "$R" config branch.feat/root/story-99-1-fixture.merge refs/heads/staging
@@ -104,12 +114,12 @@ expect_bash deny  "merge --admin even with marker"      "gh pr merge 42 --admin 
 expect_bash deny  "gh -R repo pr merge --admin"         "gh -R o/r pr merge 42 --admin" "$R"
 green "$SHA" "$(date +%s)" 1111111111111111111111111111111111111111
 expect_bash deny  "marker script_sha != the plugin's wait-green.sh" "gh pr merge 42 --merge $MH" "$R"
-printf '%s' "$ERR" | grep -q "plugin's wait-green.sh"; _record "the script_sha deny names the plugin's script" $? "hint"
+grep -q "plugin's wait-green.sh" <<< "$ERR"; _record "the script_sha deny names the plugin's script" $? "hint"
 green "$SHA" "$(( $(date +%s) + 3600 ))"
 expect_bash deny  "marker dated in the future"          "gh pr merge 42 --merge $MH" "$R"
 green "fedcba9876543210fedcba9876543210fedcba98" "$(date +%s)"
 expect_bash deny  "merge, marker SHA != head SHA"       "gh pr merge 42 --merge --match-head-commit fedcba9876543210fedcba9876543210fedcba98" "$R"
-if printf '%s' "$ERR" | grep -q "$SHA" && printf '%s' "$ERR" | grep -q fedcba98; then _record "mismatch reason names both SHAs" 0 ""; else _record "mismatch reason names both SHAs" 1 "$ERR"; fi
+if grep -q "$SHA" <<< "$ERR" && grep -q fedcba98 <<< "$ERR"; then _record "mismatch reason names both SHAs" 0 ""; else _record "mismatch reason names both SHAs" 1 "$ERR"; fi
 green "$SHA" "$(( $(date +%s) - 3600 ))"
 expect_bash deny  "merge, marker older than 30 min"     "gh pr merge 42 --merge $MH" "$R"
 conf_set "$R" GUARD_GREEN_MAX_AGE 7200
@@ -272,7 +282,7 @@ R4=$(mkrepo)   # a one-line feature branch: the size cap cannot be what denies
 echo x > "$R4/small.txt" && g -C "$R4" add -A && g -C "$R4" commit -q -m small
 expect_bash allow "small feature PR with --base staging"         "gh pr create --base staging --title t --body b" "$R4"
 expect_bash deny  "no --base on a feature branch (would open against main)" "gh pr create --title t --body b" "$R4"
-printf '%s' "$ERR" | grep -q -- '--base staging'; _record "the deny names --base staging" $? "hint"
+grep -q -- '--base staging' <<< "$ERR"; _record "the deny names --base staging" $? "hint"
 expect_bash deny  "--fill without --base"                        "gh pr create --fill" "$R4"
 expect_bash deny  "a feature branch into main"                   "gh pr create --base main --title t --body b" "$R4"
 expect_bash deny  "--head feature into main"                     "gh pr create --base main --head feat/root/story-99-1-fixture --title t --body b" "$R4"
@@ -286,7 +296,7 @@ echo x > "$R5/small.txt" && g -C "$R5" add -A && g -C "$R5" commit -q -m small
 conf_set "$R5" GUARD_INTEGRATION_BRANCH ''
 expect_bash allow "GUARD_INTEGRATION_BRANCH='': --base main from a feature branch" "gh pr create --base main --title t --body b" "$R5"
 expect_bash deny  "GUARD_INTEGRATION_BRANCH='': still no implicit base"           "gh pr create --title t --body b" "$R5"
-printf '%s' "$ERR" | grep -q -- '--base main'; _record "the deny then names --base main" $? "hint"
+grep -q -- '--base main' <<< "$ERR"; _record "the deny then names --base main" $? "hint"
 
 echo "## heredocs piped into an interpreter are commands"
 expect_bash deny  "cat <<EOF | bash with a push"        "$(printf 'cat <<EOF | bash\ngit push origin staging\nEOF')" "$R"
@@ -487,5 +497,19 @@ expect_bash deny  "no guard.conf: merge still needs a marker"             "gh pr
 NM=$(mkrepo main none)
 expect_bash deny  "no guard.conf: no release tag pattern, so no push from main at all" "git push origin v1.0.0" "$NM"
 expect_bash allow "no guard.conf: feature PR against main (no integration branch)"    "gh pr create --base main --title t --body b" "$N"
+
+echo "## /dev-brain:promote-lesson: a throwaway dev-brain clone nested in the consumer checkout"
+# The automatic lesson PR (/dev-brain:save Step 11a) clones dev-brain under the consumer's
+# top level, pushes a lesson/... branch with git -C, and opens the PR with the Bash call's
+# working directory INSIDE the clone: the hook judges that cwd, and the clone has no guard.conf.
+LC=$(mkrepo lesson/app-2026-12-03-quote-globs none)
+LN="$R/.dev-brain-promote.test"
+mv "$LC" "$LN"
+expect_bash allow "lesson clone: push -u origin HEAD with -C from the consumer's feature checkout" "git -C $LN push -u origin HEAD" "$R"
+expect_bash allow "lesson clone: push -u origin HEAD with -C from the consumer's staging checkout" "git -C $LN push -u origin HEAD" "$S"
+expect_bash deny  "lesson clone: a push to main is still a protected target"          "git -C $LN push origin HEAD:main" "$R"
+expect_bash allow "lesson clone: gh pr create --repo <slug> --head lesson/... --base main with the cwd inside the clone" "gh pr create --repo o/dev-brain --head lesson/app-2026-12-03-quote-globs --base main --title t --body-file b.md" "$LN"
+expect_bash deny  "lesson clone: the same gh pr create typed from the consumer checkout (cd in the command does not move the cwd)" "cd $LN && gh pr create --base main --title t --body-file b.md" "$R"
+expect_bash deny  "lesson clone: --repo does not lift the consumer's base rule (the cwd decides)" "gh pr create --repo o/dev-brain --head lesson/x --base main --title t --body-file b.md" "$R"
 
 summary

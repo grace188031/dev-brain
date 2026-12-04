@@ -39,13 +39,31 @@ expect "array body" 1 200 '[1,2]'
 # ---- spaces around the commas are tolerated; an empty entry adds no key ----
 HEALTH_CHECK_KEYS=" database , queue_enabled,, dead_jobs " expect "keys list with spaces and an empty entry" 0 200 "$READY"
 
-# ---- the default: HEALTH_CHECK_KEYS unset allows `database` only ----
+# ---- a database is opt-in: the backend-ci.yml keep-block form for an app with one ----
+HEALTH_CHECK_KEYS="database" expect "keys database: ready" 0 200 '{"status":"ready","checks":{"database":true}}'
+HEALTH_CHECK_KEYS="database" expect "keys database: a project-specific key is unknown" 1 200 "$READY"
+
+# ---- no keys configured (v0.1.6 default: HEALTH_CHECK_KEYS empty or unset) ----
+# The route must still answer HTTP 200 with JSON `status == "ready"`; it may report no checks
+# (absent or {}), and ANY checks key is unknown, `database` included (no silent fallback).
+for form in unset empty blank; do
+  case $form in
+    unset) unset HEALTH_CHECK_KEYS ;;
+    empty) export HEALTH_CHECK_KEYS="" ;;
+    blank) export HEALTH_CHECK_KEYS=" , " ;;
+  esac
+  expect "no keys ($form): checks absent, ready" 0 200 '{"status":"ready"}'
+  expect "no keys ($form): checks {}, ready" 0 200 '{"status":"ready","checks":{}}'
+  expect "no keys ($form): a database check is unknown (no fallback)" 1 200 '{"status":"ready","checks":{"database":true}}'
+  expect "no keys ($form): any other check is unknown" 1 200 '{"status":"ready","checks":{"queue_enabled":true}}'
+  expect "no keys ($form): not_ready" 1 200 '{"status":"not_ready"}'
+  expect "no keys ($form): status missing" 1 200 '{}'
+  expect "no keys ($form): empty body" 1 200 ''
+  expect "no keys ($form): HTTP 503 with a ready body" 1 503 '{"status":"ready"}'
+  expect "no keys ($form): HTTP 000 (no answer)" 1 000 ''
+  expect "no keys ($form): checks is not an object" 1 200 '{"status":"ready","checks":[]}'
+done
 unset HEALTH_CHECK_KEYS
-expect "default keys: database only, ready" 0 200 '{"status":"ready","checks":{"database":true}}'
-expect "default keys: a project-specific key is unknown" 1 200 "$READY"
-expect "default keys: checks absent, ready" 0 200 '{"status":"ready"}'
-HEALTH_CHECK_KEYS="" expect "empty keys list falls back to the default (database)" 0 200 '{"status":"ready","checks":{"database":true}}'
-HEALTH_CHECK_KEYS="" expect "empty keys list falls back to the default (other key unknown)" 1 200 '{"status":"ready","checks":{"queue_enabled":true}}'
 
 # A failing body must never be echoed (it may hold what the shape check rejected).
 printf '%s' '{"status":"ready","checks":{"database":"postgresql://u:pw@h/db"}}' > "$TMP/body.json"

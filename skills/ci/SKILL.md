@@ -1,10 +1,12 @@
 ---
 name: ci
-description: Rules for editing CI workflows, CI scripts, release scripts, hook or command files, and for suppressing static-analysis findings: SHA pins, the reusable Semgrep workflow, advisory means green, nosemgrep check_ids, the PR Body Check parser, required checks that must start on every PR, pipefail and grep -q, the hooks' known limits.
+description: Rules for editing CI workflows, CI scripts, release scripts, any shell script or file under scripts/, hook or command files, and for suppressing static-analysis findings: SHA pins, the reusable Semgrep workflow, advisory means green, nosemgrep check_ids, the PR Body Check parser, required checks that must start on every PR, pipefail and grep -q, the hooks' known limits.
 paths:
   - ".github/**"
+  - "scripts/**"
   - "scripts/ci/**"
   - "scripts/release/**"
+  - "**/*.sh"
   - ".claude/**"
   - ".semgrepignore"
   - ".gitleaks.toml"
@@ -122,7 +124,13 @@ project's `.claude/rules/merge-gates.md` (refreshed by sync-brain); plan_lint in
 - Never pipe into `grep -q` under `set -o pipefail`: grep exits at the first match, the writer
   gets SIGPIPE on inputs over the pipe buffer, and the pipeline reads as no-match; capture with
   `M=$(... | grep -E re || true); [ -n "$M" ]` or use a here-string. Pass `--no-renames` and
-  `-c core.quotepath=off` to any `git diff --name-only` that gates a job.
+  `-c core.quotepath=off` to any `git diff --name-only` that gates a job. The same goes for
+  `$(gh api ... || true)`: gh prints an HTTP error's JSON body on stdout, so the substitution
+  keeps the error body as if it were the answer; branch on gh's exit status instead.
+  `.github/scripts/lint-shell.sh` (synced, run by Locked Core on every pull request and by
+  dev-brain CI) finds both in every tracked shell script; a deliberate use carries
+  `# lint-shell: ok <reason>` on the same line. A lesson that is not loaded prevents nothing:
+  the pattern was written twice in the bootstrap script while this rule existed.
 - A `deployment_status` workflow that hands a secret to repo code runs that code FROM THE
   DEPLOYED COMMIT: the files it runs are guard files (locked, CODEOWNERS, approval paths), the
   guard script requires the platform bot as creator and THE preview host pattern, the header is
