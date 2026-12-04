@@ -28,15 +28,20 @@
 #      `github`, its repo a strict <owner/name>, its ref exactly 40 lower-case
 #      hex characters, and exactly one plugin <name>@<that marketplace> enabled
 #      (both halves a plain name). Every enabledPlugins entry is checked, not
-#      only that one: its key a plain <plugin>@<marketplace>, its value the
-#      JSON boolean true or false, its marketplace a declared
-#      extraKnownMarketplaces name; a refusal names the key, never the value,
-#      and the recovery then says to fix .claude/settings.json first instead of
-#      printing the refused values in a command. The marketplace repo must be
-#      this checkout's `origin` (https and ssh forms compared as <owner/name>,
-#      any userinfo such as x-access-token:<token>@ stripped before the compare
-#      and before any print): on a mismatch a WARNING names both and the run
-#      stops, unless --allow-other-marketplace.
+#      only that one: its key must be a plain <plugin>@<marketplace> and its
+#      value the JSON boolean true or false (a string "true" is refused); a
+#      refusal names the key, never the value, and the recovery then says to
+#      fix .claude/settings.json first instead of printing the refused values
+#      in a command. Entries of OTHER marketplaces are not this script's
+#      business and never stop it: one whose marketplace is neither declared
+#      under extraKnownMarketplaces nor built into Claude Code
+#      (claude-plugins-official) gives a one-line WARNING naming the key.
+#      The marketplace repo must be this checkout's `origin` (https and ssh
+#      forms compared as <owner/name>; userinfo such as
+#      x-access-token:<token>@ is stripped from the authority before the
+#      compare; the origin URL itself is never printed, only its
+#      <owner/name> or "unreadable"): on a mismatch a WARNING names both and
+#      the run stops, unless --allow-other-marketplace.
 #   2. THIS checkout's template/.github/scripts/bootstrap.sh, run with the
 #      clone as working directory (it reads the clone's .claude/guard.conf and
 #      plan_sync/board.config.json): --repo <owner/name>, then --repo
@@ -209,13 +214,16 @@ closing_lines() {
   printf '  variables (gh variable set <NAME> --body <value>) and secrets the template workflows read.\n'
   printf '  %s (see the install record line of step 3).\n' "$RISK"
 }
-# strip_userinfo <url>: the URL without the userinfo of a scheme://user:secret@host form
-# (everything after `://` up to the LAST `@`: a secret may hold `@`, `/`, `?` or `#`).
-# A remote URL is passed through it before it is compared or printed anywhere.
+# strip_userinfo <url>: the URL without the userinfo of a scheme://user:secret@host/path
+# form. Only the authority (between `://` and the first `/` after it) is touched, cut at
+# its LAST `@` (a secret may hold `@`); an `@` in the path is not userinfo and stays.
+# Used only to compare: a remote URL is never printed (see the origin check below).
 strip_userinfo() {
-  local u=$1 rest
+  local u=$1 rest auth
   case $u in
-    *://*@*) rest=${u#*://}; printf '%s://%s' "${u%%://*}" "${rest##*@}" ;;
+    *://*)
+      rest=${u#*://}; auth=${rest%%/*}
+      case $auth in *@*) printf '%s://%s%s' "${u%%://*}" "${auth##*@}" "${rest#"$auth"}" ;; *) printf '%s' "$u" ;; esac ;;
     *) printf '%s' "$u" ;;
   esac
 }
@@ -342,20 +350,27 @@ SREF=$(settings_field '.extraKnownMarketplaces[$k].source.ref' --arg k "$MKT")
 [ "$STYPE" = github ] || pin_fail "marketplace $MKT: source.source is '$STYPE', not github"
 [[ $SREPO =~ $SLUG_STRICT_RE ]] || pin_fail "marketplace $MKT: source.repo '$SREPO' is not a plain <owner/name>"
 [[ $SREF =~ $HEX_RE ]] || pin_fail "marketplace $MKT: source.ref '$SREF' is not exactly 40 lower-case hex characters (the pin must be a release commit SHA)"
-# Every enabledPlugins entry, not only the one installed: its key a plain <plugin>@<marketplace>,
-# its value the JSON boolean true or false (never the string "true"), its marketplace a
-# declared extraKnownMarketplaces name. A refusal names the key (JSON-quoted), never the value.
+# Every enabledPlugins entry, not only the one installed: its key a plain <plugin>@<marketplace>
+# and its value the JSON boolean true or false (never the string "true"), else a refusal
+# (R). An entry of another marketplace is not this script's business: one that is neither
+# declared under extraKnownMarketplaces nor built into Claude Code (BUILTIN_MKTS) is a
+# WARNING (W), never a stop. Each line names the key (JSON-quoted), never the value.
 # (\A and \z: jq's `$` also matches before a final newline.)
-BADP=$(jq -r --arg re '\A[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*\z' '
-  (.extraKnownMarketplaces | keys) as $mk | .enabledPlugins
+BUILTIN_MKTS='["claude-plugins-official"]'
+PCHECK=$(jq -r --arg re '\A[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*\z' --argjson builtin "$BUILTIN_MKTS" '
+  ((.extraKnownMarketplaces | keys) + $builtin) as $mk | .enabledPlugins
   | if type == "object" then to_entries[] | (.key | tojson) as $k | (.key | split("@") | .[1] // "") as $m
-      | if (.key | test($re) | not) then "\($k) is not <plugin>@<marketplace> with plain names"
-        elif (.value | type) != "boolean" then "\($k) has a value that is not the JSON boolean true or false"
-        elif ([$mk[] | select(. == $m)] | length) == 0 then "\($k) names a marketplace not declared under extraKnownMarketplaces"
+      | if (.key | test($re) | not) then "R \($k) is not <plugin>@<marketplace> with plain names"
+        elif (.value | type) != "boolean" then "R \($k) has a value that is not the JSON boolean true or false"
+        elif ([$mk[] | select(. == $m)] | length) == 0 then "W \($k)"
         else empty end
     elif type == "null" then empty
-    else "enabledPlugins is not an object" end' <<< "$HEAD_S" 2>/dev/null) || BADP="enabledPlugins could not be read"
+    else "R enabledPlugins is not an object" end' <<< "$HEAD_S" 2>/dev/null) || PCHECK="R enabledPlugins could not be read"
+BADP=$(sed -n 's/^R //p' <<< "$PCHECK")
 [ -z "$BADP" ] || pin_fail "the committed $S has enabledPlugins entries it refuses: $(printf '%s' "$BADP" | tr '\n' ';' | sed 's/;/; /g')"
+while IFS= read -r w; do
+  [ -n "$w" ] && say "WARNING: enabledPlugins $w is a plugin of a marketplace that is neither declared under extraKnownMarketplaces nor built in; not checked here, and it does not stop the run"
+done < <(sed -n 's/^W //p' <<< "$PCHECK")
 PLUGS=$(jq -r --arg m "@$MKT" '.enabledPlugins | if type == "object" then to_entries[] | select(.value == true) | .key | select(endswith($m)) else empty end' <<< "$HEAD_S")
 N=$(grep -c . <<< "$PLUGS")
 [ "$N" -eq 1 ] || pin_fail "the committed $S must enable exactly one plugin from marketplace $MKT; found $N: $(tr '\n' ' ' <<< "$PLUGS")"
@@ -365,12 +380,15 @@ fi
 PLUG=$PLUGS; MREPO=$SREPO; REF=$SREF
 say "the clone pins $MREPO at $REF; plugin $PLUG"
 # The marketplace must be the repository this checkout is a clone of.
-# Never kept raw: an https origin can carry a token (x-access-token:<token>@github.com).
+# The origin URL is never printed: it can carry a token in its userinfo, a query or a
+# fragment. Only the <owner/name> parsed from it is shown, or "unreadable".
 ORIGIN_URL=$(git -C "$PLUGIN" remote get-url origin 2>/dev/null) || ORIGIN_URL=""
-ORIGIN_URL=$(strip_userinfo "$ORIGIN_URL")
 ORIGIN=$(origin_slug "$ORIGIN_URL")
+if [ -n "$ORIGIN" ]; then ORIGIN_SHOWN=$ORIGIN
+elif [ -n "$ORIGIN_URL" ]; then ORIGIN_SHOWN="unreadable: not a plain GitHub https or ssh URL; the URL is not printed"
+else ORIGIN_SHOWN="unreadable: no origin remote"; fi
 if [ -z "$ORIGIN" ] || [ "$ORIGIN" != "$(tr '[:upper:]' '[:lower:]' <<< "$MREPO")" ]; then
-  say "WARNING: the clone's marketplace repo $MREPO is not this checkout's origin (${ORIGIN:-unreadable: ${ORIGIN_URL:-no origin remote}}): the plugin would be installed from a repository this script was not run from."
+  say "WARNING: the clone's marketplace repo $MREPO is not this checkout's origin ($ORIGIN_SHOWN): the plugin would be installed from a repository this script was not run from."
   [ "$OTHER_MKT" = yes ] || pin_fail "marketplace repo $MREPO is not this checkout's origin ${ORIGIN:-(unreadable)}; check the template's .claude/settings.json, or pass --allow-other-marketplace to go on"
   say "going on with $MREPO (--allow-other-marketplace)"
 fi
