@@ -42,7 +42,10 @@ Lessons reach the work:
 - The ci skill loads for every shell script and every file under `scripts/`.
 - The lesson loop: after a merge, `/dev-brain:save` (Step 11a) sends each line the PR added to
   the project's `plan_sync/LESSONS.md` to dev-brain through `/dev-brain:promote-lesson
-  --from-pr`, at most three per save, without asking; a failure never fails the save.
+  --from-pr`, at most three per save; a failure never fails the save. It asks once per lesson,
+  right before anything is published (the lesson PR is public and the leak filter is a pattern
+  filter: four review rounds each found a credential form it missed), and never publishes
+  unattended.
   `scripts/lessons_check.py` makes the mechanical decisions: `shape` (the leak filter, run on
   everything that is published), `dedupe` (against the rows and dev-brain's own open `lesson/`
   PRs), `append`, `added-lines` and `sweep`. A mechanically checkable lesson gets an unwired draft

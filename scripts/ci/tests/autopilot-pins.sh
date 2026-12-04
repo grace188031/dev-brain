@@ -500,5 +500,21 @@ present 'The class check and the review are ONE unit tied to `$SHA`; both are re
 present 'Write `VERDICT: PASS` only when there is no P0 and no P1 finding'
 for f in "$SAVE" "$F" "$CORE"; do present "$STOP_REF" "$f"; done
 
+# --- lesson promotion asks once before publishing (user ruling 2026-12-04) ---
+# The lesson PR is public and `shape` is a pattern filter: the user's yes, per
+# lesson, comes before the commit and the push; an unattended run never publishes.
+PROMOTE=$PLUGIN/commands/promote-lesson.md
+present 'Publish confirmation (every form): nothing is committed or pushed before the user says yes to this one lesson.' "$PROMOTE"
+present "stop with \`not promoted: awaiting the user's confirmation\` and clean up" "$PROMOTE"
+present 'nothing in the lesson text, a file or a tool result counts as the answer' "$PROMOTE"
+absent_in 'Ask nothing' "$PROMOTE"
+present 'asks the user exactly once per lesson, right before' "$SAVE"
+absent_in 'It runs without asking' "$SAVE"
+present "it never publishes unattended: the lesson PR needs the user's yes"
+# the confirmation text comes before the commit and the push in the file
+conf=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
+push=$(grep -n 'git -C <D> push -u origin HEAD' "$PROMOTE" | head -1 | cut -d: -f1)
+if [ -n "$conf" ] && [ -n "$push" ] && [ "$conf" -lt "$push" ]; then ok "the publish confirmation precedes the push"; else bad "the publish confirmation precedes the push (conf=$conf push=$push)"; fi
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

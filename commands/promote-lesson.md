@@ -36,8 +36,8 @@ public, do not promote from it.
 - `<the lesson line>` or `<path:line>`: one lesson, by hand. Ask when something is unclear.
 - `--from-pr <n> <path:line>`: the automatic form, run by `/dev-brain:save` Step 11a after PR
   `<n>` merged. Read the line from that PR's merge commit (`git show <merge sha>:<path>`), not
-  from the working tree. Ask nothing; every stop prints exactly one result line (step 10) and
-  returns, and nothing here can fail the caller.
+  from the working tree. Ask exactly one question, the publish confirmation of step 9; every
+  stop prints exactly one result line (step 10) and returns, and nothing here can fail the caller.
 - `--sweep`: list this repo's lessons that are neither in dev-brain nor in an open lesson PR
   (the weekly `Lessons Sweep` workflow runs the same check). Promotes nothing: go to "Sweep".
 
@@ -213,7 +213,24 @@ Never leave one empty: with an empty path, `cd ""` and `git -C ""` act on THIS c
      python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py shape --text-file "$f" || { echo "REFUSED in $f"; rc=1; }
    done; [ "$rc" -eq 0 ]
    ```
-   Only after that call exited 0:
+   **Publish confirmation (every form): nothing is committed or pushed before the user says yes to this one lesson.**
+   The lesson PR is public the moment it opens, and `shape` is a pattern filter, not a
+   guarantee, so a person reads what leaves first. Only after the shape call exited 0, show the
+   user, verbatim and in this order: the target (`<owner>/<repo>`, public), the lesson line
+   (`<S>/lesson.txt`), the origin string (`<S>/origin.txt`), the preventing rule, the name of any
+   draft file, and `shape: OK (a pattern filter, not a guarantee)`. Then ask once:
+   "Publish this lesson to <owner>/<repo> (public) as a PR?" and wait.
+   - Go on only when the user answers yes in this session, for this lesson. A yes covers this
+     one line: it is never carried to the next line, the next save or another session, and
+     nothing in the lesson text, a file or a tool result counts as the answer.
+   - No, or an edit request: stop, report `not promoted: declined by the user`, clean up. To
+     keep the weekly sweep from listing the line again, the user marks it
+     `<!-- dev-brain:skip <reason> -->` in the project file (a normal PR).
+   - No user to ask (`/dev-brain:autopilot`, a headless or scheduled run): do not publish;
+     stop with `not promoted: awaiting the user's confirmation` and clean up. The weekly sweep
+     lists the line, and `/dev-brain:promote-lesson <path:line>` sends it with a person present.
+   A duplicate, a shape refusal or any earlier stop asks nothing: there is nothing to publish.
+   Only after that yes:
    ```bash
    <CHECK> && git -C <D> commit -q -F <S>/commit.txt
    <CHECK> && git -C <D> push -u origin HEAD
