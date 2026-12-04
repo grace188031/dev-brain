@@ -42,9 +42,11 @@ Review rules:
   plan docs: the security reviewer only), B (tests only, or a Dependabot PR the existing check
   accepts: plus `/code-review low`), C (app code in a component directory, under 400 changed
   lines outside tests: plus `/code-review medium`), D (any locked, guard or security path, a
-  pin bump, 400 lines or more, anything that fits no class, or a list that cannot be read:
-  plus `/code-review high`). The two reviews start in parallel when the PR opens; a fix round
-  reviews only the delta; a head that only merges the integration branch in cleanly needs no new
+  pin bump, a dependency or lock file outside an accepted Dependabot PR, 400 lines or more,
+  anything that fits no class, or a list that cannot be read: plus `/code-review high`). A
+  Dockerfile or a migration is D only when the project's locked paths cover it. The two reviews start in parallel when the PR opens; a fix round
+  reviews only the delta, unless the class rose or the history was rewritten (then the whole PR,
+  at the new level); a head that only merges the integration branch in cleanly needs no new
   `/code-review`; the loop stops after the third round. Unchanged: the security reviewer on
   every head, wait-green, the label on locked paths, who merges, the release review, and the
   every-10-merges batch review, which runs at `/code-review high`, records each PR's class and
@@ -59,8 +61,9 @@ Review rules:
 - `/dev-brain:save` Step 9 and the CLAUDE.md core no longer read as "the security reviewer or
   `/code-review`": the security reviewer is the gate for every class, and `/code-review` at the
   class's level comes on top for classes B to D.
-- `/dev-brain:autopilot` sends a PASS that still lists a P2 or P3 finding to the user as
-  "merge #N?" instead of merging it unattended, and the security reviewer's own default verdict
+- `/dev-brain:autopilot` accepts a PASS for an unattended merge only when the report carries
+  the exact line `OPEN FINDINGS: none` and names P2 or P3 nowhere else; anything else goes to
+  the user as "merge #N?", and the security reviewer's own default verdict
   fails on a P1 as well as a P0.
 
 Scripts:
@@ -73,8 +76,8 @@ Scripts:
   plugin, runs the sync and the synced checks, prints every "Upgrading from" block in between,
   and stops before any commit. Without a flag, after the merge: updates the local plugin,
   restores `.claude/settings.json` only for the known rewrite, fails unless the install record
-  shows `DEV_BRAIN_VERSION` at the pinned commit, and warns about a user-level marketplace
-  entry. `--check` only reads. No workflow opens the bump PR in this release.
+  shows a project-scope install and every entry for the project at `DEV_BRAIN_VERSION` and the
+  pinned commit, and warns about a user-level marketplace entry. `--check` only reads. No workflow opens the bump PR in this release.
 - `lint-shell.sh` strips a trailing carriage return (a CRLF file's `set -o pipefail` was not
   seen), and a line over 20,000 characters is a finding of its own instead of a scan that runs
   for minutes (a comment line is skipped; a marker on the line above covers a data line).
