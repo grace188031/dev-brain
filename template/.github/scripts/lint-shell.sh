@@ -41,8 +41,14 @@
 #      not, inside the gh call is skipped whole. gh prints an
 #      HTTP error's JSON body on STDOUT and exits non-zero, so the error body
 #      is kept as if it were the answer.
+# A trailing CR (a file with CRLF line endings) is stripped from each line
+# before anything is matched: the shebang, pipefail, the marker and both rules.
+# A line longer than 20,000 characters is not parsed: it is reported as a
+# finding of its own ("line too long to lint"), so it never hides a finding
+# silently; split it, or end it with `# lint-shell: ok <reason>` (only the last
+# 500 characters are read for that marker, and no quote may follow its `#`).
 # Lines that end in `\` are joined with the next before the rules run (the
-# finding names the first line). Comment lines are skipped, and so is a
+# finding names the first line); a line too long to lint is never joined. Comment lines are skipped, and so is a
 # trailing comment (a `#` at the start of a word, outside quotes). A deliberate
 # use is allowed with a marker on the same line (or any joined line):
 # `# lint-shell: ok <reason>`; the reason is required, and a marker with no
@@ -56,7 +62,9 @@
 #   - heredoc bodies and quoted strings are read as code, so a heredoc or a
 #     string that holds the pattern can give a false positive (use the
 #     marker), and `set -o pipefail` inside a string counts as turning it on;
-#   - pipefail inherited from a sourced file or the caller is not seen;
+#   - pipefail inherited from a sourced file or the caller is not seen, nor
+#     a `set -o pipefail` on a line too long to lint (that line is a finding
+#     anyway);
 #   - grep reached through an alias, a function, `xargs`, `sh -c`, or a wrapper
 #     whose option takes a separate value (`sudo -u root grep -q`) is not seen;
 #   - backtick substitutions and `|| echo ...` fallbacks for rule 2 are not
@@ -95,6 +103,7 @@ while IFS= read -r -d '' f; do
     *.*) continue ;;
     *) first=""
        IFS= read -r first < "$f" || [ -n "$first" ] || continue
+       first=${first%$'\r'}
        [[ $first =~ $SHEBANG_RE ]] || continue ;;
   esac
   # ./ prefix: a file named `-` (or anything awk could take for stdin) is
@@ -219,19 +228,42 @@ function gh_status_dropped(c,   i, e, body, after, pre) {
   return 0
 }
 function report(msg) { print F ":" START ": " msg; found++ }
+# long_ok(s): 1 when a line too long to lint ends in a `# lint-shell: ok <reason>`
+# trailing comment (only its last characters are read; no quote after the `#`).
+function long_ok(s,   t) {
+  t = substr(s, length(s) - 499)
+  if (!match(t, /[ \t]#[ \t]*lint-shell:[ \t]*ok[ \t]+[^ \t"]/)) return 0
+  t = substr(t, RSTART)
+  return (index(t, "\"") == 0 && index(t, SQ) == 0)
+}
 function scan(f,   line, nr, i, c, pf, raw, ok, why, k, rc, logical, mk, bad, cl) {
   nr = 0; pf = 0
-  while ((rc = (getline line < f)) > 0) { nr++; L[nr] = line; if (sets_pipefail(code(line))) pf = 1 }
+  while ((rc = (getline line < f)) > 0) {
+    nr++
+    # A CRLF file: the CR is not part of the line (pipefail, the marker, both rules).
+    if (substr(line, length(line)) == CR) line = substr(line, 1, length(line) - 1)
+    L[nr] = line
+    # A line over MAXLEN is never parsed (the parse is quadratic in some awks);
+    # it is a finding of its own below, so it cannot hide one silently.
+    if (length(line) > MAXLEN) { LONG[nr] = 1; continue }
+    if (sets_pipefail(code(line))) pf = 1
+  }
   if (rc < 0) { print "lint-shell: cannot read " f > "/dev/stderr"; return }
   close(f)
   scanned++
   F = substr(f, 3)
   for (i = 1; i <= nr; i++) {
-    START = i; raw = L[i]; logical = code(raw); mk = 0; bad = 0
-    # Join `\`-continued lines (the code part of each).
+    START = i; raw = L[i]
+    if (i in LONG) {
+      if (!long_ok(raw))
+        report("line too long to lint (over " MAXLEN " characters), so neither rule was checked on it; fix: split it, or end it with `# lint-shell: ok <reason>`")
+      continue
+    }
+    logical = code(raw); mk = 0; bad = 0
+    # Join `\`-continued lines (the code part of each); never a line too long to lint.
     comments = substr(raw, length(logical) + 1)
     k = i
-    while (logical ~ /\\$/ && k < nr) {
+    while (logical ~ /\\$/ && k < nr && !((k + 1) in LONG)) {
       k++; cl = code(L[k]); comments = comments "\n" substr(L[k], length(cl) + 1)
       sub(/\\$/, "", logical); logical = logical " " cl
     }
@@ -253,10 +285,12 @@ function scan(f,   line, nr, i, c, pf, raw, ok, why, k, rc, logical, mk, bad, cl
     }
     i = k
   }
-  for (i = 1; i <= nr; i++) delete L[i]
+  for (i = 1; i <= nr; i++) { delete L[i]; if (i in LONG) delete LONG[i] }
 }
 BEGIN {
   SQ = sprintf("%c", 39)
+  CR = sprintf("%c", 13)
+  MAXLEN = 20000
   # After the pipe: groups, `!`, if/while/until; VAR=value; wrappers (option
   # words only; timeout with its duration); a path, backslash or quotes; the
   # grep family (z, bz, xz, g prefixes; e, f).

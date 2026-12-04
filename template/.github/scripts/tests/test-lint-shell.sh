@@ -190,6 +190,42 @@ else
 fi
 chmod 644 "$R/b.sh"
 
+# ---- CRLF line endings: a trailing CR is stripped before every rule ---------------
+new_repo crlf
+put crlf.sh '#!/usr/bin/env bash\r\nset -euo pipefail\r\nprintf x @ grep -q x\r\nprintf x @ grep -q x # lint-shell: ok\r\nprintf x @ grep -q x # lint-shell: ok a reason\r\nout=$(gh api r @@ true)\r\n'
+put crlf-tool '#!/bin/sh\r\nset -o pipefail\r\nprintf x @ grep -q x\r\n'
+lint
+check "CRLF: pipefail is seen, rule 1 fires" 1 "$(hits crlf.sh:3)"
+check "CRLF: a marker with no reason is still a finding" 1 "$(grep -c '^crlf.sh:4: a `# lint-shell:` comment must read' <<< "$OUT")"
+check "CRLF: a marker with a reason allows the line" 0 "$(hits crlf.sh:5)"
+check "CRLF: rule 2 fires" 1 "$(hits crlf.sh:6)"
+check "CRLF: an extensionless file with a CRLF shebang is scanned" 1 "$(hits crlf-tool:3)"
+
+# ---- A line too long to lint is a finding of its own, found quickly ---------------
+new_repo long
+# put_long <path> <before> <after> [count]: a file whose last line is <before>, then
+# [count] (default 3,000,000) `a` characters, then <after>; `@` is `|` as in put.
+put_long() {
+  { printf '%b' "$2" | tr '@' '|'
+    awk -v n="${4:-3000000}" 'BEGIN { s = "aaaaaaaaaa"; while (length(s) < n) s = s s; printf "%s", substr(s, 1, n) }'
+    printf '%b' "$3" | tr '@' '|'; } > "$R/$1"
+  g add -- "$1"
+}
+put_long big.sh "$PF"'echo "' '" @ grep -q x\nprintf x @ grep -q y\n'
+put_long big-ok.sh '#!/usr/bin/env bash\necho ' ' # lint-shell: ok generated data\n'
+put_long big-join.sh "$PF"'printf x @ \\\ngrep -q ' '\n'
+put_long near.sh "$PF"'echo ' ' @ grep -q x\n' 19900
+T0=$(date +%s)
+lint
+T1=$(date +%s)
+check "a 3 MB line: the scan finishes within 60 s" yes "$([ $((T1 - T0)) -le 60 ] && echo yes || echo no)"
+check "a 3 MB line: reported as a finding of its own" 1 "$(grep -c '^big.sh:3: line too long to lint' <<< "$OUT")"
+check "... the lint exits 1" 1 "$RC"
+check "... and the lines after it are still linted" 1 "$(hits big.sh:4)"
+check "a long line with a trailing marker and a reason is allowed" 0 "$(grep -c '^big-ok.sh:' <<< "$OUT")"
+check "a long line after a continued line is reported, not joined" 1 "$(grep -c '^big-join.sh:4: line too long to lint' <<< "$OUT")"
+check "a line just under the bound is still linted" 1 "$(hits near.sh:3)"
+
 # ---- Exit codes ------------------------------------------------------------------
 new_repo clean
 put ok.sh "$PF"'v=$(printf x)\ngrep -q x <<< "$v"\n'
