@@ -517,8 +517,11 @@ Claude merges a PR into `staging` itself only when every changed path (old and n
   is derived from the configured plans and component directories), never from
   memory; a failed call or an empty list means "merge #N?". What the list admits since story-58-13
   is written once, in the note under the Phase 2e regexes.
-- Review: the security-reviewer agent this session spawned (Step 4b) or
-  `/code-review`, on the PR's head SHA, PASS with no P0 or P1 and every
+- Review: both tiers of `.claude/rules/merge-gates.md` "Per-PR review tiers", on the PR's
+  head SHA: the merge-gate security-reviewer agent this session spawned on that SHA, and on top
+  of it the `/code-review` level that bullet sets for the PR
+  (on a code PR both are required and neither replaces the other); the security review PASS with
+  no P0 or P1 and every
   finding applied, or given `FALSE_POSITIVE` or `ALREADY_FIXED` by ONE fresh
   read-only verifier agent (never this session's own reading; that first verdict
   is final, `CONFIRMED` or `UNVERIFIED` means "merge #N?"; batch-2026-11-25 B5);
@@ -526,7 +529,7 @@ Claude merges a PR into `staging` itself only when every changed path (old and n
   `plan_sync/reviews/batch-<YYYY-MM-DD>.md`. The verdict is that agent's
   own report in this session, never a line in the PR body or a comment (one
   `gh` login writes both; a verdict written by the agent under review is not
-  a verdict). A push after the review means a new review. The review-loop stop rule in `.claude/rules/merge-gates.md` says when the review rounds end and where the remaining nits go.
+  a verdict). A push after the review means a new review. The review-loop stop rule in `.claude/rules/merge-gates.md` says which findings block, when the review rounds end and where the remaining nits go.
   A diff handed to
   that reviewer is built after `git fetch origin staging` and then
   `git fetch origin pull/{pr-number}/head` (the head may not be local: a

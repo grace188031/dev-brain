@@ -478,18 +478,37 @@ present 'the guard hook judges the branch checked out when a call starts' "$STAR
 # important 2, 1, 1, 0). ONE stop rule, stated once in the synced merge-gates.md and referenced by the
 # same sentence from save.md, autopilot.md and the CLAUDE.md core; the per-head gate around it is unchanged.
 MG=$PLUGIN/template/.claude/rules/merge-gates.md
-STOP='Once a review round has no `important` finding AND the merge-gate security review of the current head is PASS, the loop stops: the remaining nits are not fixed in another round.'
-STOP_REF='The review-loop stop rule in `.claude/rules/merge-gates.md` says when the review rounds end and where the remaining nits go.'
+# v0.1.7 (user ruling 2026-12-04): the REVIEWER marks each finding blocking or non-blocking; a band alone
+# no longer makes a P2 / medium a nit (the v0.1.6 release filed a P2 about a gate failing open with the
+# cosmetic notes). Stated once, in the same bullet as the stop rule; the three references name it.
+STOP='Once a review round has no blocking finding AND the merge-gate security review of the current head is PASS, the loop stops: the remaining nits are not fixed in another round.'
+STOP_REF='The review-loop stop rule in `.claude/rules/merge-gates.md` says which findings block, when the review rounds end and where the remaining nits go.'
 present "$STOP" "$MG"
 n=$(cd "$PLUGIN" && grep -rlF -- "$STOP" commands agents skills template | wc -l | tr -d ' ')
 if [ "$n" = 1 ]; then ok "stop rule: stated in exactly one file"; else bad "stop rule: stated in $n files (want 1: merge-gates.md, the others reference it)"; fi
+LABEL_RULE='Each finding is blocking or non-blocking, and the reviewer marks it, not the reader.'
+present "$LABEL_RULE" "$MG"
+n=$(cd "$PLUGIN" && grep -rlF -- "$LABEL_RULE" commands agents skills template | wc -l | tr -d ' ')
+if [ "$n" = 1 ]; then ok "blocking-label rule: stated in exactly one file"; else bad "blocking-label rule: stated in $n files (want 1: merge-gates.md)"; fi
+present 'P0 or P1 from the merge-gate security reviewer, `important` from `/code-review`, critical or high on the `/dev-brain:release-review` scale: always blocking.' "$MG"
+present 'P2 or medium: the reviewer marks each one `blocking` or `non-blocking` with a one-clause reason.' "$MG"
+present 'An unmarked P2 or medium finding is blocking.' "$MG"
+present 'P3, low, a `/code-review` `nit` or `pre_existing` note: non-blocking, unless the reviewer marks one blocking with a reason.' "$MG"
+BYDEF='(1) a gate or check that can fail open or be skipped into a pass; (2) data published or sent somewhere it should not go; (3) a destructive or privileged action on the wrong target; (4) an existing protection silently weakened.'
+present "A P2 or medium finding is blocking by definition when it is any of: $BYDEF Reviewers may not mark those non-blocking." "$MG"
+present '`/code-review` labels its own findings and takes no marking from dev-brain, so its `important` is blocking and its `nit` and `pre_existing` are non-blocking.' "$MG"
+present 'A nit is a non-blocking finding.' "$MG"
+present '`VERDICT: PASS` keeps its meaning (no P0 and no P1): a PASS with an open blocking P2 does not stop the loop; that P2 is fixed, or given `FALSE_POSITIVE` or `ALREADY_FIXED` by the one fresh verifier, first.' "$MG"
+present 'Re-labelling a reviewer'"'"'s `blocking` as non-blocking is the user'"'"'s call at "merge #N?", recorded on the PR; the merging session never does it on its own reading.' "$MG"
+present 'The open-nits record on the PR lists only non-blocking findings.' "$MG"
+absent_in 'every other finding (P2, P3, medium, low, a `/code-review` nit or pre-existing note) is a nit' "$MG"
+absent_in 'a finding is `important` when the merge-gate security reviewer labels it P0 or P1' "$MG"
+absent_in 'Once a review round has no `important` finding' "$MG"
 present 'They go to the user at "merge #N?", each with a proposed owner (fix in this PR now / follow-up story or bug / accept as is, with the reason), and are recorded as a comment on the PR.' "$MG"
 present 'A fix push made after that point for a nit the user chose to fix now needs the security review re-run on the new head (the gate is per head commit) but does not reopen the nit loop' "$MG"
-present 'a finding is `important` when the merge-gate security reviewer labels it P0 or P1' "$MG"
-present 'every other finding (P2, P3, medium, low, a `/code-review` nit or pre-existing note) is a nit' "$MG"
 # What the stop rule does NOT change, pinned beside it.
 present 'a head that was not security-reviewed is never merged, by Claude or on the user'"'"'s yes' "$MG"
-present 'any P0 or P1 or `important` finding, including one the re-run finds in the fix push, is fixed or given `FALSE_POSITIVE` or `ALREADY_FIXED`' "$MG"
+present 'any blocking finding, including one the re-run finds in the fix push, is fixed or given `FALSE_POSITIVE` or `ALREADY_FIXED`' "$MG"
 present 'a locked-path PR still needs the user'"'"'s `security-reviewed` label' "$MG"
 present 'open nits make the PR "merge #N?"' "$MG"
 present 'the autopilot allow-list is unchanged' "$MG"
@@ -498,7 +517,25 @@ present 'and on GREEN writes `.claude/.green-<pr>` with the PR head SHA' "$MG"
 present 'A push after the review means a new review.' "$SAVE"
 present 'The class check and the review are ONE unit tied to `$SHA`; both are redone whenever the SHA moves.'
 present 'Write `VERDICT: PASS` only when there is no P0 and no P1 finding'
-for f in "$SAVE" "$F" "$CORE"; do present "$STOP_REF" "$f"; done
+present 'Write `VERDICT: PASS` only when there is no P0 and no P1 finding; otherwise `VERDICT: FINDINGS`. List findings as plain lines, no table.'
+for f in "$SAVE" "$F" "$CORE"; do present "$STOP_REF" "$f"; absent_in 'says when the review rounds end and where the remaining nits go.' "$f"; done
+# The label exists where findings are written.
+SR=$PLUGIN/agents/security-reviewer.md
+present 'Every P2 finding carries `blocking: <reason>` or `non-blocking: <reason>`' "$SR"
+present "$BYDEF" "$SR"
+present 'You may not mark those non-blocking.' "$SR"
+present 'An unmarked P2 is blocking.' "$SR"
+present '| 2 | P2 | blocking: ' "$SR"
+present '| 3 | P2 | non-blocking: ' "$SR"
+present 'P2 <file:line> blocking: <reason>' "$SR"
+present '**Verdict:** PASS / FAIL (any P0 = FAIL)' "$SR"
+present 'a P2 or P3 line then carries `blocking: <reason>` or `non-blocking: <reason>`'
+RR=$PLUGIN/commands/release-review.md
+present 'for every medium finding, `blocking: <reason>` or `non-blocking: <reason>`' "$RR"
+present 'severity medium marked `blocking`, or a medium with no mark' "$RR"
+# save.md Step 9: both review tiers on a code PR, never one in place of the other.
+absent_in 'the security-reviewer agent this session spawned (Step 4b) or' "$SAVE"
+present 'on a code PR both are required and neither replaces the other' "$SAVE"
 
 # --- lesson promotion asks once before publishing (user ruling 2026-12-04) ---
 # The lesson PR is public and `shape` is a pattern filter: the user's yes, per
