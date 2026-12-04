@@ -228,8 +228,9 @@ Never leave one empty: with an empty path, `cd ""` and `git -C ""` act on THIS c
    (`shape: OK; gitleaks: clean`, or `shape: OK; gitleaks: not available (shape only): <reason>`),
    followed by "(a pattern filter, not a guarantee)". Print the files themselves (one Bash call
    that prints each with its name), never a summary of them: what the user reads is exactly what
-   the scan call checked and what the commit and the PR will carry. If any of those files changes
-   after the yes, the yes is void: run the scan call and ask again. Then ask once:
+   the scan call checked and what the commit and the PR will carry.
+   If any of those files changes after the yes, the yes is void: run the scan call and ask again.
+   Then ask once:
    "Publish this lesson to <owner>/<repo> (public) as a PR?" and wait.
    - Go on only when the user answers yes in this session, for this lesson. A yes covers this
      one line: it is never carried to the next line, the next save or another session, and
