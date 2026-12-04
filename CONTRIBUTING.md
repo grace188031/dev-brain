@@ -92,6 +92,29 @@ convention, not an app path, and `app-template` ships it.
    Release is a notes page for people (watchers are notified, and a pin-bump PR can link it);
    Claude Code and consumers' CI read the tag and `plugin.json`, never the Release.
 
+## The every-10-merges batch review
+
+This repository follows the rule it gives its consumers (`template/.claude/rules/merge-gates.md`,
+the batch review; user ruling 2026-12-04), on `main`:
+
+- Before each merge into `main`, count the merges since the last record:
+  `git log --first-parent --merges --oneline <C>..origin/main`, where `<C>` is the commit that
+  ADDED the newest `reviews/batch-*.md`
+  (`git log --diff-filter=A --format=%H -1 origin/main -- 'reviews/batch-*.md'`; a later edit of
+  a record does not reset the count).
+- At 10, pause merging and run the batch review before the next merge: `/code-review high` and a
+  fresh `dev-brain:security-reviewer` over the combined diff since `<C>`, then one verifier that
+  re-runs every reproduced input. Blocking findings are fixed (or verified false) in a PR of
+  their own before merging resumes; the rest go to the user with a proposed owner each, as in
+  the review-loop stop rule.
+- The record is `reviews/batch-<YYYY-MM-DD>.md`: the range reviewed (`<C>..<head>`), the merges
+  it covers, each finding with its disposition, and the suite counts on the reviewed head. It is
+  committed in the PR that closes the review.
+- A release review counts: when a release PR's security review, correctness review and verifier
+  ran on the combined tree of everything since `<C>`, the release PR adds the record and the
+  count restarts there. A release that bundles many branches in one merge is therefore reviewed
+  at least as often as this rule asks.
+
 ## Checks before a PR
 
 ```
