@@ -649,10 +649,146 @@ class ShapeTests(unittest.TestCase):
         self.assertEqual(got[-1][0], "more")
 
 
+PW = "pass" + "word"
+MIXED = "x9Kp2LmQ" + "8vWz4Ns"      # 15 letters and digits
+SYM = "Sup3r" + "!"
+H2 = "hunter" + "2"
+
+
+class ShapeReviewRegressionTests(unittest.TestCase):
+    """The v0.1.7 security review: forms main refused that the rebuilt credential rule let pass."""
+
+    def refused(self, text: str) -> None:
+        self.assertNotEqual(lc.shape_findings(text), [], f"not refused: {text!r}")
+
+    def accepted(self, text: str) -> None:
+        self.assertEqual(lc.shape_findings(text), [], f"refused: {text!r}")
+
+    def test_s1_a_dotted_or_namespaced_tag_is_a_tag(self) -> None:
+        for tag in ("db." + PW, "jdbc." + PW, "spring.datasource." + PW, "app.auth", "ns:" + PW, "wsse:Pass" + "word"):
+            with self.subTest(tag=tag):
+                self.refused(f"<{tag}>{MIXED}</{tag}>")
+                self.refused(f"The file had <{tag}>{SYM}</{tag}> in it.")
+        self.accepted(f"Write the realistic {PW}> marker only in a placeholder.")
+
+    def test_s2_a_name_alone_in_a_code_span_then_a_value(self) -> None:
+        for text in [f"`API_KEY` `{MIXED}`", f"`DB_{PW.upper()}` `{SYM}`", f"`--{PW}` `{H2}`", f"`to" + f"ken` `{MIXED}`",
+                     f"`API_KEY` {MIXED}", f"`--{PW}` {H2}"]:
+            with self.subTest(text=text):
+                self.refused(text)
+        self.accepted(f"The `--{PW}` option is deprecated in favour of a credential helper.")
+        self.accepted("`API_KEY`: `process.env.API_KEY` is read at boot.")
+
+    def test_s3_a_quoted_or_backticked_value_after_a_name(self) -> None:
+        for text in [f"the admin {PW} `{SYM}` leaked", f"the {PW} `{H2}` was in the log", f"to" + f"ken `{H2}`",
+                     f"use {PW} {H2}", f"passphrase {H2}", f"{PW}\t{H2}", f"{PW} '{SYM}' was used"]:
+            with self.subTest(text=text):
+                self.refused(text)
+
+    def test_n1_an_environment_read_is_whole_access_syntax(self) -> None:
+        for text in [f"{PW}=env-{MIXED}", f"api_key=ENV.{MIXED}", f"{PW}: vars-{MIXED}"]:
+            with self.subTest(text=text):
+                self.refused(text)
+        for text in ['password = os.environ["DB_PASSWORD"]', "token = process.env.TOKEN", "api_key = ENV['KEY']",
+                     "secret = System.getenv(\"S\")"]:
+            with self.subTest(text=text):
+                self.accepted(text)
+
+    def test_n2_a_reference_name_still_refuses_a_secret_value(self) -> None:
+        for text in [f"API_KEY_ENV={MIXED}", f"secret_dir={MIXED}", f"to" + f"ken-helper: {SYM}", f"DB_{PW.upper()}_FILE={MIXED}"]:
+            with self.subTest(text=text):
+                self.refused(text)
+        for text in [f"Use `--{PW}-file /run/secrets/db` instead.", "Set TOKEN_ENV=GITHUB_TOKEN in CI.",
+                     "Set `credential-helper: osxkeychain` once."]:
+            with self.subTest(text=text):
+                self.accepted(text)
+
+    def test_n3_digits_after_a_password_flag_or_key(self) -> None:
+        for text in [f"--{PW} 12345678", f"--{PW}: 12345678", f"{PW}: 123456"]:
+            with self.subTest(text=text):
+                self.refused(text)
+
+    def test_s4_a_url_with_userinfo_on_any_host(self) -> None:
+        for host in ("github.com/org/repo.git", "docs.python.org/3/", "example.com/x"):
+            with self.subTest(host=host):
+                self.refused(f"git clone https://{MIXED}abcdefghi@{host} once")
+
+    def test_c2_values_main_refused(self) -> None:
+        """Correctness review C2: each of these passed the rebuilt rule (prefix matches, a raised prose floor)."""
+        for text in [f"Set DB_{PW.upper()}=env-Passw0rd! in the deploy step.", f'{PW}="vars-4f9a8b7c"', "API_KEY=ENV.9f8a7b",
+                     f"{PW}=$uper$ecret1", f"admin_{PW}=$apr1$Xy12ab$Q9s8Zz", f'{PW}="$argon2id$v=19$m=65536"',
+                     f"{PW}=%TEMP%abc123", f"the {PW} {H2}", "to" + "ken a1b2c3", f"{PW}: correct" + "horse"]:
+            with self.subTest(text=text):
+                self.refused(text)
+
+    def test_c3_a_word_after_a_password_key_is_prose(self) -> None:
+        """Correctness review C3: after `password:` a letters-only value needs 8 letters, and type and
+        verb words are prose."""
+        for text in [f"Never log the {PW}: redact it at the logger.", f"`{PW}: string` in the schema is required.",
+                     f"type Login = {{ email: string; {PW}: string }}", f"{PW}: rotate it after an incident.",
+                     f"DB {PW}: stored in the secret manager.", f"{PW}: masked in the logs", "pwd: prints the working directory",
+                     "the passwd: file is world-readable"]:
+            with self.subTest(text=text):
+                self.accepted(text)
+
+    def test_s5_escaped_quotes_dash_and_dollar_values(self) -> None:
+        for text in ['curl -d "{\\"' + PW + '\\": \\"' + SYM + '\\"}"', f'{PW}=\\"{SYM}\\"', f"{PW}=-{MIXED}",
+                     f"--{PW}=-{MIXED}", f"{PW}='$ecret{MIXED}'"]:
+            with self.subTest(text=text):
+                self.refused(text)
+        self.accepted(f"Pass `{PW}: $DB_PASSWORD` from the secret store.")
+
+
+# The differential the review ran, small enough for a unit test: keys x separators x values x
+# wrappers, and a FROZEN reference: the (key class, separator class, value class) combinations
+# that must refuse. Any generated line the reference refuses must be refused by shape.
+GEN_KEYS = {PW: "pw", "DB_" + PW.upper(): "pw", "db_pass": "pw", "--" + PW: "pwflag", "auth." + PW: "pw",
+            "spring.datasource." + PW: "pw", "api_key": "other", "--api-key": "flag", "this.credentials.sec" + "ret": "other",
+            "AUTH_TO" + "KEN": "other"}
+GEN_SEPS = {"=": "assign", " = ": "assign", '="': "quoted", "='": "quoted", "=`": "quoted", '": "': "quoted",
+            ": \"": "quoted", " `": "quoted", ": ": "colon", ":": "colon", " : ": "colon", ">": "tag", " ": "space", "\t": "space"}
+GEN_VALS = {H2: "mixed", "abc" + "123": "mixed", MIXED: "mixed", "summer" + "2024": "mixed", "Tr0ub" + "4dor&3": "symbol",
+            SYM: "symbol", "correct" + "horse": "letters8", "qwer" + "ty": "letters", "1234" + "5678": "digits"}
+GEN_WRAPS = ["{}", "Set {} in the env file.", "`{}`", "run `cmd {}` first", "({})", "export {}"]
+CLOSE = {'="': '"', "='": "'", "=`": "`", '": "': '"', ': "': '"', " `": "`"}
+# (key class or "*", separator class or "*", value class or "*"): must refuse
+REFERENCE = [
+    ("*", "assign", "*"), ("*", "quoted", "*"), ("*", "tag", "*"),
+    ("*", "colon", "mixed"), ("*", "colon", "symbol"), ("pw", "colon", "letters8"), ("pw", "colon", "digits"),
+    ("pwflag", "colon", "letters"), ("pwflag", "colon", "letters8"), ("pwflag", "colon", "digits"),
+    ("*", "space", "mixed"), ("pwflag", "space", "symbol"), ("flag", "space", "symbol"),
+    ("pwflag", "space", "letters"), ("pwflag", "space", "letters8"), ("pwflag", "space", "digits"),
+]
+
+
+def reference_refuses(k: str, s: str, v: str) -> bool:
+    return any(a in ("*", k) and b in ("*", s) and c in ("*", v) for a, b, c in REFERENCE)
+
+
+class ShapeDifferentialTests(unittest.TestCase):
+    def test_no_line_the_reference_refuses_passes(self) -> None:
+        missed, n = [], 0
+        for key, kc in GEN_KEYS.items():
+            for sep, sc in GEN_SEPS.items():
+                for val, vc in GEN_VALS.items():
+                    core = f"<{key}>{val}</{key}>" if sep == ">" else key + sep + val + CLOSE.get(sep, "")
+                    for w in GEN_WRAPS:
+                        line = w.format(core)
+                        n += 1
+                        if reference_refuses(kc, sc, vc) and not lc.shape_findings(line):
+                            missed.append(line)
+        self.assertGreater(n, 3000)
+        self.assertEqual(missed, [], f"{len(missed)} of {n} lines pass: {missed[:10]}")
+
+
 class ShapeSpeedTests(unittest.TestCase):
-    """shape was quadratic on one unbroken run (20,000 characters of `a.` took about 20 s).
+    """shape was quadratic on one unbroken run (20,000 characters of `a.` took about 20 s) and on
+    whitespace (`fix` and 200,000 spaces never finished). Tested: 200,000 characters of each
+    filler, as one line (refused at once as an overlong line) and as ten lines just under
+    MAX_LINE made of words just under MAX_TOKEN (every pattern runs), each under BOUND seconds of
     CPU time, so a loaded runner does not fail it; the bound is ten times a laptop's."""
-    FILLERS = ["a", "a.", "_", "-", "A1b2", "%41", "1.", "x-", "a:", "a@", "password=", "token ", "-p ", '"', "`"]
+    FILLERS = ["a", "a.", "_", "-", "A1b2", "%41", "1.", "x-", "a:", "a@", "password=", "token ", "-p ", '"', "`",
+               " ", "\t", " \t", "<!-- dev-brain:skip ", "fix ", "fix\t", "closes  ", "Bearer "]
     N = 200_000
     BOUND = 2.0
 
@@ -661,20 +797,24 @@ class ShapeSpeedTests(unittest.TestCase):
         got = lc.shape_findings(text)
         return time.process_time() - t0, got
 
-    def test_one_unbroken_run_is_refused_at_once(self) -> None:
+    def test_one_long_line_is_refused_at_once(self) -> None:
         for f in self.FILLERS:
             with self.subTest(filler=f):
                 text = (f * (self.N // len(f) + 1))[: self.N]
                 took, got = self.timed(text)
                 self.assertLess(took, self.BOUND, f)
-                if " " not in f:
-                    self.assertEqual(got[0][0], "overlong token")
+                self.assertEqual(got[0][0], "overlong line")
 
-    def test_words_just_under_the_bound_are_linear(self) -> None:
+    def test_an_overlong_token_on_a_short_line(self) -> None:
+        took, got = self.timed("x" * (lc.MAX_TOKEN + 1))
+        self.assertEqual(got[0][0], "overlong token")
+
+    def test_lines_and_words_just_under_the_bounds_are_linear(self) -> None:
         for f in self.FILLERS:
             with self.subTest(filler=f):
                 word = (f * (lc.MAX_TOKEN // len(f) + 1))[: lc.MAX_TOKEN - 1]
-                text = ((word + " ") * (self.N // lc.MAX_TOKEN + 1))[: self.N]
+                line = ((word + " ") * (lc.MAX_LINE // lc.MAX_TOKEN + 1))[: lc.MAX_LINE - 1]
+                text = "\n".join([line] * (self.N // lc.MAX_LINE))
                 took, _ = self.timed(text)
                 self.assertLess(took, self.BOUND, f)
 
@@ -682,6 +822,7 @@ class ShapeSpeedTests(unittest.TestCase):
 STUB_HEAD = """#!/bin/sh
 PATH=/usr/bin:/bin
 if [ "$1" = version ]; then echo "{version}"; exit 0; fi
+if [ "$2" = --help ]; then echo "detect secrets from stdin"; exit 0; fi
 rp=""; prev=""
 for a in "$@"; do [ "$prev" = "--report-path" ] && rp=$a; prev=$a; done
 """
@@ -692,6 +833,7 @@ STUBS = {
     "crash": 'cat > /dev/null; echo "panic: runtime error" >&2; exit 2\n',
     "crash1": 'cat > /dev/null; exit 1\n',
     "silent0": 'cat > /dev/null; exit 0\n',
+    "object": 'cat > /dev/null; printf "{}" > "$rp"; exit 1\n',
     "hang": 'cat > /dev/null; sleep 30; printf "[]" > "$rp"; exit 0\n',
     # records what it was given: argv, cwd, environment and stdin
     "record": ('cat > "$STUB_LOG/stdin"; printf "%s\\n" "$@" > "$STUB_LOG/args"; pwd > "$STUB_LOG/cwd"; '
@@ -706,10 +848,11 @@ class ScanTests(Tmp):
         return p
 
     def scan(self, *files: Path, gitleaks: Path | None = None, path_dir: Path | None = None,
-             extra_env: dict | None = None, timeout: str = "20") -> tuple[int, list[dict], list[str], str]:
+             extra_env: dict | None = None, timeout: str = "20",
+             extra_args: list[str] | None = None) -> tuple[int, list[dict], list[str], str]:
         env = {"PATH": str(path_dir or self.dir / "empty"), "STUB_LOG": str(self.dir)}
         env.update(extra_env or {})
-        args = ["scan", "--text-file", *map(str, files), "--gitleaks-timeout", timeout]
+        args = ["scan", "--text-file", *map(str, files), "--gitleaks-timeout", timeout, *(extra_args or [])]
         if gitleaks:
             args += ["--gitleaks", str(gitleaks)]
         r = run(*args, env=env)
@@ -741,25 +884,60 @@ class ScanTests(Tmp):
         self.assertEqual(rest[-1], "scan: REFUSED")
 
     def test_unavailable_passes_on_shape_alone_and_says_so(self) -> None:
+        """Not installed or too old: the scan is shape alone, and says so."""
         for name, kwargs, reason in [
                 ("not installed", {}, "not installed"),
                 ("missing path", {"gitleaks": self.dir / "nope" / "gitleaks"}, "could not run"),
-                ("too old", {"gitleaks": self.stub("clean", "8.18.4")}, "older than 8.19.0"),
-                ("crash", {"gitleaks": self.stub("crash")}, "exited 2"),
-                ("crash, exit 1 with no report", {"gitleaks": self.stub("crash1")}, "exited 1"),
-                ("exit 0 with no report", {"gitleaks": self.stub("silent0")}, "exited 0")]:
+                ("too old", {"gitleaks": self.stub("clean", "8.18.4")}, "older than 8.19.0")]:
             with self.subTest(case=name):
                 rc, v, rest, out = self.scan(self.clean_file(), **kwargs)
                 self.assertEqual((rc, v[0]["gitleaks"]), (0, "unavailable"), out)
                 self.assertIn(reason, v[0]["reason"])
                 self.assertTrue(rest[-1].startswith("shape: OK; gitleaks: not available (shape only)"), rest)
 
-    def test_a_hang_is_killed_and_unavailable(self) -> None:
+    def test_a_usable_gitleaks_that_fails_on_this_input_refuses(self) -> None:
+        """Review N4: a scanner that chokes on one input is not a pass."""
+        lesson = self.clean_file()
+        for name, kind, reason in [("crash", "crash", "exited 2"), ("exit 1 with no report", "crash1", "exited 1"),
+                                   ("exit 0 with no report", "silent0", "exited 0"), ("an object report", "object", "exited 1")]:
+            with self.subTest(case=name):
+                rc, v, rest, out = self.scan(lesson, gitleaks=self.stub(kind))
+                self.assertEqual((rc, v[0]["gitleaks"]), (1, "failed"), out)
+                self.assertIn(reason, v[0]["reason"])
+                self.assertEqual(rest[-1], f"scan: gitleaks failed on {lesson}: {v[0]['reason']}")
+
+    def test_a_hang_is_killed_and_refuses(self) -> None:
         t0 = time.monotonic()
         rc, v, rest, out = self.scan(self.clean_file(), gitleaks=self.stub("hang"), timeout="2")
         self.assertLess(time.monotonic() - t0, 20)
-        self.assertEqual((rc, v[0]["gitleaks"]), (0, "unavailable"), out)
+        self.assertEqual((rc, v[0]["gitleaks"]), (1, "failed"), out)
         self.assertIn("timed out", v[0]["reason"])
+
+    def test_a_relative_gitleaks_path_is_run(self) -> None:
+        """Correctness review C7: gitleaks runs in a temporary directory, so a relative path is made absolute."""
+        stub = self.stub("clean")
+        r = subprocess.run([sys.executable, "-I", str(TOOL), "scan", "--text-file", str(self.clean_file()),
+                            "--gitleaks", str(stub.relative_to(self.dir))], cwd=self.dir, capture_output=True, text=True,
+                           env={"PATH": str(self.dir / "empty")}, check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.splitlines()[-1], "shape: OK; gitleaks: clean")
+
+    def test_a_source_build_without_a_version_is_used_when_stdin_works(self) -> None:
+        rc, v, rest, out = self.scan(self.clean_file(), gitleaks=self.stub("clean", "dev"))
+        self.assertEqual((rc, v[0]["gitleaks"], rest[-1]), (0, "clean", "shape: OK; gitleaks: clean (version unknown)"), out)
+
+    def test_forbidden_text_is_refused_without_echoing_it(self) -> None:
+        """Review N6: with a nickname, the private owner/name must not leave in any file."""
+        slug = "acme-corp/" + "billing-api"
+        body = self.write("body.md", "## Source\nBilling app, 2026-12-03.\nSee ACME-CORP/Billing-API for it.\n")
+        rc, v, rest, out = self.scan(self.clean_file(), body, extra_args=["--forbid", slug, "--forbid", "billing-api"])
+        self.assertEqual(rc, 1, out)
+        self.assertEqual([x["shape"] for x in v], ["ok", "refused"])
+        self.assertIn(f"REFUSED {body}: forbidden text", out)
+        self.assertNotIn("acme-corp", out.lower())
+        self.assertNotIn("billing-api", out.lower())
+        rc, v, rest, out = self.scan(self.clean_file(), extra_args=["--forbid", slug])
+        self.assertEqual(rc, 0, out)
 
     def test_shape_refuses_without_gitleaks(self) -> None:
         bad = self.write("bad.txt", "The API lives at api.internal-corp.net behind the VPN.\n")

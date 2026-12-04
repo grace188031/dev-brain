@@ -76,7 +76,9 @@ Never leave one empty: with an empty path, `cd ""` and `git -C ""` act on THIS c
    address, an account or org id or cloud ARN, a connection string, an email address, a
    secret-looking token, a private path, an `owner/repo#n` issue reference, a public side effect
    such as `Fixes #3` or an `@mention`, the skip marker, or `gitleaks: <rule id>`; the script
-   never echoes a secret in full, and neither do you). Exit 2 is a stop too. Then read the line
+   never echoes a secret in full, and neither do you). Exit 1 with `scan: gitleaks failed on
+   <file>: <reason>` is a stop too: an installed gitleaks that crashed or timed out on this text
+   is not a pass. Exit 2 is a stop too. Then read the line
    yourself for what a pattern cannot see (the known passes above): user or learner data, a
    private resource named without a URL or inside a public one, a phone or card number, a name;
    refuse the same way. A project file path is fine (it becomes provenance when no nickname is set).
@@ -206,7 +208,10 @@ Never leave one empty: with an empty path, `cd ""` and `git -C ""` act on THIS c
    ## Lessons recorded
    None: this PR is the lesson.
    ```
-   Write the branch name to `<S>/branch.txt`.
+   and `<S>/title.txt`, the PR title (one line; it carries no lesson text):
+   ```
+   docs(lessons): promote <id> from <short>
+   ```
 9. **Verify the clone, stage, check everything public, commit, push, open the PR.** Every one of
    these calls first proves it acts on the clone, on a `lesson/...` branch whose `origin` is
    exactly the dev-brain repository on github.com, and stops otherwise:
@@ -230,21 +235,29 @@ Never leave one empty: with an empty path, `cd ""` and `git -C ""` act on THIS c
           --path skills/lessons/LESSONS.md --file <D>/skills/lessons/LESSONS.md > <S>/rows.json \
      && python3 -c "import json, sys; r = json.load(open(sys.argv[1])); assert len(r) == 1, r; open(sys.argv[2], 'w').write(r[0]['text'])" <S>/rows.json <S>/row.txt
    ```
-   One call over every file (shape on each, and gitleaks on each when it is installed):
+   One call over every file (shape on each, and gitleaks on each when it is installed). The
+   branch name is written from git itself, so the name scanned is the one the push will carry:
    ```bash
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/row.txt <S>/lesson.txt <S>/commit.txt <S>/body.md <S>/prevents.txt <S>/origin.txt <S>/branch.txt $(git -C <D> diff --cached --name-only -- checks/drafts/ | sed 's#^#<D>/#')
+   git -C <D> branch --show-current > <S>/branch.txt && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/row.txt <S>/lesson.txt <S>/commit.txt <S>/body.md <S>/prevents.txt <S>/origin.txt <S>/branch.txt <S>/title.txt $(git -C <D> diff --cached --name-only -- checks/drafts/ | sed 's#^#<D>/#') --forbid '<source repo>' --forbid '<repo name>'
    ```
+   The two `--forbid` options are given only when `<S>/origin.json` has a `nickname`: they are
+   this repository's `owner/name` and its bare name (from step 3), and a file that still names
+   either is refused (`forbidden text`; the value is never echoed). Without a nickname, leave
+   them out: the origin names the repository by design.
    **Publish confirmation (every form): nothing is committed or pushed before the user says yes to this one lesson.**
    The lesson PR is public the moment it opens, and `shape` is a pattern filter, not a
    guarantee, so a person reads what leaves first. Only after the scan call exited 0, show the
    user everything that leaves, verbatim and in this order: the target (`<owner>/<repo>`,
-   public) and the branch name (`<S>/branch.txt`); the lesson line (`<S>/lesson.txt`); the origin
+   public), the branch name (`<S>/branch.txt`) and the PR title (`<S>/title.txt`); the lesson line
+   (`<S>/lesson.txt`) and the staged row's lesson cell (`<S>/row.txt`), which must be the same
+   text (stop if they differ); the origin
    string (`<S>/origin.txt`) and, when no nickname is set, the `note` line of `<S>/origin.json`
    (the origin names this repository, and how to set a nickname); the preventing rule (`<S>/prevents.txt`); the commit message
    (`<S>/commit.txt`); the whole PR body (`<S>/body.md`); the full content of every staged file
    under `checks/drafts/`, each under its path; and the scan call's last line, verbatim
    (`shape: OK; gitleaks: clean`, or `shape: OK; gitleaks: not available (shape only): <reason>`),
-   followed by "(a pattern filter, not a guarantee)". Print the files themselves (one Bash call
+   followed by "(a pattern filter, not a guarantee)"; when the scan line names gitleaks as not
+   available, the user is reading what shape alone passed. Print the files themselves (one Bash call
    that prints each with its name), never a summary of them: what the user reads is exactly what
    the scan call checked and what the commit and the PR will carry.
    If any of those files changes after the yes, the yes is void: run the scan call and ask again.
@@ -268,13 +281,13 @@ Never leave one empty: with an empty path, `cd ""` and `git -C ""` act on THIS c
    Then open the PR with the working directory inside the clone, as three separate Bash calls
    (step 4 says why): `cd <D>`; then
    ```bash
-   [ "$(git rev-parse --show-toplevel)" = "<D>" ] && <CHECK> && gh pr create --repo <owner>/<repo> --head <branch> --base main --title "docs(lessons): promote <id> from <short>" --body-file <S>/body.md
+   [ "$(git rev-parse --show-toplevel)" = "<D>" ] && <CHECK> && gh pr create --repo <owner>/<repo> --head <branch> --base main --title "$(cat <S>/title.txt)" --body-file <S>/body.md
    ```
    (the first test fails, and nothing is created, if the `cd` did not hold and the shell is back
    in this checkout). `--repo` is the literal slug from step 3 and `--head` the literal branch:
    without them, when the committed marketplace repository is a fork, gh opens the PR on its
    PARENT, a repository none of these checks verified and whose PRs step 5 never listed. Then
-   `cd <TOP>`. The title carries no lesson text (step 1). If the PR call
+   `cd <TOP>`. The title is the scanned and shown `<S>/title.txt`, and carries no lesson text (step 1). If the PR call
    is refused or fails, the pushed branch stays: report the compare link
    `https://github.com/<owner>/<repo>/compare/main...<branch>?expand=1` so a person can open it.
 10. **Report.** One result line, the form `/dev-brain:save` Step 11a records:
