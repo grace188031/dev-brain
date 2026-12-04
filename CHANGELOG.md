@@ -4,7 +4,106 @@ Consumers pin a release: the full SHA of the commit a `v<version>` tag points at
 consumer's CI checks this). Each entry names the merge commit it was tagged on, added in the
 following release.
 
+## v0.1.6
+
+A new app is a one-script path, lessons reach dev-brain on their own, and two shell mistakes are
+caught by a check instead of a lesson (user rulings 2026-12-03 and 2026-12-04; the app-template
+PRs 1 and 2). **An existing consumer reads "Upgrading from v0.1.5" below before it bumps its pin.**
+
+New app:
+
+- `.github/scripts/bootstrap.sh` is a synced template file (with `tests/test-bootstrap.sh` and
+  the stub `tests/stub-gh/gh`): it sets the default branch, auto-merge and delete-branch-on-merge,
+  creates the integration branch, protects both branches with the `GUARD_EXPECTED_ROW` checks,
+  creates the review label and the "release tags" tag ruleset, then reads everything back
+  (`--check` only reads). It lives under `.github/scripts/`, which every consumer's `LOCKED_RE`
+  already covers. Against the app-template version: a failed write exits 2; no pipe into a quiet
+  grep; branch names, the label, `--repo` and the tag patterns are validated; two rulesets of the
+  same name stop the run; `guard.conf` is parsed with the hooks' own rules; labels compare
+  case-insensitively; and it stops rather than lower existing protection that is stricter than
+  its baseline (`--force-protection` replaces it). The stub prints an HTTP error's JSON body on
+  stdout, as the real `gh` does, and the suite asserts that.
+- `scripts/new-app.sh <owner/name> --template <owner/name>` (plugin, not synced): creates the
+  repository from a template, runs this checkout's `bootstrap.sh` and its `--check`, installs the
+  plugin for the clone before the first session, restores `.claude/settings.json` when the only
+  difference is the known rewrite, and runs `sync-brain.sh --check`. Verified on Claude Code
+  2.1.331: `claude plugin install` does not resolve the marketplace in a fresh, untrusted clone;
+  `claude plugin marketplace add <repo>#<pin> --scope project` followed by the install does, and
+  the add also drops `"autoUpdate": false` from the file (hence the restore). It never runs a
+  script from the new clone, and it validates the pin, the marketplace and the plugin id it reads.
+
+Lessons reach the work:
+
+- `lint-shell.sh` (synced, with its self-test): fails on a pipe into a quiet `grep` in a script
+  that turns on `pipefail`, and on `$(gh api ... || true)`. A deliberate use carries
+  `# lint-shell: ok <reason>` on the same line. Locked Core runs it on every pull request over
+  every tracked shell script; dev-brain CI runs it on this repository. Its header lists what it
+  does not see (workflow `run:` blocks, pipelines split across lines, and others).
+- The ci skill loads for every shell script and every file under `scripts/`.
+- The lesson loop: after a merge, `/dev-brain:save` (Step 11a) sends each line the PR added to
+  the project's `plan_sync/LESSONS.md` to dev-brain through `/dev-brain:promote-lesson
+  --from-pr`, at most three per save, without asking; a failure never fails the save.
+  `scripts/lessons_check.py` makes the mechanical decisions: `shape` (the leak filter, run on
+  everything that is published), `dedupe` (against the rows and dev-brain's own open `lesson/`
+  PRs), `append`, `added-lines` and `sweep`. A mechanically checkable lesson gets an unwired draft
+  under `checks/drafts/` in the same PR. The lesson PR is public and its origin names the
+  consumer repository, the file path and the PR number.
+- `lessons-sweep.yml` (synced, weekly and on demand, not a required check, `contents: read` and
+  `issues: write`): lists the project lessons that are neither in dev-brain nor in an open lesson
+  PR and keeps one issue in the consumer repository up to date. It never closes the issue when a
+  lessons file is missing or unparsed, and "could not run" is never reported as "nothing missed".
+- Fixed: `/dev-brain:promote-lesson` was denied by the plugin's own hook in a consumer with an
+  integration branch (the hook judges the call's working directory); the lesson clone now sits
+  under the checkout and the PR is opened from inside it.
+
+Fixes:
+
+- `/dev-brain:start` Step 5 and two `/dev-brain:autopilot` steps created a branch and pushed in
+  one Bash call, which the guard denies as a whole on a protected branch; each now pushes in its
+  own call, and a pin fails on any command block that does both.
+- `backend-ci.yml` no longer assumes a database: `HEALTH_CHECK_KEYS` defaults to empty and the
+  `pytest` block exports no `DATABASE_URL` (both keep-block defaults, with the database form as a
+  comment). `check-health-ready.sh` no longer falls back to `database` when the list is empty.
+- The review loop has a stop rule, stated once in `merge-gates.md`: once a round has no important
+  finding and the security review of the head is PASS, the remaining nits go to the user at
+  "merge #N?" with a proposed owner each. The per-head security review, the P0/P1 rule and the
+  locked-path label are unchanged.
+- `test-detect-changes.sh`: `.github/CODEOWNERS` moved from the fixed not-locked cases into the
+  default `PROJECT_NOT_LOCKED`, so a project may lock it.
+
+Docs:
+
+- README "New consumer bootstrap" leads with `new-app.sh`; "Bumping the pin" explains the
+  `settings.json` rewrite; "Upgrading to v0.1.6 from v0.1.5".
+- Lessons C27 (`gh api` prints the error body on stdout), C28 (a stub reproduces the real tool's
+  failure shape), C29 and C30 (uv `exclude-newer`, pin the build backend), P37 (a lesson needs a
+  check), P38 (a template promises only checks it can run), P39 (a review loop needs a stop
+  rule), P40 (branch and push in separate calls), B25 (`httpx2`), S33 and S34 (reading a public
+  repository's PRs; a leak filter before text goes public).
+
+Upgrading from v0.1.5, in the pin-bump PR:
+
+1. `.claude/settings.json`: set `ref` to the v0.1.6 release commit. `.claude/guard.conf`: set
+   `DEV_BRAIN_VERSION=0.1.6`. Then `claude plugin update dev-brain@dev-brain --scope project`,
+   restart the session, run `sync-brain.sh --check` and the sync.
+2. The sync adds eight files (`bootstrap.sh`, `lint-shell.sh`, `lessons-sweep.sh`, their three
+   self-tests, the stub `gh`, `lessons-sweep.yml`) and rewrites `locked-core.yml`,
+   `backend-ci.yml`, `test-detect-changes.sh`, `check-health-ready.sh`, its self-test,
+   `test-brain-guard.sh`, `merge-gates.md` and the CLAUDE.md core. No keep block is defaulted or
+   dropped. A CODEOWNERS that lists files one by one adds the new ones.
+3. Shell lint: Locked Core now fails on a tracked shell script (hook scripts with a shell shebang
+   included) that pipes into a quiet `grep` under `pipefail` or uses `$(gh api ... || true)`.
+   Run `bash .github/scripts/lint-shell.sh` after the sync and rewrite or mark each finding in
+   the same PR.
+4. Lessons sweep: mark project-only rows of `plan_sync/LESSONS.md` with
+   `<!-- dev-brain:skip <reason> -->`, and any table in it that has no Lesson or Rule column (the
+   sweep reports "could not run" on such a table). Otherwise the first issue lists them all.
+5. Readiness: if the `readiness-health` block leaves `HEALTH_CHECK_KEYS` empty while the route
+   reports a `database` check, set `HEALTH_CHECK_KEYS: database`.
+
 ## v0.1.5
+
+Tagged on `6cce91f2351fb91b95473a899e80665bd7260d03`.
 
 A slim release before the app template (user rulings 2026-12-03): the fail-closed check moves
 into the synced template, template defaults are app-neutral, and a pin must be a release.
