@@ -2,30 +2,34 @@
 # lessons-sweep.sh: the weekly Lessons Sweep (.github/workflows/lessons-sweep.yml).
 # Lists this repository's template-grade lessons (LESSONS_FILES, by default
 # plan_sync/LESSONS.md) that are neither in dev-brain's skills/lessons/LESSONS.md
-# on its CURRENT main nor in an open dev-brain lesson PR, writes the report to
-# the job summary, and keeps ONE issue in this repository up to date:
-#   - lessons missed: the open issue titled exactly "Lessons not yet in dev-brain"
-#     that carries the marker comment below (and the dev-brain-lessons label)
-#     gets the new list as its body; with none, one is opened;
-#   - nothing missed: that issue, if open, is closed with a comment.
-# An issue with the same title but without the marker is never touched.
+# on its CURRENT main nor in an open dev-brain lesson PR (a same-repository
+# lesson/... branch: a fork PR never counts), writes the report to the job
+# summary, and keeps ONE issue in this repository up to date:
+#   - lessons missed: the open issue opened by GitHub Actions (author
+#     app/github-actions), with the dev-brain-lessons label, the exact title
+#     "Lessons not yet in dev-brain" and the marker comment below, gets the new
+#     list as its body; with none, one is opened;
+#   - nothing missed: that issue is closed with a comment, but only when every
+#     configured file exists and parsed to at least one lesson and no line was
+#     unreadable (a typo in LESSONS_FILES or a broken table is not "clean").
+# An issue missing any of those four marks (a person's look-alike) is never
+# touched.
 #
-# Inputs, all without a token (dev-brain is public):
+# Inputs, with no credential beyond this repository's own GITHUB_TOKEN:
 #   - DEV_BRAIN_ROOT: the pinned plugin, fetched by `plan-lint-ci.sh fetch` in an
 #     earlier step of the same job. That fetch also fetched dev-brain's main to
 #     check the pin's provenance (refs/remotes/upstream/<branch>), so dev-brain's
 #     current LESSONS.md is read from there with no further network call. The
-#     file is data only: lessons_check.py (from the PINNED commit) reads it, and
-#     nothing from it is executed;
-#   - one unauthenticated GitHub API call for dev-brain's open PRs (the public
-#     API allows 60 such calls an hour per runner address).
-# A failure to obtain either input means the sweep could not run: a warning in
-# the job summary and exit 0, never a false "nothing missed". A failure to read
-# or write the issue (this repository's own GITHUB_TOKEN, `issues: write`) is
-# exit 1: the run goes red, and GitHub notifies about a failed scheduled run.
-# Untrusted text (lesson lines, PR titles and bodies from a public repository)
-# reaches gh only through --body-file, never through a command line or a
-# workflow expression.
+#     file is data only: lessons_check.py (from the PINNED commit) reads it;
+#   - dev-brain's open PRs: `gh pr list --repo` with GH_TOKEN (sent only to
+#     GitHub's API, like the issue calls); when that is refused, one
+#     unauthenticated API call (60 an hour per runner address).
+# A failure to obtain either input, or a sweep that does not produce a valid
+# result, means the sweep could not run: a warning in the job summary, a
+# comment on the open sweep issue when there is one, and exit 0, never a false
+# "nothing missed". A failure to read or write the issue is exit 1 (red).
+# Untrusted text (lesson lines; PR text from a public repository) reaches gh only
+# through --body-file, and no PR title or body is ever written to the issue.
 # Environment: DEV_BRAIN_ROOT; DEV_BRAIN_URL (default the public repository, the
 # same default as plan-lint-ci.sh); DEV_BRAIN_BRANCH (main); DEV_BRAIN_API
 # (https://api.github.com); LESSONS_FILES (space-separated paths);
@@ -38,6 +42,7 @@ set -uo pipefail
 TITLE='Lessons not yet in dev-brain'
 MARKER='<!-- dev-brain:lessons-sweep -->'
 LABEL=dev-brain-lessons
+AUTHOR=app/github-actions
 URL=${DEV_BRAIN_URL:-https://github.com/grace188031/dev-brain}
 BRANCH=${DEV_BRAIN_BRANCH:-main}
 API=${DEV_BRAIN_API:-https://api.github.com}
@@ -46,73 +51,131 @@ read -r -a FILES <<< "${LESSONS_FILES:-plan_sync/LESSONS.md}"
 T=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/lessons-sweep.XXXXXX") || exit 1
 trap 'rm -rf "$T"' EXIT
 
+fail() { echo "::error::lessons sweep: $1"; printf '## Lessons sweep\n\nFAILED: %s\n' "$1" >> "$SUMMARY"; exit 1; }
+
+# find_issue: prints the number of the open sweep issue, "none", or fails.
+find_issue() {
+  gh issue list --state open --label "$LABEL" --author "$AUTHOR" --limit 50 --json number,title,body > "$T/issues.json" 2> "$T/gh.err" \
+    || return 1
+  python3 -I - "$T/issues.json" "$TITLE" "$MARKER" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except ValueError:
+    sys.exit(1)
+if not isinstance(data, list):
+    sys.exit(1)
+hits = sorted(i["number"] for i in data if isinstance(i, dict) and isinstance(i.get("number"), int)
+              and i.get("title") == sys.argv[2] and sys.argv[3] in (i.get("body") or ""))
+print(hits[0] if hits else "none")
+PY
+}
+
+# cannot <reason>: the sweep could not run. Say so in the summary and, when the
+# sweep issue is open, on it (a sweep that never runs must not stay silent).
 cannot() {
   echo "::warning::lessons sweep could not run: $1"
-  printf '## Lessons sweep\n\nThe sweep could not run: %s.\nNothing was decided this week: this is not "nothing missed". The issue was left as it was.\n' "$1" >> "$SUMMARY"
+  printf '## Lessons sweep\n\nThe sweep could not run: %s.\nNothing was decided this week: this is not "nothing missed". The issue was left open.\n' "$1" >> "$SUMMARY"
+  local n
+  if n=$(find_issue) && [ "$n" != none ]; then
+    printf 'The weekly sweep could not run (%s): nothing was decided this week. The list above is from the last run that could.\n' "$1" > "$T/cannot.md"
+    gh issue comment "$n" --body-file "$T/cannot.md" > /dev/null || echo "::warning::could not comment on issue #$n"
+  fi
   exit 0
 }
-fail() { echo "::error::lessons sweep: $1"; printf '## Lessons sweep\n\nFAILED: %s\n' "$1" >> "$SUMMARY"; exit 1; }
 
 [ "${#FILES[@]}" -gt 0 ] || cannot "LESSONS_FILES is empty"
 SLUG=$(printf '%s' "$URL" | sed -nE 's#^https://github\.com/([^/[:space:]]+/[^/[:space:]]+)/?$#\1#p' | sed -E 's/\.git$//')
-[ -n "$SLUG" ] || cannot "DEV_BRAIN_URL ($URL) is not a https://github.com/<owner>/<repo> URL"
+[[ $SLUG =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || cannot "DEV_BRAIN_URL ($URL) is not a https://github.com/<owner>/<repo> URL"
 PLUGIN=${DEV_BRAIN_ROOT:-}
 { [ -n "$PLUGIN" ] && [ -f "$PLUGIN/scripts/lessons_check.py" ]; } \
   || cannot "the pinned dev-brain plugin was not fetched (the fetch step failed, or the pin predates lessons_check.py)"
 git -C "$PLUGIN" show "refs/remotes/upstream/$BRANCH:skills/lessons/LESSONS.md" > "$T/LESSONS.md" 2>/dev/null \
   || cannot "dev-brain's $BRANCH copy of skills/lessons/LESSONS.md is not in the fetched clone"
 
-# One unauthenticated call; -f turns an HTTP error (rate limit, 404) into a failure.
-curl -fsS --max-time 30 -H 'Accept: application/vnd.github+json' \
-  "$API/repos/$SLUG/pulls?state=open&per_page=100" -o "$T/pulls.json" 2> "$T/curl.err" \
-  || cannot "could not list dev-brain's open PRs ($(head -c 200 "$T/curl.err" | tr '\n' ' '))"
-python3 -I - "$T/pulls.json" "$T/prs.json" <<'PY' || cannot "dev-brain's open PR list is not a JSON array of pull requests"
+# dev-brain's open PRs: authenticated through gh first, the unauthenticated REST call
+# when gh is refused; both are reduced to number, headRefName, isCrossRepository, body.
+if gh pr list --repo "$SLUG" --state open --limit 100 --json number,title,headRefName,isCrossRepository,body \
+     > "$T/pulls.json" 2> "$T/gh-pr.err"; then
+  SHAPE=gh
+elif curl -fsS --max-time 30 -H 'Accept: application/vnd.github+json' \
+       "$API/repos/$SLUG/pulls?state=open&per_page=100" -o "$T/pulls.json" 2> "$T/curl.err"; then
+  SHAPE=rest
+else
+  cannot "could not list dev-brain's open PRs (gh: $(head -c 150 "$T/gh-pr.err" | tr '\n' ' '); unauthenticated API: $(head -c 150 "$T/curl.err" | tr '\n' ' '))"
+fi
+python3 -I - "$T/pulls.json" "$T/prs.json" "$SHAPE" <<'PY' || cannot "dev-brain's open PR list is not a JSON array of pull requests"
 import json, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
 if not isinstance(data, list) or not all(isinstance(p, dict) and isinstance(p.get("number"), int) for p in data):
     sys.exit(1)
-keep = [{"number": p["number"], "title": p.get("title") or "", "body": p.get("body") or ""}
-        for p in data if "docs(lessons)" in (p.get("title") or "")]
+keep = []
+for p in data:
+    if "docs(lessons)" not in (p.get("title") or ""):
+        continue
+    if sys.argv[3] == "gh":
+        ref, cross = p.get("headRefName"), p.get("isCrossRepository")
+    else:
+        head, base = p.get("head") or {}, p.get("base") or {}
+        hrepo, brepo = (head.get("repo") or {}).get("full_name"), (base.get("repo") or {}).get("full_name")
+        ref, cross = head.get("ref"), not (hrepo and brepo and hrepo == brepo)
+    if not isinstance(ref, str) or not isinstance(cross, bool):
+        sys.exit(1)
+    keep.append({"number": p["number"], "headRefName": ref, "isCrossRepository": cross, "body": p.get("body") or ""})
 json.dump(keep, open(sys.argv[2], "w", encoding="utf-8"))
 PY
 
 python3 -I "$PLUGIN/scripts/lessons_check.py" sweep --project-lessons "${FILES[@]}" --lessons "$T/LESSONS.md" \
   --open-prs-json "$T/prs.json" --json "$T/out.json" > "$T/report.md" 2> "$T/sweep.err"
 RC=$?
-[ "$RC" -le 1 ] || cannot "lessons_check.py sweep failed: $(head -c 300 "$T/sweep.err" | tr '\n' ' ')"
-cat "$T/report.md" >> "$SUMMARY"
-
-# The one issue: exact title AND the marker, among open issues with the label.
-gh issue list --state open --label "$LABEL" --limit 50 --json number,title,body > "$T/issues.json" 2> "$T/gh.err" \
-  || fail "gh issue list failed: $(head -c 300 "$T/issues.json" "$T/gh.err" | tr '\n' ' ')"
-ISSUE=$(python3 -I - "$T/issues.json" "$TITLE" "$MARKER" <<'PY'
+# The verdict comes from the JSON, never from the exit code alone: a crash also exits 1.
+STATE=$(python3 -I - "$T/out.json" "$RC" <<'PY'
 import json, sys
 try:
-    data = json.load(open(sys.argv[1], encoding="utf-8"))
-except ValueError:
-    print("error"); sys.exit(0)
-if not isinstance(data, list):
-    print("error"); sys.exit(0)
-hits = sorted(i["number"] for i in data if isinstance(i, dict) and isinstance(i.get("number"), int)
-              and i.get("title") == sys.argv[2] and sys.argv[3] in (i.get("body") or ""))
-print(hits[0] if hits else "none")
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    files, missed, unparsed = d["files"], d["missed"], d["unparsed"]
+except (OSError, ValueError, KeyError, TypeError):
+    print("bad"); sys.exit(0)
+rc = sys.argv[2]
+if rc == "1" and missed:
+    print("missed")
+elif rc == "0" and not missed:
+    gaps = [f"{f['path']} is missing" for f in files if not f["exists"]]
+    gaps += [f"{f['path']} has no lesson lines" for f in files if f["exists"] and not f["lessons"]]
+    gaps += [f"{len(unparsed)} line(s) could not be read"] if unparsed else []
+    absent_only = gaps and all(not f["exists"] for f in files) and not unparsed
+    print(("clean-absent:" if absent_only else "clean-incomplete:" if gaps else "clean") + "; ".join(gaps))
+else:
+    print("bad")
 PY
 )
-case $ISSUE in
-  none|[0-9]*) ;;
-  *) fail "gh issue list did not return a JSON array of issues" ;;
+case $STATE in
+  bad) cannot "lessons_check.py sweep did not produce a result (rc=$RC: $(head -c 300 "$T/sweep.err" | tr '\n' ' '))" ;;
 esac
+cat "$T/report.md" >> "$SUMMARY"
 
-if [ "$RC" -eq 0 ]; then
-  if [ "$ISSUE" != none ]; then
-    printf 'The weekly sweep found every lesson of %s in dev-brain or in an open dev-brain lesson PR. Closing.\n' "${FILES[*]}" > "$T/close.md"
-    gh issue close "$ISSUE" --comment "$(cat "$T/close.md")" > /dev/null || fail "could not close issue #$ISSUE"
-    echo "lessons sweep: nothing missed; closed issue #$ISSUE"
-  else
-    echo "lessons sweep: nothing missed"
-  fi
-  exit 0
-fi
+ISSUE=$(find_issue) || fail "gh issue list failed or did not return a JSON array of issues: $(head -c 300 "$T/issues.json" "$T/gh.err" | tr '\n' ' ')"
+
+case $STATE in
+  clean)
+    if [ "$ISSUE" != none ]; then
+      printf 'The weekly sweep found every lesson of %s in dev-brain or in an open dev-brain lesson PR. Closing.\n' "${FILES[*]}" > "$T/close.md"
+      gh issue close "$ISSUE" --comment "$(cat "$T/close.md")" > /dev/null || fail "could not close issue #$ISSUE"
+      echo "lessons sweep: nothing missed; closed issue #$ISSUE"
+    else
+      echo "lessons sweep: nothing missed"
+    fi
+    exit 0 ;;
+  clean-absent:*|clean-incomplete:*)
+    GAPS=${STATE#*:}
+    if [ "$ISSUE" = none ] && [ "${STATE%%:*}" = clean-absent ]; then
+      echo "lessons sweep: no project lessons file yet; nothing to sweep"   # a new app
+      exit 0
+    fi
+    echo "::warning::lessons sweep found nothing missed, but $GAPS; the issue is left as it is"
+    printf '\nNothing missed, but %s: not treated as clean, so the sweep issue (if any) stays open. Check LESSONS_FILES in .github/workflows/lessons-sweep.yml and the file itself.\n' "$GAPS" >> "$SUMMARY"
+    exit 0 ;;
+esac
 
 {
   echo "$MARKER"

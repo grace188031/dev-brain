@@ -19,9 +19,12 @@ name: Lessons Sweep
 # file, so it starts once a release carries it to main.
 # No token beyond this repository's own GITHUB_TOKEN (issues: write, for the one
 # issue): dev-brain is public, so the pinned plugin and dev-brain's main come
-# from `plan-lint-ci.sh fetch` without one, and its open PRs from one
-# unauthenticated API call. Lesson lines and PR text are passed to gh only as
-# files, never through a workflow expression.
+# from `plan-lint-ci.sh fetch` without one; its open PRs are read with
+# `gh pr list --repo` and this GITHUB_TOKEN (sent only to GitHub's API, where the
+# issue calls already go), and with one unauthenticated call when that is
+# refused. Only dev-brain's own lesson/... branches count as holding a lesson;
+# a fork PR never does. Lesson lines are passed to gh only as files, no PR text
+# is written to the issue, and nothing goes through a workflow expression.
 on:
   schedule:
     # sync-brain:keep sweep-schedule
