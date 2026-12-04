@@ -181,7 +181,12 @@ line each; `--full` adds `plan-lint-ci.sh guards`, the whole hook suite), and th
 from" notes of every release since the pin, oldest first. It stops before any commit: the
 upgrade notes' hand edits, the review, the commit and PR (`/dev-brain:save` or by hand), your
 review label, the merge and the session restart stay yours. `--dry-run` prints every edit and
-command and runs none; an older release is refused unless `--allow-downgrade`.
+command; it still reads remote state (the two `git fetch` calls of step 0, which update only
+remote-tracking refs), but it writes nothing in the consumer and calls no `claude`. An older
+release is refused unless `--allow-downgrade`. The synced self-tests it runs are only copies
+byte-identical to the release's `template/` without a `sync-brain` keep block: one with a keep
+block (today `test-detect-changes.sh`) carries the project's own lines, so it is listed as "not
+run here" and left to CI.
 
 After the PR merges, on each machine with a clone of the consumer (pull first), run the default
 mode from that consumer checkout, with any dev-brain checkout or the installed plugin root:
@@ -194,8 +199,11 @@ It reads the committed pin and `DEV_BRAIN_VERSION`, runs `claude plugin marketpl
 dev-brain` (or `marketplace add <repo>#<pin> --scope project` when the marketplace is unknown)
 and `claude plugin update dev-brain@dev-brain --scope project`, restores
 `.claude/settings.json` only when the change is the known rewrite, and fails (exit 1) unless the
-install record (`installed_plugins.json`) shows this project at `DEV_BRAIN_VERSION` and the
-pinned commit. Then restart the session; SessionStart must read "dev-brain plugin <version>
+install record (`installed_plugins.json`) has a project-scope entry for this project and every
+entry for this project is at `DEV_BRAIN_VERSION` and the pinned commit; a user-level install of
+the plugin at another commit is a WARNING and also leaves the run unverified (which one Claude
+Code loads is not verified). Any other file the `claude` commands changed fails the run too,
+listed, nothing reverted. Then restart the session; SessionStart must read "dev-brain plugin <version>
 loaded". On the machine that ran `--prepare` this is usually already true. `--check` makes the
 same reads without running `claude` (exit 0 in step, 1 not), and also says whether the dev-brain
 checkout it runs from is a newer release than the pin.

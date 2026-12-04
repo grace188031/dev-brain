@@ -31,15 +31,21 @@
 #      Only exit statuses are read, never claude's output.
 #   2. .claude/settings.json is restored from HEAD ONLY when the difference is
 #      the known CLI rewrite (key order, a dropped "autoUpdate": false under
-#      extraKnownMarketplaces); any other difference stops, diff printed.
+#      extraKnownMarketplaces); any other difference stops, diff printed. Any
+#      other file the claude commands changed (git status against the state
+#      before them) is listed and fails the run; nothing is reverted.
 #   3. Reads ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json, read-only: a
 #      WARNING when it has an extraKnownMarketplaces entry for the same
 #      marketplace (its ref is named only when it is a 40-hex SHA; nothing
 #      else of that file is printed; it is never edited). Then VERIFIES the
 #      install record (${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/
-#      installed_plugins.json, this project's entry): its version must be
-#      DEV_BRAIN_VERSION and its commit the pin. A mismatch, no entry or an
-#      unreadable record is a failure (exit 1). Then: restart the session;
+#      installed_plugins.json): a scope "project" entry for this project must
+#      exist, and EVERY entry for this project path must be at
+#      DEV_BRAIN_VERSION and the pin; a user-level entry (no projectPath) of
+#      the plugin off the pin is a WARNING naming it and leaves the install
+#      not verified (which one Claude Code loads is not verified). Anything
+#      else, no entry or an unreadable record is a failure (exit 1); each
+#      entry is listed with its scope and short commit. Then: restart the session;
 #      SessionStart must read "dev-brain plugin <version> loaded".
 #
 # --check: only reads (no claude, no fetch, no write), in both modes' terms:
@@ -85,10 +91,13 @@
 #      checkout>), .claude/scripts/tests/test-brain-guard.sh, this checkout's
 #      hooks/tests/check-conf.sh <consumer>, and with --full only
 #      DEV_BRAIN_ROOT=<this checkout> .github/scripts/plan-lint-ci.sh guards
-#      (the whole hook suite: slow). These consumer files are the only
-#      consumer scripts this tool ever runs, and only in --prepare, right
-#      after the sync wrote them from this checkout's template. A failing
-#      check undoes nothing: it is work for the PR.
+#      (the whole hook suite: slow). These are the only consumer scripts this
+#      tool ever runs, only in --prepare, and only a copy that is
+#      byte-identical to this checkout's template/ copy and has no
+#      sync-brain keep block: a script with a keep block (today
+#      test-detect-changes.sh, project-locked-cases) carries the project's
+#      own lines, which the sync keeps, so it is listed as "not run here"
+#      and left to CI. A failing check undoes nothing: it is work for the PR.
 #   5. git status --short, git diff --stat, the "Upgrading from" block of
 #      every CHANGELOG.md entry after the pinned version up to the target,
 #      oldest first, verbatim; then what is left for you.
@@ -170,8 +179,22 @@ CUR=0; TOTAL=5; [ "$MODE" = prepare ] || TOTAL=3
 q() { case $1 in *[!A-Za-z0-9_./:@#=+,%-]*) case $1 in *'<'*'>'*) printf '%s' "$1" ;; *) printf '%q' "$1" ;; esac ;; *) printf '%s' "$1" ;; esac; }
 show_cmd() { local a out=""; for a in "$@"; do out="$out $(q "$a")"; done; printf '  $%s\n' "$out"; }
 step() { CUR=$1; printf '\n[%s/%s] %s\n' "$1" "$TOTAL" "$2"; }
-# scrub <file>: print a tool's messages with any URL userinfo removed.
-scrub() { sed -E 's#://[^@[:space:]]*@#://#g' "$1"; }
+# scrub <file>: print git's messages with every URL (scheme://... up to whitespace or a quote)
+# and every scp-style user@host:path replaced by <url>: a token can sit in a URL's userinfo,
+# query or fragment, and git names the URL when a fetch fails.
+scrub() {
+  sed -E -e "s#[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]'\"]*#<url>#g" \
+         -e "s#[^[:space:]'\"@/]+@[^[:space:]'\":/]+:[^[:space:]'\"]*#<url>#g" "$1"
+}
+# git_remote <what> <git args...>: a git command that talks to a remote; on failure a fixed
+# line naming <what> and git's own text, scrubbed. Its stderr never reaches the terminal raw.
+git_remote() {
+  local what=$1; shift
+  git "$@" 2>"$TMP/err" && return 0
+  say "$what failed; git said (every URL replaced by <url>):" >&2
+  scrub "$TMP/err" | sed 's/^/    /' >&2
+  return 1
+}
 # conf_get <file> <KEY>: the last value of KEY, parsed as hooks/lib/guard.sh guard_conf_all does.
 conf_get() {
   sed -nE "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" 2>/dev/null \
@@ -211,7 +234,8 @@ print_checks() {
     label=${line%%|*}; rest=${line#*|}; envv=${rest#*|}
     if [ "$envv" = DEV_BRAIN_ROOT ]; then printf '  $ DEV_BRAIN_ROOT=%s %s\n' "$(q "$PLUGIN")" "$label"; else printf '  $ %s\n' "$label"; fi
   done < <(checks_list)
-  printf '    (each that exists in the consumer; plan-lint-ci.sh guards only with --full)\n'
+  printf '    (each that exists in the consumer, byte-identical to this checkout'"'"'s template and without a\n'
+  printf '    sync-brain keep block; plan-lint-ci.sh guards only with --full)\n'
 }
 # plugin_cmds <ref>: the local plugin commands, as run by step 1 (default) or 3 (--prepare).
 plugin_cmds() {
@@ -302,15 +326,21 @@ ORIGIN_SHOWN=$(pi_origin_shown "$ORIGIN_URL")
 # read_pin <settings file> <guard file> <label> <version required: yes|no>: validate and set
 # MKT, PLUG, MREPO, OLD_REF, OLD_VER, LABEL; refuses on anything off.
 read_pin() {
-  local auto
+  local auto desc
   pi_read_pin "$(cat "$1")" "$3" || refuse "$PIN_ERR"
   pi_warn_plugins
   # shellcheck disable=SC2016  # jq variable
   auto=$(jq -c --arg k "$PIN_MKT" '.extraKnownMarketplaces[$k].autoUpdate' "$1" 2>/dev/null) || auto=""
-  [ "$auto" = false ] || refuse "marketplace $PIN_MKT: autoUpdate must be false (got ${auto:-missing}); consumer CI refuses any other value"
+  if [ "$auto" != false ]; then
+    case $auto in true) auto="true" ;; null|'') auto="missing" ;; \"*) auto="a string" ;; *) auto="not a boolean" ;; esac
+    refuse "marketplace $PIN_MKT: autoUpdate must be false (it is $auto); consumer CI refuses any other value"
+  fi
   OLD_VER=$(conf_get "$2" DEV_BRAIN_VERSION)
   if [ -n "$OLD_VER" ] || [ "$4" = yes ]; then
-    [[ $OLD_VER =~ $VER_RE ]] || refuse "DEV_BRAIN_VERSION in $G must be x.y.z (got '${OLD_VER:-<unset>}'); consumer CI requires it"
+    if ! [[ $OLD_VER =~ $VER_RE ]]; then
+      if [ -n "$OLD_VER" ]; then desc="not x.y.z, ${#OLD_VER} characters; the value is not printed"; else desc="unset"; fi
+      refuse "DEV_BRAIN_VERSION in $G must be x.y.z (it is $desc); consumer CI requires it"
+    fi
   fi
   if [ -z "$ORIGIN" ] && [ -z "$ORIGIN_URL" ] && [ "$MODE" != prepare ]; then
     say "this script's checkout has no origin remote (an installed plugin root?): the marketplace repo is not compared"
@@ -343,22 +373,29 @@ user_level() {
     say "WARNING: $f has an extraKnownMarketplaces.$MKT entry at ${ref:-a ref that is not a commit SHA}, not the pin $1. It can make claude install that ref instead of the pin. Remove the entry by hand: the project's $S is the only pin. (This script never edits that file.)"
   fi
 }
-# record_check <version> <sha>: the install record of this project; sets REC_OK yes|no.
+# record_check <version> <sha>: every install record entry of this project, and the
+# user-level ones; sets REC_OK yes only when pi_verify_record says ok and no user-level entry
+# is off the pin.
 REC_OK=no
 record_check() {
-  local row rc ver sha rec="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
+  local rec="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
   REC_OK=no
-  row=$(pi_install_record "$PLUG" "$CONS"); rc=$?
-  case $rc in
-    2) say "the install record $rec is missing or cannot be read: the installed version and commit are unknown"; return 0 ;;
-    1) say "the install record $rec has no entry for $CONS under $PLUG"; return 0 ;;
+  pi_verify_record "$PLUG" "$CONS" "$1" "$2"
+  case $PI_REC in
+    unreadable) say "the install record $rec is missing or cannot be read: the installed version and commit are unknown" ;;
+    none) say "the install record $rec has no entry for $CONS under $PLUG" ;;
   esac
-  ver=$(cut -f1 <<< "$row"); sha=$(cut -f2 <<< "$row")
-  if [ "$ver" = "$1" ] && [ "$sha" = "$2" ]; then
-    REC_OK=yes; say "the install record shows $PLUG $ver installed at the target $sha"
-  else
-    say "the install record shows $PLUG version '${ver:-?}' at '${sha:-?}' for this project; wanted $1 at $2"
+  if [ -n "$PI_REC_LINES" ]; then
+    say "the install record of $PLUG ($rec):"
+    printf '%s\n' "$PI_REC_LINES"
   fi
+  [ "$PI_REC_USER" != off ] || say "WARNING: a user-level install of $PLUG (scope=user above) is not at $1 / ${2:0:12}: it may shadow this project's install (which one Claude Code loads is not verified); check it by hand (claude plugin list)"
+  case $PI_REC in
+    ok) if [ "$PI_REC_USER" = off ]; then say "this project's entries are at $1 / $2, but the user-level one is not: not verified"
+        else REC_OK=yes; say "the install record shows $PLUG $1 installed at the target $2"; fi ;;
+    mismatch) say "not every entry for this project is at $1 / $2 (listed above); wanted $1 at $2" ;;
+    noproject) say "no project-scope entry for this project (listed above): there is no project install to verify" ;;
+  esac
 }
 # edit_settings <in> <out>: the one ref string replaced in place.
 edit_settings() {
@@ -533,6 +570,7 @@ if [ "$MODE" = sync ]; then
     exit 0
   fi
   step 1 "Update the plugin locally (project scope) to the pin"
+  BEFORE=$(git status --porcelain --untracked-files=all; git diff HEAD --binary 2>/dev/null | cksum)
   update_local "$OLD_REF"
   step 2 "Settle $S against HEAD"
   case $(pi_settings_class "$TMP/settings.head" "$S") in
@@ -545,6 +583,15 @@ if [ "$MODE" = sync ]; then
       fail "$S differs from the committed file beyond key order and autoUpdate (diff above); nothing was restored. Read it, then 'git restore $S' if the change is not wanted" ;;
   esac
   SETTLED=yes
+  AFTER=$(git status --porcelain --untracked-files=all; git diff HEAD --binary 2>/dev/null | cksum)
+  if [ "$AFTER" != "$BEFORE" ]; then
+    printf '%s\n' "$BEFORE" | sed '$d' | sort > "$TMP/st.before"
+    printf '%s\n' "$AFTER" | sed '$d' | sort > "$TMP/st.after"
+    NEW=$(comm -13 "$TMP/st.before" "$TMP/st.after")
+    if [ -n "$NEW" ]; then printf '%s\n' "$NEW"
+    else say "(a file that already had local changes changed again; git status lists the same paths)"; git status --short; fi
+    fail "the claude commands changed other files in the consumer (listed above); nothing was reverted. Check them"
+  fi
   step 3 "Verify: user-level settings, the install record"
   user_level "$OLD_REF"
   record_check "$OLD_VER" "$OLD_REF"
@@ -569,8 +616,7 @@ if [ -n "$(git -C "$PLUGIN" status --porcelain 2>/dev/null)" ]; then
   checkout_cmds "$VER"
   refuse "this dev-brain checkout is not clean (listed above): a release is only what its tag names"
 fi
-if ! git -C "$PLUGIN" fetch -q --tags origin 2>"$TMP/err"; then
-  scrub "$TMP/err" >&2
+if ! git_remote "git fetch --tags origin in $PLUGIN" -C "$PLUGIN" fetch -q --tags origin; then
   refuse "git fetch --tags origin failed in $PLUGIN (message above): the release cannot be checked against origin/main"
 fi
 TARGET=$(git -C "$PLUGIN" rev-parse HEAD)
@@ -586,7 +632,12 @@ if ! git -C "$PLUGIN" merge-base --is-ancestor "$TARGET" refs/remotes/origin/mai
 fi
 say "target: v$VER = $TARGET (on origin/main)"
 
-# The consumer: its integration branch, fetched, and the pin committed there.
+# The consumer: clean first (the integration branch is read from its working guard.conf), then
+# that branch, fetched, and the pin committed there.
+if [ -n "$(git status --porcelain)" ]; then
+  git status --short
+  refuse "the consumer's working tree is not clean (listed above): commit or stash it first"
+fi
 CUR_INTEG=$(conf_get "$G" GUARD_INTEGRATION_BRANCH)
 [ -n "$CUR_INTEG" ] || CUR_INTEG=$(conf_get "$G" GUARD_DEFAULT_BRANCH)
 if [ -z "$CUR_INTEG" ]; then
@@ -594,10 +645,9 @@ if [ -z "$CUR_INTEG" ]; then
   CUR_INTEG=${CUR_INTEG#origin/}
 fi
 INTEG=${CUR_INTEG:-main}
-git check-ref-format --branch "$INTEG" >/dev/null 2>&1 || prereq "the integration branch '$INTEG' (from $G) is not a valid branch name"
+git check-ref-format --branch "$INTEG" >/dev/null 2>&1 || prereq "the integration branch named in $G is not a valid branch name (the name is not printed)"
 if git config --get remote.origin.url >/dev/null 2>&1; then
-  if ! git fetch -q origin "$INTEG" 2>"$TMP/err"; then
-    scrub "$TMP/err" >&2
+  if ! git_remote "git fetch origin $INTEG in the consumer" fetch -q origin "$INTEG"; then
     refuse "git fetch origin $INTEG failed in the consumer (message above)"
   fi
 fi
@@ -610,10 +660,6 @@ say "consumer: $CONS, base $START_NAME ($START)"
 git show "$START:$S" > "$TMP/settings.start" 2>/dev/null || prereq "$START_NAME has no committed $S"
 git show "$START:$G" > "$TMP/guard.start" 2>/dev/null || prereq "$START_NAME has no committed $G"
 read_pin "$TMP/settings.start" "$TMP/guard.start" "the committed $S" no
-if [ -n "$(git status --porcelain)" ]; then
-  git status --short
-  refuse "the consumer's working tree is not clean (listed above): commit or stash it first"
-fi
 
 step 1 "Compare the pin with the target"
 compare
@@ -718,6 +764,14 @@ NCHECK=0
 while IFS= read -r line; do
   label=${line%%|*}; rest=${line#*|}; path=${rest%%|*}; envv=${rest#*|}
   [ "$path" = - ] || [ -f "$path" ] || continue
+  if [ "$path" != - ]; then
+    if grep -q 'sync-brain:keep' "$path"; then
+      say "not run here: $path carries the project's own lines (sync-brain keep blocks), which this tool does not run; CI runs it"; continue
+    fi
+    if ! cmp -s "$path" "$PLUGIN/template/$path"; then
+      say "not run here: $path differs from this checkout's template copy, so it is not what the sync wrote; CI runs it"; continue
+    fi
+  fi
   NCHECK=$((NCHECK + 1)); log="$TMP/check-$NCHECK.log"
   case $label in
     "bash $CHECKCONF "*) bash "$CHECKCONF" "$CONS" > "$log" 2>&1; RC=$? ;;

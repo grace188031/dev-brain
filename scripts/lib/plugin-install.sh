@@ -23,12 +23,18 @@
 #                               autoUpdate keys under extraKnownMarketplaces are removed on
 #                               both sides: the rewrite observed with Claude Code 2.1.331),
 #                               other
-#   pi_install_record <plugin id> <project dir>
-#                               "<version><TAB><gitCommitSha>" of the install record entry
-#                               for that project in ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/
-#                               plugins/installed_plugins.json (format seen on Claude Code
-#                               2.1.331: .plugins[<id>] = [{scope, version, gitCommitSha,
-#                               projectPath}]). Returns 0 found, 1 no entry, 2 no readable file.
+#   pi_verify_record <plugin id> <project dir> <version or ""> <commit>
+#                               reads every install record entry of <plugin id> in
+#                               ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json
+#                               (format seen on Claude Code 2.1.331: .plugins[<id>] = [{scope,
+#                               version, gitCommitSha, projectPath}]) for that project path, and
+#                               every user-level one (no projectPath). Sets PI_REC (ok | mismatch
+#                               | noproject | none | unreadable), PI_REC_USER (none | ok | off)
+#                               and PI_REC_LINES (one line per entry: scope, version, short
+#                               commit). ok = a scope "project" entry exists and EVERY entry for
+#                               the path is at <commit> (and <version>, when given). Which entry
+#                               Claude Code loads when a user-level one is also there is not
+#                               verified, so a user-level entry off the pin is PI_REC_USER=off.
 
 PI_SLUG_STRICT_RE='^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*$'
 PI_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]*$'
@@ -86,6 +92,18 @@ pi_origin_shown() {
   else printf 'unreadable: no origin remote'; fi
 }
 
+# pi_plain_names <names, one per line>: ": a b" for the plain names, plus "and N not
+# shown" for any that is not plain (a key can hold anything); empty for none.
+pi_plain_names() {
+  local n out="" hidden=0
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    if [[ $n =~ $PI_NAME_RE ]]; then out="$out $n"; else hidden=$((hidden + 1)); fi
+  done <<< "$1"
+  [ "$hidden" -eq 0 ] || out="$out (and $hidden not shown: not a plain name)"
+  [ -z "$out" ] || printf ':%s' "$out"
+}
+
 # pi_read_pin <settings json text> <label, e.g. "the committed .claude/settings.json">:
 # each field read on its own (never joined and re-split): exactly one marketplace (a plain
 # name), its source `github`, its repo a strict <owner/name>, its ref exactly 40 lower-case
@@ -96,22 +114,25 @@ pi_origin_shown() {
 # declared under extraKnownMarketplaces nor built into Claude Code (PI_BUILTIN_MKTS) is
 # listed in PIN_WARN (its JSON-quoted key, one per line) for the caller to warn about.
 pi_read_pin() {
-  local j=$1 l=$2 mkts n stype srepo sref pcheck badp plugs
+  local j=$1 l=$2 mkts n stype srepo sref pcheck badp plugs hex
   PIN_MKT=""; PIN_REPO=""; PIN_REF=""; PIN_PLUG=""; PIN_ERR=""; PIN_WARN=""
   jq -e 'type == "object"' >/dev/null 2>&1 <<< "$j" || { PIN_ERR="$l is not a JSON object"; return 1; }
   mkts=$(jq -r '.extraKnownMarketplaces | if type == "object" then keys[] else empty end' <<< "$j")
   n=$(grep -c . <<< "$mkts")
-  [ "$n" -eq 1 ] || { PIN_ERR="$l must declare exactly one marketplace under extraKnownMarketplaces; found $n: $(tr '\n' ' ' <<< "$mkts")"; return 1; }
-  [[ $mkts =~ $PI_NAME_RE ]] || { PIN_ERR="the marketplace name '$mkts' in $l is not a plain name"; return 1; }
+  [ "$n" -eq 1 ] || { PIN_ERR="$l must declare exactly one marketplace under extraKnownMarketplaces; found $n$(pi_plain_names "$mkts")"; return 1; }
+  [[ $mkts =~ $PI_NAME_RE ]] || { PIN_ERR="the marketplace name in $l is not a plain name (letters, digits, '.', '_', '-'; the name is not printed)"; return 1; }
   # shellcheck disable=SC2016  # $k is a jq variable (--arg), not a shell one
   stype=$(jq -r --arg k "$mkts" '.extraKnownMarketplaces[$k].source.source | if type == "string" then . else "" end' <<< "$j" 2>/dev/null)
   # shellcheck disable=SC2016
   srepo=$(jq -r --arg k "$mkts" '.extraKnownMarketplaces[$k].source.repo | if type == "string" then . else "" end' <<< "$j" 2>/dev/null)
   # shellcheck disable=SC2016
   sref=$(jq -r --arg k "$mkts" '.extraKnownMarketplaces[$k].source.ref | if type == "string" then . else "" end' <<< "$j" 2>/dev/null)
-  [ "$stype" = github ] || { PIN_ERR="marketplace $mkts: source.source is '$stype', not github"; return 1; }
-  [[ $srepo =~ $PI_SLUG_STRICT_RE ]] || { PIN_ERR="marketplace $mkts: source.repo '$srepo' is not a plain <owner/name>"; return 1; }
-  [[ $sref =~ $PI_HEX_RE ]] || { PIN_ERR="marketplace $mkts: source.ref '$sref' is not exactly 40 lower-case hex characters (the pin must be a release commit SHA)"; return 1; }
+  [ "$stype" = github ] || { PIN_ERR="marketplace $mkts: source.source is not github (the value is not printed)"; return 1; }
+  [[ $srepo =~ $PI_SLUG_STRICT_RE ]] || { PIN_ERR="marketplace $mkts: source.repo is not a plain <owner/name> (the value is not printed)"; return 1; }
+  if ! [[ $sref =~ $PI_HEX_RE ]]; then
+    case $sref in *[!0-9a-f]*) hex="not all lower-case hex" ;; '') hex="empty" ;; *) hex="lower-case hex" ;; esac
+    PIN_ERR="marketplace $mkts: source.ref is not exactly 40 lower-case hex characters: it has ${#sref} characters, $hex (the pin must be a release commit SHA; the value is not printed)"; return 1
+  fi
   # (\A and \z: jq's `$` also matches before a final newline.)
   # One line per entry: "R <reason>" refuses the pin, "W <key>" is a warning.
   pcheck=$(jq -r --arg re '\A[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*\z' --argjson builtin "$PI_BUILTIN_MKTS" '
@@ -159,16 +180,47 @@ pi_settings_class() {
   else printf other; fi
 }
 
-pi_install_record() {
-  local rec="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json" dir pp ver sha found="" rows
-  [ -f "$rec" ] || return 2
-  rows=$(jq -r --arg id "$1" '.plugins[$id] | if type == "array" then .[] elif type == "object" then . else empty end
-    | select(type == "object") | [(.projectPath // "" | tostring), (.version // "" | tostring), (.gitCommitSha // "" | tostring)] | @tsv' "$rec" 2>/dev/null) || return 2
-  dir=$(cd "$2" 2>/dev/null && pwd -P) || return 1
-  while IFS="$(printf '\t')" read -r pp ver sha; do
-    [ -n "$pp" ] && [ -d "$pp" ] || continue
-    [ "$(cd "$pp" && pwd -P)" = "$dir" ] && found=$(printf '%s\t%s' "$ver" "$sha")
+# pi_entry_line <scope> <version> <sha> <where>: one entry, each field shown only in its
+# expected shape (the record is a file other tools write).
+pi_entry_line() {
+  local sc=$1 v=$2 c=$3
+  [[ $sc =~ ^[a-z]+$ ]] || sc="?"
+  [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || v="?"
+  if [[ $c =~ $PI_HEX_RE ]]; then c=${c:0:12}; else c="?"; fi
+  printf '  scope=%s version=%s commit=%s (%s)\n' "$sc" "$v" "$c" "$4"
+}
+pi_verify_record() {
+  local rec="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json" rows dir sc pp v c n=0 proj=no bad=no
+  PI_REC=unreadable; PI_REC_USER=none; PI_REC_LINES=""
+  [ -f "$rec" ] || return 0
+  # Fields joined by \037 (unit separator), not a tab: tab is IFS whitespace, so `read`
+  # would fold an empty projectPath (a user-level entry) into the next field.
+  rows=$(jq -r --arg id "$1" '.plugins[$id] | if type == "array" then .[] elif type == "object" then . elif type == "null" then empty else error("bad") end
+    | if type == "object" then . else error("bad") end
+    | [.scope, .projectPath, .version, .gitCommitSha] | map(. // "" | tostring | gsub("[\n\r\u001f]"; " ")) | join("\u001f")' "$rec" 2>/dev/null) || return 0
+  PI_REC=none
+  dir=$(cd "$2" 2>/dev/null && pwd -P) || return 0
+  while IFS=$'\037' read -r sc pp v c; do
+    [ -n "$sc$pp$v$c" ] || continue
+    if [ -z "$pp" ]; then
+      PI_REC_LINES="$PI_REC_LINES$(pi_entry_line "$sc" "$v" "$c" "user level")
+"
+      if [ "$c" = "$4" ] && { [ -z "$3" ] || [ "$v" = "$3" ]; }; then
+        [ "$PI_REC_USER" = off ] || PI_REC_USER=ok
+      else PI_REC_USER=off; fi
+      continue
+    fi
+    [ -d "$pp" ] && [ "$(cd "$pp" && pwd -P)" = "$dir" ] || continue
+    n=$((n + 1))
+    PI_REC_LINES="$PI_REC_LINES$(pi_entry_line "$sc" "$v" "$c" "this project")
+"
+    [ "$sc" = project ] && proj=yes
+    if [ "$c" != "$4" ] || { [ -n "$3" ] && [ "$v" != "$3" ]; }; then bad=yes; fi
   done <<< "$rows"
-  [ -n "$found" ] || return 1
-  printf '%s\n' "$found"
+  PI_REC_LINES=${PI_REC_LINES%
+}
+  if [ "$n" -eq 0 ]; then PI_REC=none
+  elif [ "$bad" = yes ]; then PI_REC=mismatch
+  elif [ "$proj" = no ]; then PI_REC=noproject
+  else PI_REC=ok; fi
 }
