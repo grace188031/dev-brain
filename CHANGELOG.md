@@ -4,7 +4,90 @@ Consumers pin a release: the full SHA of the commit a `v<version>` tag points at
 consumer's CI checks this). Each entry names the merge commit it was tagged on, added in the
 following release.
 
+## v0.1.7
+
+The follow-ups of the v0.1.6 reviews, checked against current practice (user rulings
+2026-12-04): an established secret scanner behind the lesson leak filter, reviewer-marked
+blocking findings, and three CI additions. **An existing consumer reads "Upgrading from v0.1.6"
+below before it bumps its pin.**
+
+Lesson loop:
+
+- `lessons_check.py scan` runs the hand-written filter (`shape`) and, when gitleaks 8.19.0 or
+  later is installed, `gitleaks stdin` with the default rules (`scripts/lessons-gitleaks.toml`,
+  never the project's own allow-list) on everything a lesson PR publishes. A crash, a timeout or
+  a missing binary is "not available (shape only)", never "clean", and the publish confirmation
+  shows which. `/dev-brain:promote-lesson` uses `scan` in step 2 and before the push.
+- `shape`'s credential rule is rebuilt in three steps (name part, introducer, value) and is
+  linear: 200,000 characters take a fraction of a second, and a token over 1,000 characters is
+  refused outright. Fourteen ordinary lines it refused now pass (prose after `--password`,
+  `docker run -p 8080:8080`, `password = os.environ[...]`, and others); every earlier must-refuse
+  input is still refused by `shape` alone.
+- `GUARD_PROJECT_NICKNAME` (optional, `.claude/guard.conf`): with it, a lesson PR's origin,
+  commit, title, body and branch name the nickname and the date, with no repository name, path,
+  line or PR number. Without it the origin names the repository, and the confirmation says so.
+
+Review rules:
+
+- Each finding is blocking or non-blocking, and the reviewer marks it. P0/P1, `important` and
+  critical/high always block. A P2 or medium carries `blocking` or `non-blocking` with a reason;
+  an unmarked one blocks; one about a gate that can fail open, data published where it should not
+  go, a destructive or privileged action on the wrong target, or a silently weakened protection
+  always blocks. The stop rule's condition is now "no blocking finding" plus the security review
+  PASS on the head. `VERDICT: PASS` keeps its meaning. `/dev-brain:release-review` holds a
+  release on a blocking medium.
+- `/dev-brain:save` Step 9 no longer reads as "the security reviewer or `/code-review`": on a
+  code PR both are required.
+
+Scripts:
+
+- `bootstrap.sh` reads existing required checks from both `checks` and the legacy `contexts`
+  list (the API returns both), so a legacy extra check counts as stricter protection.
+- `lint-shell.sh` strips a trailing carriage return (a CRLF file's `set -o pipefail` was not
+  seen), and a line over 20,000 characters is a finding of its own instead of a scan that runs
+  for minutes.
+- `new-app.sh` strips credentials from the `origin` URL before comparing or printing it, checks
+  every `enabledPlugins` entry (id, a JSON boolean, a declared marketplace), and never echoes a
+  refused value in its recovery text.
+
+CI:
+
+- dev-brain CI runs zizmor 1.33.1 (pinned with hashes in `.github/requirements-ci.txt`, offline,
+  no token) over its own workflows and the template's, and over a known-bad fixture that must
+  fail. Two `self-repository` findings on the template's reusable Semgrep calls are accepted
+  inline with the reason. The job is `zizmor (workflow security)`.
+- `sync-drift.yml` (synced, weekly and on demand, `contents: read`, not a required check) runs
+  the pinned plugin's `sync-brain.sh --check` and is red on drift; a failed scheduled run emails
+  the watchers.
+- The default `LOCKED_RE` gains `scripts/release/release.config.json` (new consumers only).
+- The "Python tools" job installs the pinned, sha256-verified gitleaks so the real-scanner test
+  runs in CI.
+
+Docs:
+
+- Lessons S35 (a hand-written secret filter does not converge), P41 (a severity band is not a
+  blocking decision), P42 (cap the agents running suites at once).
+
+Upgrading from v0.1.6, in the pin-bump PR:
+
+1. `.claude/settings.json`: set `ref` to the v0.1.7 release commit. `.claude/guard.conf`: set
+   `DEV_BRAIN_VERSION=0.1.7`. Then `claude plugin update dev-brain@dev-brain --scope project`,
+   restart the session, run `sync-brain.sh --check` and the sync.
+2. The sync adds `sync-drift.yml`, `sync-drift.sh` and its self-test, and rewrites
+   `locked-core.yml`, `ci.yml` and `backend-ci.yml` (one comment line each for the last two),
+   `bootstrap.sh`, `lint-shell.sh`, `lessons-sweep.sh`, their self-tests and the stub `gh`,
+   `test-detect-changes.sh`, `merge-gates.md` and the CLAUDE.md core. No keep block is defaulted
+   or dropped.
+3. Optional: `GUARD_PROJECT_NICKNAME=<name>` in `.claude/guard.conf`, so a lesson PR does not
+   name the repository.
+4. Optional: add `|^scripts/release/release\.config\.json$` to the `locked-re` keep block (and
+   CODEOWNERS); see README "Upgrading to v0.1.7 from v0.1.6".
+5. Run `bash .github/scripts/lint-shell.sh` after the sync: a CRLF shell file and a very long
+   line are now seen.
+
 ## v0.1.6
+
+Tagged on `d5be250b96da2c2d598adf929a75eb850921ab9c`.
 
 A new app is a one-script path, lessons reach dev-brain on their own, and two shell mistakes are
 caught by a check instead of a lesson (user rulings 2026-12-03 and 2026-12-04; the app-template

@@ -199,6 +199,17 @@ a release.
 
 #### Upgrading to v0.1.7 from v0.1.6
 
+- Pin: set `ref` in `.claude/settings.json` to the v0.1.7 release commit and
+  `DEV_BRAIN_VERSION=0.1.7` in `.claude/guard.conf`.
+- Optional: `GUARD_PROJECT_NICKNAME=<name>` in `.claude/guard.conf`. With it a lesson PR names
+  the nickname and the date instead of the repository, path, line and PR number.
+- The sync adds the weekly `sync-drift.yml` (red when a synced file drifted from the pinned
+  template) with its script and self-test. Nothing to configure; its schedule sits in the
+  `drift-schedule` keep block.
+- Reviews now mark each P2 / medium finding `blocking` or `non-blocking`; an unmarked one blocks
+  (`.claude/rules/merge-gates.md`, written by the sync).
+- Run `bash .github/scripts/lint-shell.sh` after the sync: a shell file with CRLF line endings
+  and a line over 20,000 characters are now seen.
 - `.github/workflows/locked-core.yml`: in the `locked-re` keep block, add
   `|^scripts/release/release\.config\.json$` to `LOCKED_RE` (the release configuration decides
   what the release scripts tag and bump, so a PR editing it needs the review label). The sync
