@@ -24,11 +24,20 @@
 #                                               extraKnownMarketplaces and "autoUpdate" dropped.
 #                                               CLAUDE_ADD_MODE=reorder: reorder only; =extra: also
 #                                               an unrelated change (a new permission)
+#                                               A successful install records the clone in
+#                                               $CLAUDE_CONFIG_DIR/plugins/installed_plugins.json
+#                                               (.plugins[id] = [{scope, version, gitCommitSha,
+#                                               projectPath}], as seen on 2.1.331) at the clone's pin,
+#                                               or at CLAUDE_INSTALLED_SHA; CLAUDE_NO_RECORD=1: none
 #   claude plugin list                          plain text, exit 0
-# The fixture template's bootstrap.sh records its calls; BOOT_FAIL=1 fails the
-# write run, BOOT_CHECK_FAIL=1 makes --check exit 1. The script runs from a
-# copy inside a fake plugin checkout whose scripts/ci/sync-brain.sh is a stub
-# (SYNC_RC = its exit code).
+# The script runs from a copy inside a fake plugin checkout (with an origin
+# remote) whose scripts/ci/sync-brain.sh (SYNC_RC = its exit code) and
+# template/.github/scripts/bootstrap.sh are stubs; the bootstrap stub records
+# its calls and working directory; BOOT_FAIL=1|2 fails the write run with that
+# code, BOOT_CHECK_FAIL=1 makes --check exit 1. The fixture template carries
+# its own .github/scripts/bootstrap.sh and scripts/bootstrap.sh, which must
+# never run (they leave a marker if they do). CLAUDE_CONFIG_DIR is always a
+# per-case directory, so the real ~/.claude is never read.
 # shellcheck disable=SC2016,SC2034  # check expressions are eval'd later and read the variables
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd -P)
@@ -42,10 +51,23 @@ check() { if eval "$2"; then PASS=$((PASS + 1)); echo "PASS  $1"; else FAIL=$((F
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 export GIT_CONFIG_NOSYSTEM=1
 
-# ---- the fake plugin checkout: the script under test, a stub sync-brain, a plugin.json
-FP="$TMP/plugin"; mkdir -p "$FP/scripts/ci" "$FP/.claude-plugin"
+# ---- fake plugin checkouts: the script under test, stub sync-brain and bootstrap, a plugin.json
+# make_plugin <dir> <with bootstrap: yes|no> <origin url>
+make_plugin() {
+local FP=$1
+mkdir -p "$FP/scripts/ci" "$FP/.claude-plugin"
 [ -f "$SRC" ] && cp "$SRC" "$FP/scripts/new-app.sh"
 printf '{"name":"dev-brain","version":"0.1.5"}\n' > "$FP/.claude-plugin/plugin.json"
+if [ "$2" = yes ]; then
+  mkdir -p "$FP/template/.github/scripts"
+  cat > "$FP/template/.github/scripts/bootstrap.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "bootstrap $* cwd=$(basename "$PWD")" >> "$NEWAPP_LOG"
+case " $* " in *" --check "*) [ "${BOOT_CHECK_FAIL:-0}" = 1 ] && { echo "bootstrap: main is not protected"; exit 1; } ;;
+  *) [ "${BOOT_FAIL:-0}" != 0 ] && { echo "bootstrap: protection on main is stricter than the baseline; --force-protection to lower it" >&2; exit "$BOOT_FAIL"; } ;; esac
+exit 0
+EOF
+fi
 cat > "$FP/scripts/ci/sync-brain.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "sync-brain $*" >> "$NEWAPP_LOG"
@@ -57,6 +79,11 @@ esac
 exit "${SYNC_RC:-0}"
 EOF
 git -C "$FP" init -q && git -C "$FP" add -A && git -C "$FP" commit -qm plugin
+git -C "$FP" remote add origin "$3"
+}
+FP="$TMP/plugin"; make_plugin "$FP" yes https://github.com/grace188031/dev-brain.git
+FP_OLD="$TMP/plugin-old"; make_plugin "$FP_OLD" no https://github.com/grace188031/dev-brain.git
+FP_SSH="$TMP/plugin-ssh"; make_plugin "$FP_SSH" yes git@github.com:grace188031/dev-brain.git
 PIN=$(git -C "$FP" rev-parse HEAD)
 OTHER_PIN=0123456789abcdef0123456789abcdef01234567
 
@@ -94,11 +121,18 @@ S=.claude/settings.json
 case "$1 $2" in
   "plugin install")
     p=${3%@*}; m=${3#*@}
-    if [ "${CLAUDE_MKT_KNOWN:-0}" != 1 ] && [ ! -f "$NEWAPP_STATE/mkt-added" ]; then
+    if [ "${CLAUDE_INSTALL_FAIL_ALWAYS:-0}" = 1 ] || { [ "${CLAUDE_MKT_KNOWN:-0}" != 1 ] && [ ! -f "$NEWAPP_STATE/mkt-added" ]; }; then
       echo "Installing plugin \"$3\"..."
       echo "✘ Failed to install plugin \"$3\": Plugin \"$p\" not found in marketplace \"$m\"" >&2; exit 1
     fi
     if [ "${CLAUDE_INSTALL_REORDER:-0}" = 1 ]; then jq '{enabledPlugins} + del(.enabledPlugins)' "$S" > "$S.t" && mv "$S.t" "$S"; fi
+    if [ "${CLAUDE_NO_RECORD:-0}" != 1 ]; then
+      sha=${CLAUDE_INSTALLED_SHA:-$(git show HEAD:.claude/settings.json | jq -r '.extraKnownMarketplaces[].source.ref')}
+      mkdir -p "$CLAUDE_CONFIG_DIR/plugins"
+      jq -n --arg id "$3" --arg sha "$sha" --arg pp "$PWD" \
+        '{version: 2, plugins: {($id): [{scope: "user", version: "0.1.4", gitCommitSha: "1111111111111111111111111111111111111111"}, {scope: "project", version: "0.1.5", gitCommitSha: $sha, projectPath: $pp}]}}' \
+        > "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
+    fi
     echo "✔ Successfully installed plugin: $3 (scope: project)"; exit 0 ;;
   "plugin marketplace")
     [ "$3" = add ] || { echo "stub claude: unexpected: $*" >&2; exit 99; }
@@ -117,24 +151,17 @@ echo "stub claude: unexpected: $*" >&2; exit 99
 EOF
 chmod +x "$SB/gh" "$SB/claude"
 
-# make_fixture <layout new|old|none> <ref>: the app template repository.
+# make_fixture <ref> <jq filter on the settings>: the app template repository, with
+# booby-trapped bootstrap scripts of its own that must never run.
 make_fixture() {
-  local d="$TMP/fixture-$1-$2" b
-  rm -rf "$d"; mkdir -p "$d/.claude"
+  local d="$TMP/fixture" f
+  rm -rf "$d"; mkdir -p "$d/.claude" "$d/.github/scripts" "$d/scripts"
   git -C "$d" init -q
-  jq --arg ref "$2" '.extraKnownMarketplaces["dev-brain"].source.ref = $ref' "$PLUGIN/template/.claude/settings.example.json" > "$d/.claude/settings.json"
-  case $1 in new) b="$d/.github/scripts/bootstrap.sh" ;; old) b="$d/scripts/bootstrap.sh" ;; none) b="" ;; esac
-  if [ -n "$b" ]; then
-    mkdir -p "$(dirname "$b")"
-    cat > "$b" <<'EOS'
-#!/usr/bin/env bash
-echo "bootstrap ${0#"$PWD"/} $*" >> "$NEWAPP_LOG"
-case " $* " in *" --check "*) [ "${BOOT_CHECK_FAIL:-0}" = 1 ] && { echo "bootstrap: main is not protected"; exit 1; } ;;
-  *) [ "${BOOT_FAIL:-0}" = 1 ] && { echo "bootstrap: gh api failed" >&2; exit 1; } ;; esac
-exit 0
-EOS
-    chmod +x "$b"
-  fi
+  jq --arg ref "$1" '.extraKnownMarketplaces["dev-brain"].source.ref = $ref' "$PLUGIN/template/.claude/settings.example.json" \
+    | jq "$2" > "$d/.claude/settings.json"
+  for f in "$d/.github/scripts/bootstrap.sh" "$d/scripts/bootstrap.sh"; do
+    printf '#!/usr/bin/env bash\ntouch "$NEWAPP_STATE/clone-script-ran"\necho "clone bootstrap $*" >> "$NEWAPP_LOG"\n' > "$f"; chmod +x "$f"
+  done
   echo "# app" > "$d/README.md"
   git -C "$d" add -A && git -C "$d" commit -qm template
   printf '%s' "$d"
@@ -142,21 +169,25 @@ EOS
 
 # run_case [VAR=value ...] -- <args>: a fresh parent dir, log and state, then the script.
 # Sets OUT, RC, LOG (the call log), P (the parent dir), C (the expected clone).
-FIX_LAYOUT=new; FIX_REF=$PIN
+FIX_REF=$PIN; FIX_SETTINGS=.; PLUGDIR=$FP
 run_case() {
   local envs=()
   while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
   shift
   local n=$((PASS + FAIL)); P="$TMP/case$n"; rm -rf "$P"; mkdir -p "$P/parent" "$P/state" "$P/remotes"
   : > "$P/log"
-  local fx; fx=$(make_fixture "$FIX_LAYOUT" "$FIX_REF")
+  local fx; fx=$(make_fixture "$FIX_REF" "$FIX_SETTINGS"); NEWAPP_FIXTURE_LAST=$fx
   OUT=$(cd "$P/parent" && env PATH="$SB:$PATH" NEWAPP_LOG="$P/log" NEWAPP_STATE="$P/state" NEWAPP_REMOTES="$P/remotes" \
-        NEWAPP_FIXTURE="$fx" NEW_APP_RETRY_SLEEP=0 ${envs[@]+"${envs[@]}"} "$BASH" "$FP/scripts/new-app.sh" "$@" 2>&1); RC=$?
+        CLAUDE_CONFIG_DIR="$P/config" NEWAPP_FIXTURE="$fx" NEW_APP_RETRY_SLEEP=0 ${envs[@]+"${envs[@]}"} "$BASH" "$PLUGDIR/scripts/new-app.sh" "$@" 2>&1); RC=$?
   LOG=$(cat "$P/log"); C="$P/parent/app-one"
 }
 # The calls in order, as one line each, prefixed for a compact compare.
 calls() { sed -E 's/[0-9a-f]{40}/<sha>/g; s#--root [^ ]*#--root <clone>#' <<< "$LOG"; }
 has() { grep -qF -- "$1" <<< "$OUT"; }
+# done_line / notdone: the "Done:" line, and everything from "Not done" on.
+done_line() { grep -F 'new-app: Done:' <<< "$OUT"; }
+notdone() { sed -n '/Not done/,$p' <<< "$OUT"; }
+nd_has() { grep -qF -- "$1" <<< "$(notdone)"; }
 logged() { grep -qF -- "$1" <<< "$LOG"; }
 
 # 1. happy path with the fallback (marketplace not yet known on this machine)
@@ -164,8 +195,8 @@ run_case -- o/app-one --template o/app-template
 WANT='gh repo view o/app-one --json name
 gh repo view o/app-template --json isTemplate
 gh repo create o/app-one --private --template o/app-template --clone
-bootstrap .github/scripts/bootstrap.sh --repo o/app-one
-bootstrap .github/scripts/bootstrap.sh --repo o/app-one --check
+bootstrap --repo o/app-one cwd=app-one
+bootstrap --repo o/app-one --check cwd=app-one
 claude plugin install dev-brain@dev-brain --scope project
 claude plugin marketplace add grace188031/dev-brain#<sha> --scope project
 claude plugin install dev-brain@dev-brain --scope project
@@ -176,7 +207,9 @@ check "happy path (fallback): the calls in order" '[ "$(calls)" = "$WANT" ]'
 check "happy path (fallback): settings.json byte-identical to HEAD" '[ -d "$C" ] && git -C "$C" diff --quiet -- .claude/settings.json && [ -z "$(git -C "$C" status --porcelain)" ]'
 check "happy path (fallback): says the autoUpdate drop was restored" 'has "autoUpdate"'
 check "happy path (fallback): numbered steps and the closing lines" 'has "[1/5]" && has "[4/5]" && has "trust the folder" && has "New consumer bootstrap"'
-check "happy path (fallback): no pin WARNING when the checkout is at the pin" '! has "WARNING"'
+check "happy path (fallback): no WARNING (checkout at the pin, origin = marketplace, install at the pin)" '! has "WARNING"'
+check "happy path (fallback): the clone's own bootstrap scripts never ran" '[ ! -e "$P/state/clone-script-ran" ] && ! logged "clone bootstrap"'
+check "happy path (fallback): the install record matches the pin, and the known-marketplace risk is stated" 'has "installed at the pin" && has "already known on this machine"'
 
 # 2. the marketplace is already known: one install, no add; an install that reorders is restored
 run_case CLAUDE_MKT_KNOWN=1 CLAUDE_INSTALL_REORDER=1 -- o/app-one --template o/app-template
@@ -237,24 +270,70 @@ check "target directory exists: exit 1, no repo create, prints the remaining ste
 run_case GH_REPO_EXISTS=1 -- o/app-one --template o/app-template
 check "repository exists: exit 1, no repo create, prints the remaining commands" '[ "$RC" -eq 1 ] && ! logged "repo create" && has "gh repo clone o/app-one" && has "sync-brain.sh --check"'
 
-# 8. bootstrap failures stop before the plugin install
+# 8. bootstrap: the plugin checkout's copy, run in the clone; failures stop before the plugin install
 run_case BOOT_FAIL=1 -- o/app-one --template o/app-template
 check "bootstrap fails: exit 1, no --check, no claude call" '[ "$RC" -eq 1 ] && ! logged "--check" && ! logged claude && has "Not done"'
+check "bootstrap fails: Done = created and cloned; recovery from the bootstrap, no create/clone/pull" 'grep -qE "repository o/app-one created; cloned at [^;]*/app-one\.$" <<< "$(done_line)" && nd_has "bootstrap.sh --repo o/app-one" && nd_has "claude plugin install" && ! nd_has "gh repo create" && ! nd_has "gh repo clone" && ! nd_has " pull"'
+run_case BOOT_FAIL=2 -- o/app-one --template o/app-template
+check "bootstrap exit 2 (stricter protection): exit 1 naming exit 2 and its message, no claude call" '[ "$RC" -eq 1 ] && has "exit 2" && has "force-protection" && ! logged claude'
 run_case BOOT_CHECK_FAIL=1 -- o/app-one --template o/app-template
 check "bootstrap --check fails: exit 1, no claude call" '[ "$RC" -eq 1 ] && logged "--repo o/app-one --check" && ! logged claude'
-FIX_LAYOUT=old
+PLUGDIR=$FP_OLD
 run_case -- o/app-one --template o/app-template
-check "old layout: scripts/bootstrap.sh is used, exit 0" '[ "$RC" -eq 0 ] && logged "bootstrap scripts/bootstrap.sh --repo o/app-one" && has "old layout"'
-FIX_LAYOUT=none
-run_case -- o/app-one --template o/app-template
-check "no bootstrap script: exit 1 saying the template predates it, no claude call" '[ "$RC" -eq 1 ] && has "predates" && ! logged claude'
-FIX_LAYOUT=new
+check "checkout without template bootstrap.sh: exit 2 'predates v0.1.6', no repo create" '[ "$RC" -eq 2 ] && has "predates v0.1.6" && ! logged "repo create" && [ ! -e "$P/state/clone-script-ran" ]'
+PLUGDIR=$FP
 
 # 9. a ref that is not 40 hex stops before the install
 FIX_REF=v0.1.5
 run_case -- o/app-one --template o/app-template
-check "ref not 40 hex: exit 1 naming it, no claude call" '[ "$RC" -eq 1 ] && has "v0.1.5" && ! logged claude'
+check "ref not 40 hex: exit 1 naming it, no bootstrap, no claude call" '[ "$RC" -eq 1 ] && has "v0.1.5" && ! logged bootstrap && ! logged claude'
+FIX_REF=$(tr 'a-f' 'A-F' <<< "$PIN")
+run_case -- o/app-one --template o/app-template
+check "ref in upper-case hex: exit 1, no claude call" '[ "$RC" -eq 1 ] && ! logged claude'
 FIX_REF=$PIN
+
+# 9b. reproduced inputs from the security review (P2-7): each stops before bootstrap and claude
+FIX_SETTINGS='.extraKnownMarketplaces = {"m": .extraKnownMarketplaces["dev-brain"]} | .enabledPlugins = {"--scope=user@m": true}'
+run_case -- o/app-one --template o/app-template
+check "plugin id '--scope=user@m': exit 1, no bootstrap, no claude call" '[ "$RC" -eq 1 ] && has "--scope=user@m" && ! logged bootstrap && ! logged claude'
+FIX_SETTINGS='.extraKnownMarketplaces["dev-brain"].source = {"source": "github other/repo", "repo": "'"$PIN"'", "ref": ""}'
+run_case -- o/app-one --template o/app-template
+check "source 'github other/repo' (space-joined fields): exit 1, no bootstrap, no claude call" '[ "$RC" -eq 1 ] && ! logged bootstrap && ! logged claude && ! has "pins other/repo"'
+FIX_SETTINGS='.extraKnownMarketplaces["dev-brain"].source.repo = "someone-else/dev-brain"'
+run_case -- o/app-one --template o/app-template
+check "marketplace repo is not this checkout's origin: WARNING naming both, exit 1, no bootstrap, no claude call" '[ "$RC" -eq 1 ] && has "WARNING" && has "someone-else/dev-brain" && has "grace188031/dev-brain" && has "--allow-other-marketplace" && ! logged bootstrap && ! logged claude'
+run_case -- o/app-one --template o/app-template --allow-other-marketplace
+check "--allow-other-marketplace: WARNING, then the run goes on with that repo" '[ "$RC" -eq 0 ] && has "WARNING" && logged "marketplace add someone-else/dev-brain#"'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "other@dev-brain": true}'
+run_case -- o/app-one --template o/app-template
+check "two plugins enabled from the marketplace: exit 1, no claude call" '[ "$RC" -eq 1 ] && ! logged claude'
+FIX_SETTINGS=.
+PLUGDIR=$FP_SSH
+run_case -- o/app-one --template o/app-template
+check "ssh origin (git@github.com:owner/name.git) equals the https marketplace repo: no marketplace WARNING" '[ "$RC" -eq 0 ] && ! has "is not this checkout"'
+PLUGDIR=$FP
+
+# 9d. what is done, after a failure in each later step
+run_case CLAUDE_INSTALL_FAIL_ALWAYS=1 -- o/app-one --template o/app-template
+check "install fails: Done includes the bootstrap; recovery from the install, no bootstrap" '[ "$RC" -eq 1 ] && grep -qF "bootstrap applied and checked" <<< "$(done_line)" && ! grep -qF "plugin dev-brain@dev-brain installed" <<< "$(done_line)" && nd_has "claude plugin install" && nd_has "marketplace add grace188031/dev-brain#$PIN" && ! nd_has "bootstrap.sh"'
+run_case CLAUDE_ADD_MODE=extra -- o/app-one --template o/app-template
+check "settings change stops: Done includes the install; recovery = diff/restore and sync, no install" '[ "$RC" -eq 1 ] && grep -qF "plugin dev-brain@dev-brain installed" <<< "$(done_line)" && nd_has "git restore .claude/settings.json" && nd_has "sync-brain.sh --check" && ! nd_has "claude plugin install"'
+run_case SYNC_RC=1 -- o/app-one --template o/app-template
+check "sync drift: Done includes settings.json; recovery = sync only" '[ "$RC" -eq 1 ] && grep -qF "settings.json equal to the committed file" <<< "$(done_line)" && nd_has "sync-brain.sh --check" && ! nd_has "git restore" && ! nd_has "claude plugin install"'
+run_case GH_IS_TEMPLATE=false -- o/app-one --template o/app-template
+check "a step-0 stop: Done: nothing; recovery starts with the create" 'grep -qF "Done: nothing" <<< "$(done_line)" && nd_has "gh repo create o/app-one --private"'
+
+# 9e. --public is passed through; private stays the default
+run_case -- o/app-one --template o/app-template --public
+check "--public: gh repo create --public" '[ "$RC" -eq 0 ] && logged "gh repo create o/app-one --public --template o/app-template --clone"'
+run_case -- o/.app --template o/app-template
+check "a name starting with '.': exit 2, the usage says why, and says GitHub Free refuses protection on private repositories" '[ "$RC" -eq 2 ] && has "starting with" && has "GitHub Free"'
+
+# 9c. the install record (best effort, never fails the run)
+run_case CLAUDE_MKT_KNOWN=1 CLAUDE_INSTALLED_SHA=$OTHER_PIN -- o/app-one --template o/app-template
+check "installed from another ref: exit 0, WARNING with both SHAs and the fix" '[ "$RC" -eq 0 ] && has "WARNING" && has "$OTHER_PIN" && has "$PIN" && has "marketplace update"'
+run_case CLAUDE_NO_RECORD=1 -- o/app-one --template o/app-template
+check "no install record: exit 0, says the check could not be made" '[ "$RC" -eq 0 ] && has "could not be made"'
 
 # 10. sync-brain drift and errors give a non-zero exit naming the code
 run_case SYNC_RC=1 -- o/app-one --template o/app-template
@@ -273,6 +352,9 @@ run_case GH_EMPTY_CLONE=1 -- o/app-one --template o/app-template
 check "empty clone at first: waits, pulls, exit 0" '[ "$RC" -eq 0 ] && has "no commit yet" && git -C "$C" rev-parse -q --verify HEAD >/dev/null'
 run_case GH_EMPTY_CLONE=forever -- o/app-one --template o/app-template
 check "clone stays empty: exit 1 after the bound, no bootstrap" '[ "$RC" -eq 1 ] && has "still has no commit" && ! logged bootstrap'
+check "clone stays empty: Done names the repository and the clone, the recovery starts with a pull, never a create" 'grep -qF "repository o/app-one created; cloned at" <<< "$(done_line)" && grep -qF "(no commit yet)" <<< "$(done_line)" && nd_has "/parent/app-one pull" && nd_has "bootstrap.sh --repo o/app-one" && ! nd_has "gh repo create" && ! nd_has "gh repo clone"'
+git -C "$NEWAPP_FIXTURE_LAST" push -q "$P/remotes/o/app-one.git" HEAD:refs/heads/main 2>/dev/null
+check "clone stays empty: the printed 'git -C <clone> pull' works once the remote has the commit" 'git -C "$C" pull -q 2>/dev/null && git -C "$C" rev-parse -q --verify HEAD >/dev/null'
 
 # 13. --dry-run runs no write
 run_case -- o/app-one --template o/app-template --dry-run
