@@ -108,7 +108,7 @@ finding below P2 (P3, when a prompt asks for it) is non-blocking unless you mark
 | 2 | P2 | blocking: the audit step now passes when the scanner is missing (a check skipped into a pass) | .github/scripts/audit.sh:31 | Dependency Risk | `command -v` miss exits 0 | Exit non-zero when the scanner is absent |
 | 3 | P2 | non-blocking: a dev-only dependency, never in the shipped build | web/package.json:58 | Dependency Risk | New devDependency without a stated reason | Name the reason in the PR body |
 
-**Verdict:** PASS / FAIL (any P0 = FAIL)
+**Verdict:** PASS / FAIL (any P0 or P1 = FAIL)
 ```
 
 When a prompt asks for plain lines instead of a table (`/dev-brain:autopilot` Phase 2e does), a

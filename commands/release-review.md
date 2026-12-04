@@ -41,7 +41,7 @@ gh pr view <pr> --json number,baseRefName,headRefName,state,title,url
 ```
 
 STOP unless `baseRefName == "main"`, `headRefName == "staging"` and `state == "OPEN"`. This command is for release PRs only;
-a feature PR gets plain `/code-review <pr>` per the consumer's CLAUDE.md "Review Tiers".
+a feature PR gets the `/code-review` level its review class sets (`.claude/rules/merge-gates.md` "Per-PR review classes").
 
 If `plan_sync/reviews/release-<pr>.md` already exists and the PR is still open, ask the user whether to overwrite it
 (a rerun after new commits on staging) or stop. Records of promoted releases are never edited (`plan_sync/reviews/README.md`).
