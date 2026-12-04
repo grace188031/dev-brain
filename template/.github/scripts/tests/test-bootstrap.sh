@@ -328,5 +328,60 @@ reset '.labels = ["Security-Reviewed"]'; run
 check "an existing Security-Reviewed is the label: apply exits 0" 0 "$RC"
 check "... and creates no label" 0 "$(grep -c 'label create' "$STATE.log")"
 
+# 20. A STRICTER existing "release tags" ruleset (extra include pattern, extra
+#     rules) is never replaced silently: apply stops (exit 2, no write) naming
+#     the extras unless --force-protection; --check reports them as info. A
+#     weaker one (bypass actors, a missing rule) is simply updated.
+RS_STRICT='.rulesets = [{id: 12, name: "release tags", target: "tag", source_type: "Repository", enforcement: "active", bypass_actors: [],
+  conditions: {ref_name: {include: ["refs/tags/backend-v*", "refs/tags/frontend-v*", "refs/tags/v*"], exclude: []}},
+  rules: [{type: "update"}, {type: "deletion"}, {type: "non_fast_forward"}, {type: "creation"}, {type: "required_signatures"}]}]'
+reset "$RS_STRICT"; run
+check "stricter ruleset: apply exits 2" 2 "$RC"
+check "stricter ruleset: apply writes nothing" 0 "$(writes)"
+check "stricter ruleset: names the extra include pattern" yes "$(has 'include patterns not in releaseTagPatterns: refs/tags/v*')"
+check "stricter ruleset: names the extra rules" yes "$(has 'rules beyond the baseline: creation, required_signatures')"
+check "stricter ruleset: names --force-protection" yes "$(has '--force-protection')"
+reset "$RS_STRICT"; run --check
+check "stricter ruleset: --check has no tag ruleset FAIL" 0 "$(grep -c '^  FAIL  tag ruleset' <<< "$OUT")"
+check "stricter ruleset: --check reports the extras as info" 2 "$(grep -c '^  info  tag ruleset 12 stricter than the baseline: ' <<< "$OUT")"
+reset "$RS_STRICT"; run --force-protection
+check "stricter ruleset with --force-protection: apply exits 0" 0 "$RC"
+check "... the baseline rules replace it" 3 "$(jq '.rulesets[0].rules | length' "$STATE")"
+check "... and the replacement is announced" yes "$(has 'replacing the stricter tag ruleset 12')"
+reset '.rulesets = [{id: 12, name: "release tags", target: "tag", source_type: "Repository", enforcement: "evaluate", bypass_actors: [{actor_id: 5}],
+  conditions: {ref_name: {include: ["refs/tags/backend-v*", "refs/tags/frontend-v*"], exclude: []}}, rules: [{type: "update"}]}]'
+run
+check "weaker ruleset (bypass actors, one rule): apply exits 0" 0 "$RC"
+check "... no bypass actors after it" "[]" "$(jq -c '.rulesets[0].bypass_actors' "$STATE")"
+reset '.rulesets = [{id: 12, name: "release tags", target: "tag", source_type: "Repository", enforcement: "active", bypass_actors: [],
+  conditions: {ref_name: {include: ["refs/tags/frontend-v*", "refs/tags/v*"], exclude: []}},
+  rules: [{type: "update"}, {type: "deletion"}, {type: "non_fast_forward"}]}]'
+run --check
+check "a ruleset missing a baseline pattern: --check FAIL names it" 1 "$(grep -c '^  FAIL  tag ruleset include: missing \["refs/tags/backend-v\*"\]' <<< "$OUT")"
+check "... and its extra pattern is info" 1 "$(grep -c '^  info  tag ruleset 12 stricter than the baseline: include patterns not in releaseTagPatterns: refs/tags/v\*' <<< "$OUT")"
+
+# 21. Validation gaps: an empty or name-less required-check row, an empty tag
+#     pattern, a repository name `.` or `..`, a branch whose last segment is
+#     `protection` (its REST path would read as the protection endpoint).
+bad_conf "empty GUARD_EXPECTED_ROW"        "GUARD_EXPECTED_ROW="
+bad_conf "GUARD_EXPECTED_ROW with no name" "GUARD_EXPECTED_ROW='App CI|'"
+bad_conf "GUARD_EXPECTED_ROW without |"    "GUARD_EXPECTED_ROW='Quality Gate'"
+bad_conf "integration branch staging/protection" "GUARD_INTEGRATION_BRANCH=staging/protection"
+bad_conf "default branch protection"       "GUARD_DEFAULT_BRANCH=protection"
+conf
+printf '{"releaseTagPatterns": [""]}\n' > "$REPO_DIR/plan_sync/board.config.json"
+reset; run
+check "an empty releaseTagPatterns entry: exit 2" 2 "$RC"
+check "an empty releaseTagPatterns entry: no gh call" 0 "$(calls)"
+printf '{"releaseTagPatterns": ["frontend-v*", ""]}\n' > "$REPO_DIR/plan_sync/board.config.json"
+reset; run
+check "an empty entry after a good one: exit 2" 2 "$RC"
+printf '{"releaseTagPatterns": ["frontend-v*", "backend-v*"]}\n' > "$REPO_DIR/plan_sync/board.config.json"
+for r in o/. o/..; do
+  reset; run_raw --repo "$r"
+  check "--repo '$r' is refused (exit 2)" 2 "$RC"
+  check "--repo '$r': no gh call" 0 "$(calls)"
+done
+
 echo "test-bootstrap: $PASS passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]

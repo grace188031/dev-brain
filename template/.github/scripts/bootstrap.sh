@@ -39,7 +39,12 @@
 #      `releaseTagPatterns` entry of plan_sync/board.config.json (for example
 #      frontend-v*, backend-v*): what the plugin's release_tag.py requires
 #      before it tags. Two or more repository tag rulesets of that name are an
-#      error (apply stops before any write; --check reports a FAIL line).
+#      error (apply stops before any write; --check reports a FAIL line). The
+#      PUT replaces an existing ruleset whole, so a STRICTER one (include
+#      patterns not in releaseTagPatterns, rules beyond update/deletion/
+#      non_fast_forward, other conditions) stops apply like stricter branch
+#      protection (--force-protection replaces it; --check reports `info`);
+#      a weaker one (bypass actors, a missing rule, evaluate mode) is updated.
 #   6. Every item is read back from the API and printed.
 #
 # Idempotent: a second run changes nothing and prints the same read-backs.
@@ -52,7 +57,10 @@
 # Legal GitHub names this script REFUSES (set them up by hand instead): a
 # branch with a character outside A-Za-z0-9._/- (for example `+`, `@`, `#`
 # or non-ASCII), a leading `.` or `-`, a component starting with `.`, a
-# `.lock` suffix; a label with a space (for example "security reviewed") or a
+# `.lock` suffix, a last segment `protection` (the REST path would read as
+# the protection endpoint); a GUARD_EXPECTED_ROW that is not `workflow|name`
+# with a non-empty name; an empty release tag pattern; a repository named
+# `.` or `..`; a label with a space (for example "security reviewed") or a
 # leading `-`; a repository owner that starts with `.`, `_` or `-`; a release
 # tag pattern with a character outside A-Za-z0-9._/-*. Label names are
 # compared case-insensitively, as GitHub does.
@@ -106,6 +114,9 @@ conf_one() { conf_values "$1" | tail -n 1; }
 valid_branch() {
   case $1 in
     ''|-*|/*|*/|*.|*..*|*//*|*.lock|*/.*|.*) return 1 ;;
+    # The REST path branches/<name>/protection would read <a>/protection as the
+    # protection endpoint of <a>, so a last segment `protection` is refused.
+    protection|*/protection) return 1 ;;
     *[!A-Za-z0-9._/-]*) return 1 ;;
   esac
   return 0
@@ -125,13 +136,22 @@ case $LABEL in
   ''|-*|*[[:space:]]*|*[[:cntrl:]]*) die "GUARD_REVIEW_LABEL in $CONF must be one word with no leading '-' or control character: '$LABEL'" ;;
 esac
 # The required check is the name half of each `workflow|name` row.
+# Every row is `workflow|name` with a non-empty name; an empty or name-less row
+# would send an empty required check.
+# (Read line by line from the parse itself: a command substitution would drop a
+# trailing empty row.)
+while IFS= read -r row; do
+  name=${row#*|}
+  case $row in *'|'*) ;; *) die "GUARD_EXPECTED_ROW in $CONF must be 'workflow|check name' (got '$row')" ;; esac
+  [ -n "$(printf '%s' "$name" | tr -d '[:space:]')" ] || die "GUARD_EXPECTED_ROW in $CONF has no check name after '|' (got '$row')"
+done < <(conf_values GUARD_EXPECTED_ROW)
 CHECKS_JSON=$(conf_values GUARD_EXPECTED_ROW | sed 's/^[^|]*|//' | jq -R . | jq -sc 'unique')
 [ "$(jq length <<< "$CHECKS_JSON")" -gt 0 ] || die "no GUARD_EXPECTED_ROW in $CONF"
 # releaseTagPatterns: an array of strings, each a plain tag pattern (letters,
 # digits, . _ - / and the `*` wildcard; no leading `-` or `/`, no `..`).
 TAG_PATTERNS=$(jq -er '(.releaseTagPatterns // []) as $p
-  | if ($p | type) == "array" and all($p[]; type == "string") then $p[] else error("not an array of strings") end' "$BOARD" 2>&1) \
-  || case $? in 4) TAG_PATTERNS="" ;; *) die "releaseTagPatterns in $BOARD must be an array of strings (or $BOARD is not valid JSON): $TAG_PATTERNS" ;; esac
+  | if ($p | type) == "array" and all($p[]; type == "string" and length > 0) then $p[] else error("not an array of non-empty strings") end' "$BOARD" 2>&1) \
+  || case $? in 4) TAG_PATTERNS="" ;; *) die "releaseTagPatterns in $BOARD must be an array of non-empty strings (or $BOARD is not valid JSON): $TAG_PATTERNS" ;; esac
 if [ -n "$TAG_PATTERNS" ]; then
   while IFS= read -r t; do
     case $t in
@@ -152,6 +172,7 @@ REPO_RE='^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+$'
 valid_repo() {
   [[ $1 =~ $REPO_RE ]] || return 1
   case $1 in *..*) return 1 ;; esac
+  case ${1#*/} in .|..) return 1 ;; esac
 }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 # origin_repo: OWNER/NAME of the origin remote (https, ssh or scp form), or nothing.
@@ -271,6 +292,20 @@ stricter_settings() {
   ' <<< "$1"
 }
 
+# ruleset_stricter <ruleset JSON>: one line per part of an existing tag ruleset
+# beyond the baseline ruleset_body would put in its place (include patterns not
+# in releaseTagPatterns, rules other than update/deletion/non_fast_forward,
+# conditions other than ref_name); nothing when it is equal or weaker (bypass
+# actors, a missing rule, evaluate mode: replacing those is tightening).
+ruleset_stricter() {
+  jq -r --argjson want "$TAG_INCLUDE_JSON" '
+    (((.conditions.ref_name.include // []) | unique) - $want | if length > 0 then "include patterns not in releaseTagPatterns: \(join(", "))" else empty end),
+    (([.rules[]?.type] | unique) - ["deletion", "non_fast_forward", "update"] | if length > 0 then "rules beyond the baseline: \(join(", "))" else empty end),
+    ((.conditions // {}) | to_entries | map(select(.key != "ref_name" and .value != null and .value != {} and .value != [])) | map(.key)
+      | if length > 0 then "conditions beyond ref_name: \(join(", "))" else empty end)
+  ' <<< "$1"
+}
+
 ruleset_body() {
   jq -n --arg name "$RULESET_NAME" --argjson include "$TAG_INCLUDE_JSON" '{
     name: $name, target: "tag", enforcement: "active", bypass_actors: [],
@@ -314,8 +349,16 @@ if [ "$CHECK" = no ]; then
   fi
 
   # Each branch's current protection, read before the first write: a stricter
-  # one is never lowered silently (the PUT replaces the whole object).
+  # one is never lowered silently (the PUT replaces the whole object). The same
+  # holds for the existing tag ruleset (the PUT replaces it too).
   STRICTER=""
+  if [ -n "$RIDS" ]; then
+    R=$(gh_read "repos/$REPO/rulesets/$RIDS") || die "cannot read ruleset $RIDS; nothing was changed"
+    S=$(ruleset_stricter "$R") || die "cannot parse ruleset $RIDS; nothing was changed"
+    if [ -n "$S" ]; then
+      while IFS= read -r line; do STRICTER="$STRICTER  tag ruleset $RIDS: $line"$'\n'; done <<< "$S"
+    fi
+  fi
   for b in "${BRANCHES[@]}"; do
     rc=0; P=$(gh_read "repos/$REPO/branches/$b/protection") || rc=$?
     case $rc in
@@ -332,9 +375,10 @@ if [ "$CHECK" = no ]; then
       for b in "${BRANCHES[@]}"; do
         case $STRICTER in *"  $b: "*) echo "bootstrap: --force-protection: replacing stricter protection on $b" ;; esac
       done
+      case $STRICTER in *"  tag ruleset $RIDS: "*) echo "bootstrap: --force-protection: replacing the stricter tag ruleset $RIDS" ;; esac
       printf '%s' "$STRICTER"
     else
-      printf 'bootstrap: the current protection is STRICTER than the baseline this script writes:\n%s' "$STRICTER" >&2
+      printf 'bootstrap: the current protection or tag ruleset is STRICTER than the baseline this script writes:\n%s' "$STRICTER" >&2
       die "the PUT would lower it. Keep it (nothing was changed), or run again with --force-protection to replace it with the baseline"
     fi
   fi
@@ -451,10 +495,17 @@ if [ "$(jq length <<< "$TAG_INCLUDE_JSON")" -gt 0 ]; then
     expect "tag ruleset $RID enforcement" "$(jq -r .enforcement <<< "$R")" active
     # A field the token cannot read (bypass_actors needs admin) is not [] and fails, as in release_tag.py.
     expect "tag ruleset bypass_actors" "$(jq -c '.bypass_actors' <<< "$R")" "[]"
-    expect "tag ruleset include" "$(jq -c '(.conditions.ref_name.include // []) | sort' <<< "$R")" "$TAG_INCLUDE_JSON"
+    # At least the baseline patterns; extra ones are stricter (info below).
+    missing=$(jq -c --argjson want "$TAG_INCLUDE_JSON" '$want - (.conditions.ref_name.include // [])' <<< "$R")
+    if [ "$missing" = "[]" ]; then ok "tag ruleset include: $(jq -r 'join(", ")' <<< "$TAG_INCLUDE_JSON")"
+    else bad "tag ruleset include: missing $missing"; fi
     expect "tag ruleset exclude count" "$(jq -c '(.conditions.ref_name.exclude // []) | length' <<< "$R")" 0
     expect "tag ruleset has update, deletion, non_fast_forward" \
       "$(jq -c '([.rules[]?.type] | (["deletion","non_fast_forward","update"] - .)) == []' <<< "$R")" true
+    S=$(ruleset_stricter "$R") || die "cannot parse ruleset $RID"
+    if [ -n "$S" ]; then
+      while IFS= read -r line; do echo "  info  tag ruleset $RID stricter than the baseline: $line"; done <<< "$S"
+    fi
   fi
 fi
 

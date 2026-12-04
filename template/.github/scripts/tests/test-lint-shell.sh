@@ -143,6 +143,31 @@ check "the summary counts the shell files" 1 "$(grep -c 'in 8 shell file(s)' <<<
 OUT=$(cd "$R/dir with space" && bash "$LINT" 2>&1); RC=$?
 check "from a subdirectory: same findings, repository-relative paths" 1 "$(hits 'dir with space/a b.sh:3')"
 
+# ---- Verifier round: rule 2 assignment forms, nesting; rule 1 wrappers -----
+new_repo v2
+put pos.sh '#!/bin/bash\nv="$(gh api x)" @@ true\nv=$(gh api x) 2>/dev/null @@ true\nv=$(gh api "repos/$(basename "$PWD")/pulls" @@ true)\nlocal v="$(gh api x)" 2>&1 @@ :\n'
+put neg.sh '#!/bin/bash\nfoo "$(gh api a)" @@ true\nv="$(gh api x)" @@ rc=$?\nv=$(gh api "repos/$(basename "$PWD")/pulls") @@ rc=$?\n'
+lint
+for n in 2 3 4 5; do
+  check "rule 2 (verifier): positive at pos.sh:$n" 1 "$(hits "pos.sh:$n")"
+done
+check "rule 2 (verifier) negatives: an argument, a kept status" 0 "$(grep -c '^neg.sh:' <<< "$OUT")"
+new_repo v1
+put w.sh "$PF"'printf x @ ! grep -q x\nprintf x @ timeout 5 grep -q x\nprintf x @ stdbuf -oL grep -q x\nprintf x @ exec grep -q x\nprintf x @ ggrep -q x\nprintf x @ busybox grep -q x\nprintf x @ if grep -q x; then :; fi\nprintf x @ grep --quie x\nprintf x @ while grep -q x; do :; done\n'
+put sq.sh '#!/bin/bash\nset -o "pipefail"\nprintf x @ grep -q x\n'
+# shellcheck disable=SC1003  # a literal backslash before a quote is the fixture
+put ansi.sh "$PF"'echo $'"'"'it\\'"'"'s #x'"'"' @ grep -q x\n'
+put ok.sh "$PF"'printf x @ grep --count x\nprintf x @ timeout 5 cat\n'
+lint
+n=3
+for what in "! grep" "timeout 5 grep" "stdbuf -oL grep" "exec grep" "ggrep" "busybox grep" "if grep" "--quie (abbreviated --quiet)" "while grep"; do
+  check "rule 1 (verifier): $what (w.sh:$n)" 1 "$(hits "w.sh:$n")"
+  n=$((n + 1))
+done
+check "set -o \"pipefail\" (quoted) turns pipefail on" 1 "$(hits sq.sh:3)"
+check "an ANSI-C string with \\' and # is not a comment" 1 "$(hits ansi.sh:3)"
+check "rule 1 (verifier) negatives" 0 "$(grep -c '^ok.sh:' <<< "$OUT")"
+
 # ---- A tracked file named `-` is a file, never awk's stdin -----------------------
 new_repo dash
 put scripts/bad.sh "$PF"'printf x @ grep -q x\nprintf y @ grep -q y\n'
