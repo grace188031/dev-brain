@@ -443,7 +443,7 @@ class ShapeTests(unittest.TestCase):
     def test_every_skill_bullet_passes_except_listed(self) -> None:
         """Bullets of skills/*/SKILL.md; every refusal is listed here with its reason."""
         allowed = {
-            # tests skill: its Secrets Scan rule quotes a `postgresql://role:<password>@host` literal
+            # tests skill: its Secrets Scan rule quotes a database URL with a role and password in it
             ("tests", "connection string"),
             # ci skill: `claude plugin update dev-brain@dev-brain` (plugin@marketplace) reads as an
             # address with no domain dot, which shape refuses on purpose (`jdoe@acme`)
