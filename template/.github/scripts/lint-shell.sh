@@ -45,10 +45,15 @@
 # before anything is matched: the shebang, pipefail, the marker and both rules.
 # A line longer than 20,000 characters is not parsed: it is reported as a
 # finding of its own ("line too long to lint"), so it never hides a finding
-# silently; split it, or end it with `# lint-shell: ok <reason>` (only the last
-# 500 characters are read for that marker, and no quote may follow its `#`).
+# silently. Split it, or cover it with a `# lint-shell: ok <reason>` marker on
+# the line DIRECTLY ABOVE it, alone on that line or trailing it (for a heredoc
+# opener, so an embedded blob's data stays unchanged). A marker on the long
+# line itself is not read. A long line whose first non-blank character is `#`
+# is a comment and is skipped. A long code line that contains `pipefail`
+# anywhere (a fixed-string search) turns rule 1 on for its file, covered or not.
 # Lines that end in `\` are joined with the next before the rules run (the
-# finding names the first line); a line too long to lint is never joined. Comment lines are skipped, and so is a
+# finding names the first line); a line too long to lint is never joined.
+# Comment lines are skipped, and so is a
 # trailing comment (a `#` at the start of a word, outside quotes). A deliberate
 # use is allowed with a marker on the same line (or any joined line):
 # `# lint-shell: ok <reason>`; the reason is required, and a marker with no
@@ -62,9 +67,12 @@
 #   - heredoc bodies and quoted strings are read as code, so a heredoc or a
 #     string that holds the pattern can give a false positive (use the
 #     marker), and `set -o pipefail` inside a string counts as turning it on;
-#   - pipefail inherited from a sourced file or the caller is not seen, nor
-#     a `set -o pipefail` on a line too long to lint (that line is a finding
-#     anyway);
+#   - pipefail inherited from a sourced file or the caller is not seen;
+#   - on a line too long to lint, the word `pipefail` anywhere (a string or
+#     a heredoc blob included) turns rule 1 on for the file, which can give a
+#     false positive later in it (use the marker there); a pipe into a quiet
+#     grep ON that long line is never seen (the line is a finding, or the
+#     marker above it says it was looked at);
 #   - grep reached through an alias, a function, `xargs`, `sh -c`, or a wrapper
 #     whose option takes a separate value (`sudo -u root grep -q`) is not seen;
 #   - backtick substitutions and `|| echo ...` fallbacks for rule 2 are not
@@ -228,13 +236,21 @@ function gh_status_dropped(c,   i, e, body, after, pre) {
   return 0
 }
 function report(msg) { print F ":" START ": " msg; found++ }
-# long_ok(s): 1 when a line too long to lint ends in a `# lint-shell: ok <reason>`
-# trailing comment (only its last characters are read; no quote after the `#`).
-function long_ok(s,   t) {
-  t = substr(s, length(s) - 499)
-  if (!match(t, /[ \t]#[ \t]*lint-shell:[ \t]*ok[ \t]+[^ \t"]/)) return 0
-  t = substr(t, RSTART)
-  return (index(t, "\"") == 0 && index(t, SQ) == 0)
+# lead_hash(s): 1 when the first non-blank character of s is `#` (a comment line);
+# reads only the leading blanks, never the whole of a long line.
+function lead_hash(s,   j, c) {
+  for (j = 1; ; j++) {
+    c = substr(s, j, 1)
+    if (c != " " && c != "\t") return (c == "#")
+  }
+}
+# marked_above(i): 1 when line i-1 (itself short enough to lint) carries a valid
+# `# lint-shell: ok <reason>` in its comment part, alone or trailing (a heredoc
+# opener); that marker covers a line too long to lint directly below it.
+function marked_above(i,   p, c) {
+  if (i < 2 || ((i - 1) in LONG)) return 0
+  p = L[i - 1]; c = code(p)
+  return match(substr(p, length(c) + 1), /#[ \t]*lint-shell:[ \t]*ok[ \t]+[^ \t]/) > 0
 }
 function scan(f,   line, nr, i, c, pf, raw, ok, why, k, rc, logical, mk, bad, cl) {
   nr = 0; pf = 0
@@ -244,8 +260,16 @@ function scan(f,   line, nr, i, c, pf, raw, ok, why, k, rc, logical, mk, bad, cl
     if (substr(line, length(line)) == CR) line = substr(line, 1, length(line) - 1)
     L[nr] = line
     # A line over MAXLEN is never parsed (the parse is quadratic in some awks);
-    # it is a finding of its own below, so it cannot hide one silently.
-    if (length(line) > MAXLEN) { LONG[nr] = 1; continue }
+    # it is a finding of its own below, so it cannot hide one silently. A long
+    # comment line is skipped like any comment. A long code line that holds
+    # `pipefail` anywhere (a fixed-string search, no regex over the line) turns
+    # rule 1 on for the file, whether or not a marker covers the line.
+    if (length(line) > MAXLEN) {
+      LONG[nr] = 1
+      if (lead_hash(line)) LONGC[nr] = 1
+      else if (index(line, "pipefail") > 0) pf = 1
+      continue
+    }
     if (sets_pipefail(code(line))) pf = 1
   }
   if (rc < 0) { print "lint-shell: cannot read " f > "/dev/stderr"; return }
@@ -255,8 +279,8 @@ function scan(f,   line, nr, i, c, pf, raw, ok, why, k, rc, logical, mk, bad, cl
   for (i = 1; i <= nr; i++) {
     START = i; raw = L[i]
     if (i in LONG) {
-      if (!long_ok(raw))
-        report("line too long to lint (over " MAXLEN " characters), so neither rule was checked on it; fix: split it, or end it with `# lint-shell: ok <reason>`")
+      if (!(i in LONGC) && !marked_above(i))
+        report("line too long to lint (over " MAXLEN " characters), so neither rule was checked on it; fix: split it, or put `# lint-shell: ok <reason>` alone on the line directly above it (or at the end of that line, for a heredoc opener)")
       continue
     }
     logical = code(raw); mk = 0; bad = 0
@@ -285,7 +309,7 @@ function scan(f,   line, nr, i, c, pf, raw, ok, why, k, rc, logical, mk, bad, cl
     }
     i = k
   }
-  for (i = 1; i <= nr; i++) { delete L[i]; if (i in LONG) delete LONG[i] }
+  for (i = 1; i <= nr; i++) { delete L[i]; if (i in LONG) delete LONG[i]; if (i in LONGC) delete LONGC[i] }
 }
 BEGIN {
   SQ = sprintf("%c", 39)
