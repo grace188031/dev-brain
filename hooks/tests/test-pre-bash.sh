@@ -488,4 +488,18 @@ NM=$(mkrepo main none)
 expect_bash deny  "no guard.conf: no release tag pattern, so no push from main at all" "git push origin v1.0.0" "$NM"
 expect_bash allow "no guard.conf: feature PR against main (no integration branch)"    "gh pr create --base main --title t --body b" "$N"
 
+echo "## /dev-brain:promote-lesson: a throwaway dev-brain clone nested in the consumer checkout"
+# The automatic lesson PR (/dev-brain:save Step 11a) clones dev-brain under the consumer's
+# top level, pushes a lesson/... branch with git -C, and opens the PR with the Bash call's
+# working directory INSIDE the clone: the hook judges that cwd, and the clone has no guard.conf.
+LC=$(mkrepo lesson/app-2026-12-03-quote-globs none)
+LN="$R/.dev-brain-promote.test"
+mv "$LC" "$LN"
+expect_bash allow "lesson clone: push -u origin HEAD with -C from the consumer's feature checkout" "git -C $LN push -u origin HEAD" "$R"
+expect_bash allow "lesson clone: push -u origin HEAD with -C from the consumer's staging checkout" "git -C $LN push -u origin HEAD" "$S"
+expect_bash deny  "lesson clone: a push to main is still a protected target"          "git -C $LN push origin HEAD:main" "$R"
+expect_bash allow "lesson clone: gh pr create --base main with the cwd inside the clone" "gh pr create --base main --title t --body-file b.md" "$LN"
+expect_bash deny  "lesson clone: the same gh pr create typed from the consumer checkout (cd in the command does not move the cwd)" "cd $LN && gh pr create --base main --title t --body-file b.md" "$R"
+expect_bash deny  "lesson clone: --repo does not lift the consumer's base rule (the cwd decides)" "gh pr create --repo o/dev-brain --head lesson/x --base main --title t --body-file b.md" "$R"
+
 summary

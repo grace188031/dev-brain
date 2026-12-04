@@ -27,6 +27,7 @@
 .github/workflows/locked-core.yml
 .github/workflows/pr-body-check.yml
 .github/workflows/preview-smoke.yml
+.github/workflows/lessons-sweep.yml
 
 # The CI scripts the workflows run, and their self-tests.
 .github/scripts/detect-changes.sh
@@ -39,6 +40,8 @@
 .github/scripts/tests/test-plan-lint-ci.sh
 .github/scripts/tests/test-preview-smoke-guard.sh
 .github/scripts/tests/test-check-health-ready.sh
+.github/scripts/lessons-sweep.sh
+.github/scripts/tests/test-lessons-sweep.sh
 
 # CI tool pins and the Dependabot configuration.
 .github/requirements-ci.txt
