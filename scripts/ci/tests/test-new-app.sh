@@ -313,6 +313,44 @@ run_case -- o/app-one --template o/app-template
 check "ssh origin (git@github.com:owner/name.git) equals the https marketplace repo: no marketplace WARNING" '[ "$RC" -eq 0 ] && ! has "is not this checkout"'
 PLUGDIR=$FP
 
+# 9f. an origin with a token in its userinfo: compared and printed without it. The
+# credential-shaped value is built at run time from parts, never written whole in a file.
+TOKP=gh; TOK="${TOKP}p_$(printf '%036d' 7)"
+FP_TOK="$TMP/plugin-tok"; make_plugin "$FP_TOK" yes "https://x-access-token:$TOK@github.com/grace188031/dev-brain.git"
+FP_TOK2="$TMP/plugin-tok2"; make_plugin "$FP_TOK2" yes "https://x-access-token:$TOK@github.com/someone/fork.git"
+PLUGDIR=$FP_TOK
+run_case -- o/app-one --template o/app-template
+check "token in origin's userinfo, same repository: exit 0, no marketplace WARNING" '[ "$RC" -eq 0 ] && ! has "is not this checkout"'
+check "token in origin's userinfo, same repository: the token is never printed" '! has "$TOK" && ! has "x-access-token"'
+PLUGDIR=$FP_TOK2
+run_case -- o/app-one --template o/app-template
+check "token in origin's userinfo, other repository: WARNING and exit 1, origin named without the token" '[ "$RC" -eq 1 ] && has "WARNING" && has "someone/fork" && ! has "$TOK" && ! has "x-access-token"'
+PLUGDIR=$FP
+
+# 9g. every enabledPlugins entry is validated; a refusal names the key, never the value
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "evil@dev-brain": "true"}'
+run_case -- o/app-one --template o/app-template
+check "enabledPlugins value \"true\" (a string): exit 1 naming the key, no bootstrap, no claude call" '[ "$RC" -eq 1 ] && has "\"evil@dev-brain\" has a value that is not the JSON boolean" && ! logged bootstrap && ! logged claude'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "evil@dev-brain": "VALUE-MUST-NOT-PRINT"}'
+run_case -- o/app-one --template o/app-template
+check "enabledPlugins string value: refused, the value never printed" '[ "$RC" -eq 1 ] && has "\"evil@dev-brain\"" && ! has "VALUE-MUST-NOT-PRINT"'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "tool@other-market": true}'
+run_case -- o/app-one --template o/app-template
+check "a plugin of an undeclared marketplace: exit 1 naming the key, no claude call" '[ "$RC" -eq 1 ] && has "\"tool@other-market\" names a marketplace not declared" && ! logged claude'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "bad key@dev-brain": false}'
+run_case -- o/app-one --template o/app-template
+check "a key that is not <plugin>@<marketplace>: exit 1 naming it" '[ "$RC" -eq 1 ] && has "\"bad key@dev-brain\" is not <plugin>@<marketplace>" && ! logged claude'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "old@dev-brain": false}'
+run_case -- o/app-one --template o/app-template
+check "a disabled (false) plugin of the declared marketplace beside the one enabled: exit 0" '[ "$RC" -eq 0 ]'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "evil@dev-brain": "true"}'
+run_case -- o/app-one --template o/app-template
+check "after a pin refusal: the recovery says to fix settings.json first, with no interpolated pin" 'nd_has "fix .claude/settings.json first" && ! nd_has "evil" && ! nd_has "marketplace add grace188031" && ! nd_has "install dev-brain@dev-brain"'
+FIX_SETTINGS='.extraKnownMarketplaces["dev-brain"].source.repo = "someone-else/dev-brain"'
+run_case -- o/app-one --template o/app-template
+check "after an origin refusal: the recovery never prints the refused repo in a command" '[ "$RC" -eq 1 ] && nd_has "fix .claude/settings.json first" && ! nd_has "someone-else"'
+FIX_SETTINGS=.
+
 # 9d. what is done, after a failure in each later step
 run_case CLAUDE_INSTALL_FAIL_ALWAYS=1 -- o/app-one --template o/app-template
 check "install fails: Done includes the bootstrap; recovery from the install, no bootstrap" '[ "$RC" -eq 1 ] && grep -qF "bootstrap applied and checked" <<< "$(done_line)" && ! grep -qF "plugin dev-brain@dev-brain installed" <<< "$(done_line)" && nd_has "claude plugin install" && nd_has "marketplace add grace188031/dev-brain#$PIN" && ! nd_has "bootstrap.sh"'

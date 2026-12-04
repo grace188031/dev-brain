@@ -27,9 +27,16 @@
 #      one marketplace (a plain name) under extraKnownMarketplaces, its source
 #      `github`, its repo a strict <owner/name>, its ref exactly 40 lower-case
 #      hex characters, and exactly one plugin <name>@<that marketplace> enabled
-#      (both halves a plain name). The marketplace repo must be this checkout's
-#      `origin` (https and ssh forms compared as <owner/name>): on a mismatch a
-#      WARNING names both and the run stops, unless --allow-other-marketplace.
+#      (both halves a plain name). Every enabledPlugins entry is checked, not
+#      only that one: its key a plain <plugin>@<marketplace>, its value the
+#      JSON boolean true or false, its marketplace a declared
+#      extraKnownMarketplaces name; a refusal names the key, never the value,
+#      and the recovery then says to fix .claude/settings.json first instead of
+#      printing the refused values in a command. The marketplace repo must be
+#      this checkout's `origin` (https and ssh forms compared as <owner/name>,
+#      any userinfo such as x-access-token:<token>@ stripped before the compare
+#      and before any print): on a mismatch a WARNING names both and the run
+#      stops, unless --allow-other-marketplace.
 #   2. THIS checkout's template/.github/scripts/bootstrap.sh, run with the
 #      clone as working directory (it reads the clone's .claude/guard.conf and
 #      plan_sync/board.config.json): --repo <owner/name>, then --repo
@@ -177,7 +184,11 @@ recovery() {
     show_cmd bash "$BOOT" --repo "$REPO"
     show_cmd bash "$BOOT" --repo "$REPO" --check
   fi
-  if [ "$INSTALLED" = no ]; then
+  if [ "$INSTALLED" = no ] && [ "$PIN_REFUSED" = yes ]; then
+    printf '    fix .claude/settings.json first (its pin was refused: see the message above), then install the\n'
+    printf '    plugin it pins (claude plugin install <plugin>@<marketplace> --scope project; if the plugin is not\n'
+    printf '    found in the marketplace: claude plugin marketplace add <repo>#<ref> --scope project, then the install again)\n'
+  elif [ "$INSTALLED" = no ]; then
     show_cmd claude plugin install "$PLUG" --scope project
     printf '    if it says the plugin is not found in the marketplace:\n'
     show_cmd claude plugin marketplace add "$MREPO#$REF" --scope project
@@ -198,13 +209,25 @@ closing_lines() {
   printf '  variables (gh variable set <NAME> --body <value>) and secrets the template workflows read.\n'
   printf '  %s (see the install record line of step 3).\n' "$RISK"
 }
+# strip_userinfo <url>: the URL without the userinfo of a scheme://user:secret@host form
+# (everything after `://` up to the LAST `@`: a secret may hold `@`, `/`, `?` or `#`).
+# A remote URL is passed through it before it is compared or printed anywhere.
+strip_userinfo() {
+  local u=$1 rest
+  case $u in
+    *://*@*) rest=${u#*://}; printf '%s://%s' "${u%%://*}" "${rest##*@}" ;;
+    *) printf '%s' "$u" ;;
+  esac
+}
 # origin_slug <url>: owner/name of a GitHub https or ssh remote URL, lower case; empty otherwise.
+# The userinfo (an x-access-token:<token>@ or a git@) is stripped first.
 origin_slug() {
-  local u=$1
+  local u
+  u=$(strip_userinfo "$1")
   u=${u%/}; u=${u%.git}
   case $u in
     https://github.com/*) u=${u#https://github.com/} ;;
-    ssh://git@github.com/*) u=${u#ssh://git@github.com/} ;;
+    ssh://github.com/*) u=${u#ssh://github.com/} ;;
     git@github.com:*) u=${u#git@github.com:} ;;
     *) u="" ;;
   esac
@@ -220,6 +243,10 @@ fail() {
   recovery
   exit 1
 }
+# pin_fail <message>: a refusal of the committed pin (marketplace, ref, enabledPlugins, origin).
+# The recovery then names the manual plugin step without the refused values.
+PIN_REFUSED=no
+pin_fail() { PIN_REFUSED=yes; fail "$1"; }
 step() { CUR=$1; printf '\n[%s/5] %s\n' "$1" "$2"; }
 
 step 0 "Prerequisites: tools, arguments, target directory, repository, template flag"
@@ -299,12 +326,12 @@ say "cloned at $(git rev-parse --short HEAD) on $(git rev-parse --abbrev-ref HEA
 
 # The pin, from the COMMITTED settings, each field read on its own (never joined and re-split).
 S=.claude/settings.json
-HEAD_S=$(git show "HEAD:$S" 2>/dev/null) || fail "the clone has no committed $S"
-jq -e 'type == "object"' >/dev/null 2>&1 <<< "$HEAD_S" || fail "the committed $S is not a JSON object"
+HEAD_S=$(git show "HEAD:$S" 2>/dev/null) || pin_fail "the clone has no committed $S"
+jq -e 'type == "object"' >/dev/null 2>&1 <<< "$HEAD_S" || pin_fail "the committed $S is not a JSON object"
 MKTS=$(jq -r '.extraKnownMarketplaces | if type == "object" then keys[] else empty end' <<< "$HEAD_S")
 N=$(grep -c . <<< "$MKTS")
-[ "$N" -eq 1 ] || fail "the committed $S must declare exactly one marketplace under extraKnownMarketplaces; found $N: $(tr '\n' ' ' <<< "$MKTS")"
-[[ $MKTS =~ $NAME_RE ]] || fail "the marketplace name '$MKTS' in the committed $S is not a plain name"
+[ "$N" -eq 1 ] || pin_fail "the committed $S must declare exactly one marketplace under extraKnownMarketplaces; found $N: $(tr '\n' ' ' <<< "$MKTS")"
+[[ $MKTS =~ $NAME_RE ]] || pin_fail "the marketplace name '$MKTS' in the committed $S is not a plain name"
 MKT=$MKTS
 # shellcheck disable=SC2016  # $k is a jq variable (--arg), not a shell one
 STYPE=$(settings_field '.extraKnownMarketplaces[$k].source.source' --arg k "$MKT")
@@ -312,23 +339,39 @@ STYPE=$(settings_field '.extraKnownMarketplaces[$k].source.source' --arg k "$MKT
 SREPO=$(settings_field '.extraKnownMarketplaces[$k].source.repo' --arg k "$MKT")
 # shellcheck disable=SC2016
 SREF=$(settings_field '.extraKnownMarketplaces[$k].source.ref' --arg k "$MKT")
-[ "$STYPE" = github ] || fail "marketplace $MKT: source.source is '$STYPE', not github"
-[[ $SREPO =~ $SLUG_STRICT_RE ]] || fail "marketplace $MKT: source.repo '$SREPO' is not a plain <owner/name>"
-[[ $SREF =~ $HEX_RE ]] || fail "marketplace $MKT: source.ref '$SREF' is not exactly 40 lower-case hex characters (the pin must be a release commit SHA)"
+[ "$STYPE" = github ] || pin_fail "marketplace $MKT: source.source is '$STYPE', not github"
+[[ $SREPO =~ $SLUG_STRICT_RE ]] || pin_fail "marketplace $MKT: source.repo '$SREPO' is not a plain <owner/name>"
+[[ $SREF =~ $HEX_RE ]] || pin_fail "marketplace $MKT: source.ref '$SREF' is not exactly 40 lower-case hex characters (the pin must be a release commit SHA)"
+# Every enabledPlugins entry, not only the one installed: its key a plain <plugin>@<marketplace>,
+# its value the JSON boolean true or false (never the string "true"), its marketplace a
+# declared extraKnownMarketplaces name. A refusal names the key (JSON-quoted), never the value.
+# (\A and \z: jq's `$` also matches before a final newline.)
+BADP=$(jq -r --arg re '\A[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*\z' '
+  (.extraKnownMarketplaces | keys) as $mk | .enabledPlugins
+  | if type == "object" then to_entries[] | (.key | tojson) as $k | (.key | split("@") | .[1] // "") as $m
+      | if (.key | test($re) | not) then "\($k) is not <plugin>@<marketplace> with plain names"
+        elif (.value | type) != "boolean" then "\($k) has a value that is not the JSON boolean true or false"
+        elif ([$mk[] | select(. == $m)] | length) == 0 then "\($k) names a marketplace not declared under extraKnownMarketplaces"
+        else empty end
+    elif type == "null" then empty
+    else "enabledPlugins is not an object" end' <<< "$HEAD_S" 2>/dev/null) || BADP="enabledPlugins could not be read"
+[ -z "$BADP" ] || pin_fail "the committed $S has enabledPlugins entries it refuses: $(printf '%s' "$BADP" | tr '\n' ';' | sed 's/;/; /g')"
 PLUGS=$(jq -r --arg m "@$MKT" '.enabledPlugins | if type == "object" then to_entries[] | select(.value == true) | .key | select(endswith($m)) else empty end' <<< "$HEAD_S")
 N=$(grep -c . <<< "$PLUGS")
-[ "$N" -eq 1 ] || fail "the committed $S must enable exactly one plugin from marketplace $MKT; found $N: $(tr '\n' ' ' <<< "$PLUGS")"
+[ "$N" -eq 1 ] || pin_fail "the committed $S must enable exactly one plugin from marketplace $MKT; found $N: $(tr '\n' ' ' <<< "$PLUGS")"
 if ! [[ $PLUGS =~ $PLUG_RE ]] || [ "${PLUGS#*@}" != "$MKT" ]; then
-  fail "the plugin id '$PLUGS' in the committed $S is not <name>@$MKT with plain names"
+  pin_fail "the plugin id '$PLUGS' in the committed $S is not <name>@$MKT with plain names"
 fi
 PLUG=$PLUGS; MREPO=$SREPO; REF=$SREF
 say "the clone pins $MREPO at $REF; plugin $PLUG"
 # The marketplace must be the repository this checkout is a clone of.
+# Never kept raw: an https origin can carry a token (x-access-token:<token>@github.com).
 ORIGIN_URL=$(git -C "$PLUGIN" remote get-url origin 2>/dev/null) || ORIGIN_URL=""
+ORIGIN_URL=$(strip_userinfo "$ORIGIN_URL")
 ORIGIN=$(origin_slug "$ORIGIN_URL")
 if [ -z "$ORIGIN" ] || [ "$ORIGIN" != "$(tr '[:upper:]' '[:lower:]' <<< "$MREPO")" ]; then
   say "WARNING: the clone's marketplace repo $MREPO is not this checkout's origin (${ORIGIN:-unreadable: ${ORIGIN_URL:-no origin remote}}): the plugin would be installed from a repository this script was not run from."
-  [ "$OTHER_MKT" = yes ] || fail "marketplace repo $MREPO is not this checkout's origin ${ORIGIN:-(unreadable)}; check the template's .claude/settings.json, or pass --allow-other-marketplace to go on"
+  [ "$OTHER_MKT" = yes ] || pin_fail "marketplace repo $MREPO is not this checkout's origin ${ORIGIN:-(unreadable)}; check the template's .claude/settings.json, or pass --allow-other-marketplace to go on"
   say "going on with $MREPO (--allow-other-marketplace)"
 fi
 
