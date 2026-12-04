@@ -20,8 +20,8 @@ New app:
   already covers. Against the app-template version: a failed write exits 2; no pipe into a quiet
   grep; branch names, the label, `--repo` and the tag patterns are validated; two rulesets of the
   same name stop the run; `guard.conf` is parsed with the hooks' own rules; labels compare
-  case-insensitively; and it stops rather than lower existing protection that is stricter than
-  its baseline (`--force-protection` replaces it). The stub prints an HTTP error's JSON body on
+  case-insensitively; and it stops rather than lower existing branch protection or an existing tag
+  ruleset that is stricter than its baseline (`--force-protection` replaces it). The stub prints an HTTP error's JSON body on
   stdout, as the real `gh` does, and the suite asserts that.
 - `scripts/new-app.sh <owner/name> --template <owner/name>` (plugin, not synced): creates the
   repository from a template, runs this checkout's `bootstrap.sh` and its `--check`, installs the
