@@ -163,11 +163,20 @@ done
 # LOCKED_RE does not lock it, but a project may. A project that adds
 # `^\.github/CODEOWNERS$` to its locked-re block moves the path from
 # PROJECT_NOT_LOCKED to PROJECT_LOCKED here.
+# The release configuration scripts/release/release.config.json (what the
+# plugin's release scripts tag and bump) is a project case too: the template's
+# locked-re default locks it since v0.1.7, but a keep-block default reaches new
+# consumers only, so a fixed case would turn an existing consumer red on its pin
+# bump. A consumer that adds `^scripts/release/release\.config\.json$` to its
+# own locked-re block adds the path and its neighbours to the lists below.
 # sync-brain:keep project-locked-cases
 PROJECT_LOCKED="frontend/app/tests/e2e/bypass.ts frontend/app/tests/e2e/fixtures.ts
-  frontend/app/tests/e2e/results.smoke.ts frontend/app/playwright.config.ts"
+  frontend/app/tests/e2e/results.smoke.ts frontend/app/playwright.config.ts
+  scripts/release/release.config.json"
 PROJECT_NOT_LOCKED="frontend/app/tests/unit/x.test.ts frontend/app/tests/e2ex/a.ts x/frontend/app/tests/e2e/a.ts
-  frontend/app/playwright.config.ts.bak frontend/app/vitest.config.ts .github/CODEOWNERS"
+  frontend/app/playwright.config.ts.bak frontend/app/vitest.config.ts .github/CODEOWNERS
+  scripts/release/release.config.json.bak scripts/release/release.config.example.json
+  x/scripts/release/release.config.json scripts/releasex/release.config.json scripts/release/other.json"
 # sync-brain:end project-locked-cases
 set -f # the lists are split on whitespace only, never globbed
 for p in ${PROJECT_LOCKED:-}; do

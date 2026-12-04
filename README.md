@@ -197,6 +197,18 @@ Claude Code installs a new copy of a plugin only when its version changes, and i
 every local install on the old code while CI certifies the new one. That is why a pin must be
 a release.
 
+#### Upgrading to v0.1.7 from v0.1.6
+
+- `.github/workflows/locked-core.yml`: in the `locked-re` keep block, add
+  `|^scripts/release/release\.config\.json$` to `LOCKED_RE` (the release configuration decides
+  what the release scripts tag and bump, so a PR editing it needs the review label). The sync
+  does not touch that block, so only a new consumer gets it from the template default. Add the
+  path to `.github/CODEOWNERS` too if you keep one, and in `test-detect-changes.sh`'s
+  `project-locked-cases` keep block add `scripts/release/release.config.json` to
+  `PROJECT_LOCKED` and its neighbours (for example `scripts/release/release.config.json.bak`,
+  `scripts/release/release.config.example.json`) to `PROJECT_NOT_LOCKED`; nothing turns red if
+  you skip it, the path is just not gated.
+
 #### Upgrading to v0.1.6 from v0.1.5
 
 - `backend-ci.yml`: a database is opt-in. The template defaults of two keep blocks changed:
