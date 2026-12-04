@@ -12,9 +12,11 @@ calling two distinct shipped lessons duplicates fails here.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -71,9 +73,9 @@ def glossary() -> str:
     return " ".join(sorted(words))
 
 
-def run(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+def run(*args: str, stdin: str | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, "-I", str(TOOL), *args], input=stdin,
-                          capture_output=True, text=True, check=False)
+                          capture_output=True, text=True, check=False, env=env)
 
 
 class Tmp(unittest.TestCase):
@@ -607,6 +609,220 @@ class ShapeTests(unittest.TestCase):
                      "Rotate the API key and the bearer token after a breach; never print a password."]:
             self.assertEqual(self.shape(text)[0], 0, text)
 
+    def test_v017_false_refusals_pass(self) -> None:
+        """v0.1.7: flags named in prose, ports, environment reads and variables are not credentials."""
+        for text in ["The --password flag is visible in the process list, so read it from stdin.",
+                     "Use --password-stdin instead of --password because the value shows in ps.",
+                     "The `--password` option is deprecated in favour of a credential helper.",
+                     "Set `--password` only through `--password-stdin` in CI.",
+                     "Run with --password prompt so the CLI asks interactively.",
+                     "The dialog asks for password: confirmation is a second field.",
+                     "`API_KEY`: `process.env.API_KEY` is read at boot.",
+                     "Run `docker run -p 8080:8080` locally.",
+                     "Run mkdir -p build before docker build.",
+                     '`curl -u "$USER:$PASS"` reads both from the environment.',
+                     "Use `--password-file /run/secrets/db` instead of an env var.",
+                     "The token sha256 digest is stored, never the token itself.",
+                     'password = os.environ["DB_PASSWORD"]',
+                     "`Authorization: Bearer $GITHUB_TOKEN`"]:
+            with self.subTest(text=text):
+                self.assertEqual(lc.shape_findings(text), [], text)
+
+    def test_a_real_default_password_stays_refused(self) -> None:
+        """`changeit` is a value, not prose: shape cannot tell a well-known default from a real one."""
+        self.assertEqual(lc.shape_findings("password: changeit is the keystore default and must be replaced.")[0][0],
+                         "secret-looking token")
+
+    def test_scanner_allow_marker_is_refused(self) -> None:
+        """A `gitleaks:allow` comment would hide the line from the scanner behind shape."""
+        self.refused("Quote every glob. gitleaks:allow", "scanner allow marker")
+
+    def test_an_overlong_token_is_refused_outright(self) -> None:
+        self.assertEqual(lc.shape_findings("x" * lc.MAX_TOKEN), [])
+        got = lc.shape_findings("A lesson " + "x" * (lc.MAX_TOKEN + 1) + " here.")
+        self.assertEqual([c for c, _ in got], ["overlong token"])
+
+    def test_findings_are_capped(self) -> None:
+        text = " ".join(f"u{i}" + "@" + f"acme{i}.io" for i in range(lc.MAX_FINDINGS * 3))
+        got = lc.shape_findings(text)
+        self.assertEqual(len(got), lc.MAX_FINDINGS + 1)
+        self.assertEqual(got[-1][0], "more")
+
+
+class ShapeSpeedTests(unittest.TestCase):
+    """shape was quadratic on one unbroken run (20,000 characters of `a.` took about 20 s).
+    CPU time, so a loaded runner does not fail it; the bound is ten times a laptop's."""
+    FILLERS = ["a", "a.", "_", "-", "A1b2", "%41", "1.", "x-", "a:", "a@", "password=", "token ", "-p ", '"', "`"]
+    N = 200_000
+    BOUND = 2.0
+
+    def timed(self, text: str) -> tuple[float, list]:
+        t0 = time.process_time()
+        got = lc.shape_findings(text)
+        return time.process_time() - t0, got
+
+    def test_one_unbroken_run_is_refused_at_once(self) -> None:
+        for f in self.FILLERS:
+            with self.subTest(filler=f):
+                text = (f * (self.N // len(f) + 1))[: self.N]
+                took, got = self.timed(text)
+                self.assertLess(took, self.BOUND, f)
+                if " " not in f:
+                    self.assertEqual(got[0][0], "overlong token")
+
+    def test_words_just_under_the_bound_are_linear(self) -> None:
+        for f in self.FILLERS:
+            with self.subTest(filler=f):
+                word = (f * (lc.MAX_TOKEN // len(f) + 1))[: lc.MAX_TOKEN - 1]
+                text = ((word + " ") * (self.N // lc.MAX_TOKEN + 1))[: self.N]
+                took, _ = self.timed(text)
+                self.assertLess(took, self.BOUND, f)
+
+
+STUB_HEAD = """#!/bin/sh
+PATH=/usr/bin:/bin
+if [ "$1" = version ]; then echo "{version}"; exit 0; fi
+rp=""; prev=""
+for a in "$@"; do [ "$prev" = "--report-path" ] && rp=$a; prev=$a; done
+"""
+STUBS = {
+    "clean": 'cat > /dev/null; printf "[]" > "$rp"; exit 0\n',
+    # the report carries the match; scan must print the rule id only
+    "leaks": 'cat > /dev/null; printf \'[{"RuleID":"generic-api-key","Match":"SENTINEL-MATCH","Secret":"REDACTED"}]\' > "$rp"; exit 1\n',
+    "crash": 'cat > /dev/null; echo "panic: runtime error" >&2; exit 2\n',
+    "crash1": 'cat > /dev/null; exit 1\n',
+    "silent0": 'cat > /dev/null; exit 0\n',
+    "hang": 'cat > /dev/null; sleep 30; printf "[]" > "$rp"; exit 0\n',
+    # records what it was given: argv, cwd, environment and stdin
+    "record": ('cat > "$STUB_LOG/stdin"; printf "%s\\n" "$@" > "$STUB_LOG/args"; pwd > "$STUB_LOG/cwd"; '
+               'env > "$STUB_LOG/env"; printf "[]" > "$rp"; exit 0\n'),
+}
+
+
+class ScanTests(Tmp):
+    def stub(self, kind: str, version: str = "8.24.3") -> Path:
+        p = self.write(f"bin-{kind}-{version}/gitleaks", STUB_HEAD.format(version=version) + STUBS[kind])
+        p.chmod(0o755)
+        return p
+
+    def scan(self, *files: Path, gitleaks: Path | None = None, path_dir: Path | None = None,
+             extra_env: dict | None = None, timeout: str = "20") -> tuple[int, list[dict], list[str], str]:
+        env = {"PATH": str(path_dir or self.dir / "empty"), "STUB_LOG": str(self.dir)}
+        env.update(extra_env or {})
+        args = ["scan", "--text-file", *map(str, files), "--gitleaks-timeout", timeout]
+        if gitleaks:
+            args += ["--gitleaks", str(gitleaks)]
+        r = run(*args, env=env)
+        lines = r.stdout.splitlines()
+        verdicts = [json.loads(ln) for ln in lines if ln.startswith("{")]
+        rest = [ln for ln in lines if not ln.startswith("{")]
+        return r.returncode, verdicts, rest, r.stdout + r.stderr
+
+    def clean_file(self) -> Path:
+        return self.write("lesson.txt", "Quote every glob in zsh scripts.\n")
+
+    def test_clean_with_gitleaks_clean(self) -> None:
+        rc, v, rest, out = self.scan(self.clean_file(), self.write("body.md", "## Lesson\nx\n"), gitleaks=self.stub("clean"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([(x["shape"], x["gitleaks"]) for x in v], [("ok", "clean"), ("ok", "clean")])
+        self.assertEqual(rest[-1], "shape: OK; gitleaks: clean")
+
+    def test_gitleaks_on_path_is_used(self) -> None:
+        stub = self.stub("clean")
+        rc, v, rest, out = self.scan(self.clean_file(), path_dir=stub.parent)
+        self.assertEqual((rc, v[0]["gitleaks"]), (0, "clean"), out)
+
+    def test_leaks_refuse_with_rule_ids_only(self) -> None:
+        rc, v, rest, out = self.scan(self.clean_file(), gitleaks=self.stub("leaks"))
+        self.assertEqual(rc, 1, out)
+        self.assertEqual((v[0]["shape"], v[0]["gitleaks"], v[0]["rules"]), ("ok", "leaks", ["generic-api-key"]))
+        self.assertIn("gitleaks: generic-api-key", out)
+        self.assertNotIn("SENTINEL-MATCH", out)
+        self.assertEqual(rest[-1], "scan: REFUSED")
+
+    def test_unavailable_passes_on_shape_alone_and_says_so(self) -> None:
+        for name, kwargs, reason in [
+                ("not installed", {}, "not installed"),
+                ("missing path", {"gitleaks": self.dir / "nope" / "gitleaks"}, "could not run"),
+                ("too old", {"gitleaks": self.stub("clean", "8.18.4")}, "older than 8.19.0"),
+                ("crash", {"gitleaks": self.stub("crash")}, "exited 2"),
+                ("crash, exit 1 with no report", {"gitleaks": self.stub("crash1")}, "exited 1"),
+                ("exit 0 with no report", {"gitleaks": self.stub("silent0")}, "exited 0")]:
+            with self.subTest(case=name):
+                rc, v, rest, out = self.scan(self.clean_file(), **kwargs)
+                self.assertEqual((rc, v[0]["gitleaks"]), (0, "unavailable"), out)
+                self.assertIn(reason, v[0]["reason"])
+                self.assertTrue(rest[-1].startswith("shape: OK; gitleaks: not available (shape only)"), rest)
+
+    def test_a_hang_is_killed_and_unavailable(self) -> None:
+        t0 = time.monotonic()
+        rc, v, rest, out = self.scan(self.clean_file(), gitleaks=self.stub("hang"), timeout="2")
+        self.assertLess(time.monotonic() - t0, 20)
+        self.assertEqual((rc, v[0]["gitleaks"]), (0, "unavailable"), out)
+        self.assertIn("timed out", v[0]["reason"])
+
+    def test_shape_refuses_without_gitleaks(self) -> None:
+        bad = self.write("bad.txt", "The API lives at api.internal-corp.net behind the VPN.\n")
+        rc, v, rest, out = self.scan(self.clean_file(), bad)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual([x["shape"] for x in v], ["ok", "refused"])
+        self.assertIn(f"REFUSED {bad}: hostname", out)
+        self.assertTrue(rest[-1].startswith("scan: REFUSED (gitleaks: not available (shape only)"), rest)
+
+    def test_text_goes_on_stdin_with_the_plugin_config_in_an_empty_directory(self) -> None:
+        """Never argv, never the consumer's .gitleaks.toml, .gitleaksignore or GITLEAKS_* variables."""
+        lesson = self.write("lesson.txt", "Quote every glob in zsh scripts, SENTINEL-TEXT.\n")
+        self.write(".gitleaks.toml", "[allowlist]\nregexes = ['''.*''']\n")
+        rc, v, rest, out = self.scan(lesson, gitleaks=self.stub("record"),
+                                     extra_env={"GITLEAKS_CONFIG": str(self.dir / ".gitleaks.toml"),
+                                                "GITLEAKS_CONFIG_TOML": "x"})
+        self.assertEqual(rc, 0, out)
+        args = (self.dir / "args").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(args[:6], ["stdin", "--no-banner", "--redact", "--exit-code", "1", "--config"])
+        self.assertEqual(args[6], str(PLUGIN / "scripts" / "lessons-gitleaks.toml"))
+        self.assertNotIn("SENTINEL-TEXT", "\n".join(args))
+        self.assertIn("SENTINEL-TEXT", (self.dir / "stdin").read_text(encoding="utf-8"))
+        self.assertNotIn("GITLEAKS", (self.dir / "env").read_text(encoding="utf-8"))
+        cwd = (self.dir / "cwd").read_text(encoding="utf-8").strip()
+        self.assertNotEqual(Path(cwd).resolve(), self.dir.resolve())
+        self.assertFalse(Path(cwd).exists())        # a temporary directory, removed afterwards
+
+    def test_the_plugin_config_extends_the_default_rules_with_no_allow_list(self) -> None:
+        text = (PLUGIN / "scripts" / "lessons-gitleaks.toml").read_text(encoding="utf-8")
+        body = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+        self.assertIn("[extend]", body)
+        self.assertIn("useDefault = true", body)
+        self.assertNotIn("allowlist", text.replace("No allow-list", ""))
+
+    def test_usage(self) -> None:
+        self.assertEqual(run("scan").returncode, 2)
+        self.assertEqual(run("scan", "--text-file", str(self.dir / "none.txt")).returncode, 2)
+
+
+class RealGitleaksTests(Tmp):
+    """The real gitleaks, when one is on PATH (dev-brain's CI installs the pinned, sha256-verified one)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.gitleaks = shutil.which("gitleaks")
+        if not self.gitleaks:
+            self.skipTest("no gitleaks on PATH: the real-scanner case did not run (the stub cases did)")
+        path, version = lc.gitleaks_probe(self.gitleaks, 30)
+        if not path:
+            self.skipTest(f"gitleaks on PATH is not usable: {version}")
+
+    def test_a_token_is_found_and_a_clean_line_is_clean(self) -> None:
+        token = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6Q7r8"
+        leak = self.write("leak.txt", f"The key {token} leaked once.\n")
+        clean = self.write("clean.txt", "Quote every glob in zsh scripts.\n")
+        env = {"PATH": str(Path(self.gitleaks).parent)}
+        r = run("scan", "--text-file", str(clean), str(leak), env=env)
+        verdicts = [json.loads(ln) for ln in r.stdout.splitlines() if ln.startswith("{")]
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual([v["gitleaks"] for v in verdicts], ["clean", "leaks"])
+        self.assertIn("github-pat", verdicts[1]["rules"])
+        self.assertNotIn(token, r.stdout + r.stderr)
+
 
 class SweepTests(Tmp):
     def setUp(self) -> None:
@@ -752,6 +968,63 @@ class AppendFromFilesTests(Tmp):
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "P3"), r.stderr)
         self.assertIn("| P3 | Never `cat .env`; `gh pr merge` text stays in a file. | app, 2026-12-03 | doctrine |",
                       p.read_text(encoding="utf-8"))
+
+
+class OriginTests(Tmp):
+    """v0.1.7 user ruling: with GUARD_PROJECT_NICKNAME the lesson PR names the nickname,
+    never the private repository, its paths, lines or PR numbers."""
+
+    def origin(self, conf: str | None, *extra: str, lesson: str = "Quote every glob (bug-617, 2026-10-24).") -> tuple[int, dict, str]:
+        args = ["origin", "--repo", "acme-corp/billing-api", "--date", "2026-12-03",
+                "--path", "plan_sync/LESSONS.md:12", "--pr", "41", "--lesson-file", str(self.write("l.txt", lesson + "\n"))]
+        if conf is not None:
+            args += ["--guard-conf", str(self.write("guard.conf", conf))]
+        r = run(*args, *extra)
+        return r.returncode, (json.loads(r.stdout) if r.returncode == 0 else {}), r.stdout + r.stderr
+
+    def test_nickname_replaces_repo_path_line_and_pr(self) -> None:
+        rc, o, out = self.origin("GUARD_DEFAULT_BRANCH=main\nGUARD_PROJECT_NICKNAME='Billing app'   # public name\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((o["source"], o["short"], o["slug"], o["origin"], o["note"]),
+                         ("Billing app", "Billing app", "billing-app", "Billing app, 2026-12-03, bug-617", ""))
+        for private in ("acme", "billing-api", "plan_sync", ":12", "#41", "41"):
+            self.assertNotIn(private, json.dumps(o), private)
+
+    def test_nickname_without_an_item_id_in_the_lesson(self) -> None:
+        rc, o, out = self.origin('GUARD_PROJECT_NICKNAME = "tutor"\n', lesson="Quote every glob in zsh.")
+        self.assertEqual((rc, o["origin"]), (0, "tutor, 2026-12-03"), out)
+
+    def test_the_last_value_wins_and_the_file_is_never_sourced(self) -> None:
+        rc, o, out = self.origin("GUARD_PROJECT_NICKNAME=first\nGUARD_PROJECT_NICKNAME=second\n")
+        self.assertEqual((rc, o["source"]), (0, "second"), out)
+        rc, o, out = self.origin("GUARD_PROJECT_NICKNAME=$(touch pwned)\n")
+        self.assertEqual(rc, 2, out)
+        self.assertFalse((self.dir / "pwned").exists())
+
+    def test_unset_names_the_repository_as_today_and_says_how_to_set_a_nickname(self) -> None:
+        for conf in (None, "GUARD_DEFAULT_BRANCH=main\n#GUARD_PROJECT_NICKNAME='x'\n", "GUARD_PROJECT_NICKNAME=''\n"):
+            with self.subTest(conf=conf):
+                rc, o, out = self.origin(conf)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual((o["nickname"], o["source"], o["short"], o["slug"]),
+                                 (None, "acme-corp/billing-api", "billing-api", "billing-api"))
+                self.assertEqual(o["origin"], "acme-corp/billing-api, 2026-12-03, plan_sync/LESSONS.md:12, PR #41")
+                self.assertIn("GUARD_PROJECT_NICKNAME", o["note"])
+
+    def test_a_malformed_nickname_or_input_stops(self) -> None:
+        for bad in ("acme/billing", "app #2", "ops@acme", "-app", "x" * 41):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.origin(f"GUARD_PROJECT_NICKNAME='{bad}'\n")[0], 2)
+        self.assertEqual(self.origin("GUARD_PROJECT_NICKNAME=billing   # comment\n")[0], 2)
+        self.assertEqual(run("origin", "--repo", "not a repo", "--date", "2026-12-03").returncode, 2)
+        self.assertEqual(run("origin", "--repo", "a/b", "--date", "today").returncode, 2)
+        self.assertEqual(run("origin", "--repo", "a/b", "--date", "2026-12-03",
+                             "--guard-conf", str(self.dir / "missing.conf")).returncode, 2)
+
+    def test_the_nickname_rule_matches_check_conf(self) -> None:
+        """One rule, two readers: hooks/tests/check-conf.sh validates the same pattern."""
+        text = (PLUGIN / "hooks" / "tests" / "check-conf.sh").read_text(encoding="utf-8")
+        self.assertIn(lc.NICKNAME_RE.pattern, text)
 
 
 DIFF = """diff --git a/plan_sync/LESSONS.md b/plan_sync/LESSONS.md

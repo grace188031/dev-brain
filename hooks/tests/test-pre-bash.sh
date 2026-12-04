@@ -499,7 +499,7 @@ expect_bash deny  "no guard.conf: no release tag pattern, so no push from main a
 expect_bash allow "no guard.conf: feature PR against main (no integration branch)"    "gh pr create --base main --title t --body b" "$N"
 
 echo "## /dev-brain:promote-lesson: a throwaway dev-brain clone nested in the consumer checkout"
-# The automatic lesson PR (/dev-brain:save Step 11a) clones dev-brain under the consumer's
+# The lesson PR (/dev-brain:save Step 11a or by hand, after the user's yes) clones dev-brain under the consumer's
 # top level, pushes a lesson/... branch with git -C, and opens the PR with the Bash call's
 # working directory INSIDE the clone: the hook judges that cwd, and the clone has no guard.conf.
 LC=$(mkrepo lesson/app-2026-12-03-quote-globs none)
