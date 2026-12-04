@@ -5,8 +5,11 @@
 #   check-health-ready.sh <http status> <body file>
 #
 # Env: HEALTH_CHECK_KEYS, the comma-separated `checks` keys the route may
-# report (default "database", also when the variable is empty); backend-ci.yml sets it inside its
-# `readiness-health` keep block. Any other key fails the shape check.
+# report; backend-ci.yml sets it inside its `readiness-health` keep block
+# (for example `database` for an app with one). Any other key fails the shape
+# check. Empty or unset (the default since v0.1.6) means no keys: the route
+# still has to answer HTTP 200 with `status == "ready"`, and its `checks`
+# object, if any, must be empty. There is no fallback key list.
 #
 # Exit 0 = ready: HTTP 200, JSON, `status == "ready"`, and the body carries
 #          only the known keys with boolean/number values, so it cannot hold a
@@ -18,7 +21,7 @@ set -uo pipefail
 
 CODE="${1:?usage: check-health-ready.sh <http status> <body file>}"
 BODY="${2:?usage: check-health-ready.sh <http status> <body file>}"
-KEYS="${HEALTH_CHECK_KEYS:-database}"
+KEYS="${HEALTH_CHECK_KEYS-}"
 
 if [ "$CODE" != "200" ]; then
   echo "::error::readiness route returned HTTP $CODE (want 200)."

@@ -201,7 +201,7 @@ jobs:
       # sync-brain:end spacy-model
 
       # ── Gates ──────────────────────────────────────────────────────────────
-      # bug-580: `Mypy type check` used to sit in front of `Pytest (SQLite)` and
+      # bug-580: `Mypy type check` used to sit in front of `Pytest` and
       # exit 1 on a known 16-error baseline, so GitHub marked pytest `skipped` on
       # every run the workflow had ever had — the backend had no automated test
       # evidence at all. Every gate below therefore runs with `if: always()` and
@@ -322,7 +322,7 @@ jobs:
       # endpoints pointed at an unroutable host by an autouse fixture in
       # tests/conftest.py. To run the live set on purpose, from the component
       # directory: uv run --no-sync pytest -q -m network
-      - name: Pytest (SQLite)
+      - name: Pytest
         id: pytest
         if: ${{ always() && steps.install.outcome == 'success' }}
         # sync-brain:keep pytest
@@ -331,10 +331,11 @@ jobs:
         # only what conftest does NOT set (origin project bug-580: AUTH_SECRET and
         # INTERNAL_API_KEY were exported here, the admin header never matched
         # conftest's literal, nine cases failed 401-vs-422). Placeholders
-        # only, never real values.
+        # only, never real values. A database is opt-in: an app with one
+        # adds its test URL here, for example
+        #   DATABASE_URL: 'sqlite+aiosqlite:///test.db'
         run: uv run --no-sync pytest -q -m "not network"
         env:
-          DATABASE_URL: 'sqlite+aiosqlite:///test.db'
           APP_API_KEY: ci-placeholder-api-key-at-least-32-characters-long
         # sync-brain:end pytest
 
@@ -419,9 +420,12 @@ jobs:
       # sync-brain:keep readiness-health
       # The API's readiness route and the `checks` keys it may report
       # (check-health-ready.sh rejects any other key, so the body can never
-      # carry a hostname or a connection string).
+      # carry a hostname or a connection string). Empty: the route must
+      # answer HTTP 200 with `status: ready` and no checks. An app with a
+      # database lists its key, for example
+      #   HEALTH_CHECK_KEYS: database
       HEALTH_PATH: /health/ready
-      HEALTH_CHECK_KEYS: database
+      HEALTH_CHECK_KEYS: ''
       # sync-brain:end readiness-health
     steps:
       - name: Checkout repository

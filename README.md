@@ -197,6 +197,17 @@ Claude Code installs a new copy of a plugin only when its version changes, and i
 every local install on the old code while CI certifies the new one. That is why a pin must be
 a release.
 
+#### Upgrading to v0.1.6 from v0.1.5
+
+- `backend-ci.yml`: a database is opt-in. The template defaults of two keep blocks changed:
+  `readiness-health` now has `HEALTH_CHECK_KEYS: ''` (v0.1.5: `database`) and the `pytest`
+  step's `env:` no longer exports `DATABASE_URL`. The sync keeps your blocks as they are, so an
+  existing consumer sees no change in them. Only the fixed line of `check-health-ready.sh`
+  changed: an empty or unset `HEALTH_CHECK_KEYS` no longer falls back to `database`, it allows
+  no `checks` key at all (HTTP 200 and `status: ready` are still required). If your
+  `readiness-health` block sets `HEALTH_CHECK_KEYS` empty, or leaves it out, while your route
+  reports a `database` check, set `HEALTH_CHECK_KEYS: database` in that block in the pin-bump PR.
+
 #### Upgrading to v0.1.5 from v0.1.4
 
 - `.claude/guard.conf`: add `DEV_BRAIN_VERSION=0.1.5`.
@@ -376,6 +387,13 @@ to verify. The steps below say what it sets.
    | `VERCEL_TEAM_SLUG` | `preview-smoke.yml` (the hosting console's team) | Preview Smoke not configured (warning), nothing sent |
    | `PREVIEW_CUSTOM_HOST` | `preview-smoke.yml` | no custom preview host |
    | any `SMOKE_<NAME>` the project adds to the `smoke-env` keep block | `preview-smoke.yml` | the spec that needs it should skip |
+
+   The readiness job needs the route (`HEALTH_PATH`, default `/health/ready`) to answer HTTP
+   200 with `status: ready`. The `checks` keys it may report are `HEALTH_CHECK_KEYS` in
+   `backend-ci.yml`'s `readiness-health` keep block, empty by default (no checks, no database
+   assumed); an app with a database sets `HEALTH_CHECK_KEYS: database` there, and adds its test
+   database URL (for example `DATABASE_URL: 'sqlite+aiosqlite:///test.db'`) to the `pytest` keep
+   block's `env:`, which has no database by default either.
 
    Set one with `gh variable set <NAME> --body <value>`. `preview-smoke.yml` also reads one
    optional secret, `VERCEL_AUTOMATION_BYPASS_SECRET`; without it the smoke does not run
