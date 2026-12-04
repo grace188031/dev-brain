@@ -1,0 +1,67 @@
+name: Lessons Sweep
+
+# Shipped by the dev-brain plugin (template/.github/workflows/lessons-sweep.yml)
+# and refreshed by scripts/ci/sync-brain.sh. Everything between a
+# `# sync-brain:keep <name>` and its `# sync-brain:end <name>` is this
+# project's own and survives a refresh.
+#
+# Once a week, list this repository's template-grade lessons that have not
+# reached dev-brain (neither a row of its skills/lessons/LESSONS.md on main nor
+# an open dev-brain lesson PR) and keep ONE issue, "Lessons not yet in
+# dev-brain", up to date; close it when the sweep is clean. /dev-brain:save
+# Step 11a sends each lesson after its PR merges; this catches what it missed
+# (no network, more than three lines in one PR, a merge outside save).
+# All the logic is in .github/scripts/lessons-sweep.sh (self-test:
+# .github/scripts/tests/test-lessons-sweep.sh).
+#
+# NOT a required check, and never one: no pull_request trigger, so it draws no
+# row on a PR. Scheduled workflows run from the default branch's copy of this
+# file, so it starts once a release carries it to main.
+# No token beyond this repository's own GITHUB_TOKEN (issues: write, for the one
+# issue): dev-brain is public, so the pinned plugin and dev-brain's main come
+# from `plan-lint-ci.sh fetch` without one, and its open PRs from one
+# unauthenticated API call. Lesson lines and PR text are passed to gh only as
+# files, never through a workflow expression.
+on:
+  schedule:
+    # sync-brain:keep sweep-schedule
+    # Mondays 06:17 UTC; any weekly time works.
+    - cron: '17 6 * * 1'
+    # sync-brain:end sweep-schedule
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: lessons-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    name: Lessons sweep
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The same fetch every dev-brain job uses: the pinned commit, verified, plus
+      # dev-brain's main (for the provenance check), which the sweep reads
+      # LESSONS.md from. A failure here is "could not run" in the next step.
+      - name: Fetch the pinned dev-brain plugin
+        id: fetch
+        continue-on-error: true
+        run: bash .github/scripts/plan-lint-ci.sh fetch
+
+      - name: Sweep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # sync-brain:keep sweep-files
+          # This project's template-grade lessons file(s), space-separated.
+          LESSONS_FILES: plan_sync/LESSONS.md
+          # sync-brain:end sweep-files
+        run: bash .github/scripts/lessons-sweep.sh
