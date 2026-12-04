@@ -103,6 +103,24 @@ check "check-conf rejects a GUARD_REVIEW_LABEL with whitespace" '[ "$RC" -eq 1 ]
 conf_set "$K" GUARD_REVIEW_LABEL 'security-reviewed'
 OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
 check "check-conf accepts a one-word GUARD_REVIEW_LABEL" '[ "$RC" -eq 0 ]' "rc=$RC: $OUT"
+# GUARD_PROJECT_NICKNAME (optional): the name a public lesson PR gives this project instead of
+# owner/name, so a short plain name: no /, # or @ (a repo path, an issue ref, a mention).
+check "the example documents GUARD_PROJECT_NICKNAME, commented out" 'grep -qE "^#[[:space:]]*GUARD_PROJECT_NICKNAME=" "$PLUGIN/hooks/guard.conf.example" && ! grep -qE "^GUARD_PROJECT_NICKNAME=" "$PLUGIN/hooks/guard.conf.example"'
+for good in 'billing app' 'app-2_v1.0' 'Tutor'; do
+  conf_set "$K" GUARD_PROJECT_NICKNAME "$good"
+  OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+  check "check-conf accepts GUARD_PROJECT_NICKNAME='$good'" '[ "$RC" -eq 0 ]' "rc=$RC: $OUT"
+done
+for bad in 'acme/billing' 'app #2' 'ops@acme' '-app' 'a name that is far too long to be a short nickname' 'app:1'; do
+  conf_set "$K" GUARD_PROJECT_NICKNAME "$bad"
+  OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+  check "check-conf rejects GUARD_PROJECT_NICKNAME='$bad'" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "GUARD_PROJECT_NICKNAME"' "rc=$RC: $OUT"
+done
+conf_del "$K" GUARD_PROJECT_NICKNAME
+printf 'GUARD_PROJECT_NICKNAME=billing   # a trailing comment on an unquoted value\n' >> "$K/.claude/guard.conf"
+OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+check "check-conf rejects an unquoted GUARD_PROJECT_NICKNAME with a trailing comment" '[ "$RC" -eq 1 ] && printf "%s" "$OUT" | grep -q "GUARD_PROJECT_NICKNAME"' "rc=$RC: $OUT"
+conf_del "$K" GUARD_PROJECT_NICKNAME
 ( . "$HOOKS/lib/guard.sh"; guard_load_conf "$K"; printf '%s\n' "$GUARD_LOCKED_TEXT_ERE" ) > "$TMPROOT/dirs.ere" 2>"$TMPROOT/dirs.err"
 check "the derived command ERE compiles"           'printf "" | grep -qE -- "$(cat "$TMPROOT/dirs.ere")"; [ $? -ne 2 ] && [ ! -s "$TMPROOT/dirs.err" ]'
 

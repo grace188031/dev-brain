@@ -970,6 +970,63 @@ class AppendFromFilesTests(Tmp):
                       p.read_text(encoding="utf-8"))
 
 
+class OriginTests(Tmp):
+    """v0.1.7 user ruling: with GUARD_PROJECT_NICKNAME the lesson PR names the nickname,
+    never the private repository, its paths, lines or PR numbers."""
+
+    def origin(self, conf: str | None, *extra: str, lesson: str = "Quote every glob (bug-617, 2026-10-24).") -> tuple[int, dict, str]:
+        args = ["origin", "--repo", "acme-corp/billing-api", "--date", "2026-12-03",
+                "--path", "plan_sync/LESSONS.md:12", "--pr", "41", "--lesson-file", str(self.write("l.txt", lesson + "\n"))]
+        if conf is not None:
+            args += ["--guard-conf", str(self.write("guard.conf", conf))]
+        r = run(*args, *extra)
+        return r.returncode, (json.loads(r.stdout) if r.returncode == 0 else {}), r.stdout + r.stderr
+
+    def test_nickname_replaces_repo_path_line_and_pr(self) -> None:
+        rc, o, out = self.origin("GUARD_DEFAULT_BRANCH=main\nGUARD_PROJECT_NICKNAME='Billing app'   # public name\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((o["source"], o["short"], o["slug"], o["origin"], o["note"]),
+                         ("Billing app", "Billing app", "billing-app", "Billing app, 2026-12-03, bug-617", ""))
+        for private in ("acme", "billing-api", "plan_sync", ":12", "#41", "41"):
+            self.assertNotIn(private, json.dumps(o), private)
+
+    def test_nickname_without_an_item_id_in_the_lesson(self) -> None:
+        rc, o, out = self.origin('GUARD_PROJECT_NICKNAME = "tutor"\n', lesson="Quote every glob in zsh.")
+        self.assertEqual((rc, o["origin"]), (0, "tutor, 2026-12-03"), out)
+
+    def test_the_last_value_wins_and_the_file_is_never_sourced(self) -> None:
+        rc, o, out = self.origin("GUARD_PROJECT_NICKNAME=first\nGUARD_PROJECT_NICKNAME=second\n")
+        self.assertEqual((rc, o["source"]), (0, "second"), out)
+        rc, o, out = self.origin("GUARD_PROJECT_NICKNAME=$(touch pwned)\n")
+        self.assertEqual(rc, 2, out)
+        self.assertFalse((self.dir / "pwned").exists())
+
+    def test_unset_names_the_repository_as_today_and_says_how_to_set_a_nickname(self) -> None:
+        for conf in (None, "GUARD_DEFAULT_BRANCH=main\n#GUARD_PROJECT_NICKNAME='x'\n", "GUARD_PROJECT_NICKNAME=''\n"):
+            with self.subTest(conf=conf):
+                rc, o, out = self.origin(conf)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual((o["nickname"], o["source"], o["short"], o["slug"]),
+                                 (None, "acme-corp/billing-api", "billing-api", "billing-api"))
+                self.assertEqual(o["origin"], "acme-corp/billing-api, 2026-12-03, plan_sync/LESSONS.md:12, PR #41")
+                self.assertIn("GUARD_PROJECT_NICKNAME", o["note"])
+
+    def test_a_malformed_nickname_or_input_stops(self) -> None:
+        for bad in ("acme/billing", "app #2", "ops@acme", "-app", "x" * 41):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.origin(f"GUARD_PROJECT_NICKNAME='{bad}'\n")[0], 2)
+        self.assertEqual(self.origin("GUARD_PROJECT_NICKNAME=billing   # comment\n")[0], 2)
+        self.assertEqual(run("origin", "--repo", "not a repo", "--date", "2026-12-03").returncode, 2)
+        self.assertEqual(run("origin", "--repo", "a/b", "--date", "today").returncode, 2)
+        self.assertEqual(run("origin", "--repo", "a/b", "--date", "2026-12-03",
+                             "--guard-conf", str(self.dir / "missing.conf")).returncode, 2)
+
+    def test_the_nickname_rule_matches_check_conf(self) -> None:
+        """One rule, two readers: hooks/tests/check-conf.sh validates the same pattern."""
+        text = (PLUGIN / "hooks" / "tests" / "check-conf.sh").read_text(encoding="utf-8")
+        self.assertIn(lc.NICKNAME_RE.pattern, text)
+
+
 DIFF = """diff --git a/plan_sync/LESSONS.md b/plan_sync/LESSONS.md
 index 1111111..2222222 100644
 --- a/plan_sync/LESSONS.md

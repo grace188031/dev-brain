@@ -529,6 +529,18 @@ present "and the scan call's last line, verbatim" "$PROMOTE"
 present '(`shape: OK; gitleaks: clean`, or `shape: OK; gitleaks: not available (shape only): <reason>`),' "$PROMOTE"
 present 'followed by "(a pattern filter, not a guarantee)"' "$PROMOTE"
 present 'never this repo'"'"'s allow-list' "$PROMOTE"
+# v0.1.7 user ruling: a lesson PR names a project nickname, not the private repository, when the
+# committed guard.conf sets one; the script builds the origin, and without a nickname the
+# confirmation says the repository is named.
+present 'lessons_check.py origin --repo <source repo> --date <date>' "$PROMOTE"
+present 'never the working tree, and is read by the script, never sourced' "$PROMOTE"
+present 'branch name carry the nickname: no `owner/name`, file path, line or PR number of this repo.' "$PROMOTE"
+present 'the `note` line of `<S>/origin.json`' "$PROMOTE"
+present 'Source: <origin>. Promoted by /dev-brain:promote-lesson.' "$PROMOTE"
+present '--title "docs(lessons): promote <id> from <short>"' "$PROMOTE"
+absent_in 'there is no setting for a nickname' "$PROMOTE"
+absent_in 'there is no nickname setting' "$PLUGIN/README.md"
+present 'GUARD_PROJECT_NICKNAME' "$PLUGIN/skills/lessons/SKILL.md"
 present "it never publishes unattended: the lesson PR needs the user's yes"
 # the confirmation text comes before the commit and the push in the file
 conf=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)

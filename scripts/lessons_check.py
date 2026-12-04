@@ -49,6 +49,16 @@ could get wrong, so none of them depends on the model noticing:
           on stdout, JSON to --json. Exit 0 nothing missed, 1 some missed,
           2 error. A missing project file is "no project lessons file" (exit 0:
           a new app has none).
+  origin  --repo OWNER/NAME --date D [--guard-conf F] [--path P:L] [--pr N] [--lesson-file F]
+          What a lesson PR says about its source, as JSON {nickname, source,
+          short, slug, origin, note}. With GUARD_PROJECT_NICKNAME in F (the
+          committed guard.conf, parsed like hooks/lib/guard.sh guard_conf_all,
+          never sourced): source, short and slug are the nickname's, and origin
+          is `<nickname>, <date>` plus a story or bug id the lesson line itself
+          carries; no path, line or PR number. Without it: source is owner/name,
+          short the repository name, and origin
+          `owner/name, date[, path:line][, PR #n]`, with a one-line note on how
+          to set a nickname. Exit 2 on a malformed nickname, repo or date.
   append  --lessons LESSONS.md --prefix P --lesson T|--lesson-file F --origin O --prevents R|--prevents-file F
           Append one row to the section whose ids carry prefix P, with the next
           id never used in the file (an id named anywhere in it, prose
@@ -1066,6 +1076,66 @@ def _one_of(value: str | None, path: str | None, what: str) -> str:
     return value if value is not None else read_text(Path(path)).rstrip("\n")
 
 
+# ── origin: what a lesson PR says about where the lesson came from ───────────
+# The project's nickname, when its committed .claude/guard.conf sets one, replaces
+# the repository's owner/name everywhere a lesson PR names its source, and the
+# origin then carries no path, line or PR number of the private repository (user
+# ruling, v0.1.7). guard.conf is parsed with guard_conf_all's rules (hooks/lib/guard.sh),
+# never sourced: KEY=value, optional spaces around `=`, one pair of quotes stripped
+# (a comment may follow a quoted value), trailing spaces stripped, the last line wins.
+NICKNAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
+REPO_RE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
+ITEM_ID_RE = re.compile(r"\b(?:story|bug)-\d+(?:-\d+)*[a-z]?\b", re.I)
+
+
+def guard_conf_value(text: str, key: str) -> str:
+    value = ""
+    for line in text.splitlines():
+        m = re.match(rf"\s*{re.escape(key)}\s*=\s*(.*)$", line)
+        if not m:
+            continue
+        v = m.group(1)
+        q = re.match(r"'(.*)'\s*(#.*)?$", v) or re.match(r'"(.*)"\s*(#.*)?$', v)
+        if q:
+            v = q.group(1)
+        value = v.rstrip()
+    return value
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", text.lower())).strip("-")
+
+
+def lesson_origin(repo: str, date: str, nickname: str, path: str | None, pr: int | None, lesson: str) -> dict:
+    """{nickname, source, short, slug, origin, note}: source names the project in the commit
+    message, short in the PR title, slug in the branch name; origin is the LESSONS.md origin
+    cell and the PR body's ## Source line. With a nickname all four are the nickname's."""
+    if not REPO_RE.fullmatch(repo):
+        raise ParseError(f"--repo must be owner/name (got {repo!r})")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        raise ParseError(f"--date must be YYYY-MM-DD (got {date!r})")
+    if nickname:
+        if not NICKNAME_RE.fullmatch(nickname):
+            raise ParseError("GUARD_PROJECT_NICKNAME must be a short plain name: letters, digits, space, - _ . "
+                             "(no / # @), starting with a letter or digit, at most 40 characters")
+        item = ITEM_ID_RE.search(lesson)
+        origin = f"{nickname}, {date}" + (f", {item.group(0)}" if item else "")
+        return {"nickname": nickname, "source": nickname, "short": nickname, "slug": _slug(nickname),
+                "origin": origin, "note": ""}
+    parts = [repo, date] + ([path] if path else []) + ([f"PR #{pr}"] if pr else [])
+    return {"nickname": None, "source": repo, "short": repo.split("/", 1)[1], "slug": _slug(repo.split("/", 1)[1]),
+            "origin": ", ".join(parts),
+            "note": f"The origin names this repository ({repo}); to name a project nickname instead, set "
+                    "GUARD_PROJECT_NICKNAME in .claude/guard.conf (a normal PR)."}
+
+
+def cmd_origin(args: argparse.Namespace) -> int:
+    nickname = guard_conf_value(read_text(Path(args.guard_conf)), "GUARD_PROJECT_NICKNAME") if args.guard_conf else ""
+    lesson = read_text(Path(args.lesson_file)) if args.lesson_file else ""
+    print(json.dumps(lesson_origin(args.repo, args.date, nickname, args.path, args.pr, lesson), indent=2))
+    return 0
+
+
 def cmd_append(args: argparse.Namespace) -> int:
     lesson = _one_of(args.lesson, args.lesson_file, "lesson")
     prevents = _one_of(args.prevents, args.prevents_file, "prevents")
@@ -1185,6 +1255,13 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--lessons", required=True)
     w.add_argument("--open-prs-json")
     w.add_argument("--json")
+    o = sub.add_parser("origin")
+    o.add_argument("--repo", required=True)
+    o.add_argument("--date", required=True)
+    o.add_argument("--guard-conf", help="the committed .claude/guard.conf of the default branch, when it has one")
+    o.add_argument("--path", help="path:line of the lesson (named only when no nickname is set)")
+    o.add_argument("--pr", type=int, help="the merged PR's number (named only when no nickname is set)")
+    o.add_argument("--lesson-file")
     a = sub.add_parser("append")
     a.add_argument("--lessons", required=True)
     a.add_argument("--prefix", required=True)
@@ -1200,7 +1277,7 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--allow-empty", action="store_true")
     args = ap.parse_args(argv)
     try:
-        return {"shape": cmd_shape, "scan": cmd_scan, "dedupe": cmd_dedupe, "sweep": cmd_sweep, "append": cmd_append,
+        return {"shape": cmd_shape, "scan": cmd_scan, "origin": cmd_origin, "dedupe": cmd_dedupe, "sweep": cmd_sweep, "append": cmd_append,
                 "added-lines": cmd_added}[args.cmd](args)
     except ParseError as exc:
         print(f"lessons_check.py: {exc}", file=sys.stderr)
