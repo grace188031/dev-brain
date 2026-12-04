@@ -1,0 +1,16 @@
+# A KNOWN-BAD workflow, kept OUTSIDE .github/workflows/ so GitHub never runs it.
+# The zizmor job of .github/workflows/ci.yml scans it and requires zizmor to
+# report a template-injection finding (exit 11-14): a zizmor that is
+# mis-invoked, scans nothing or stops auditing turns that job red instead of
+# passing silently. Do not fix it.
+name: zizmor bad fixture
+on:
+  pull_request_target:
+permissions:
+  contents: read
+jobs:
+  echo-title:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Untrusted PR title expanded inside run (template injection)
+        run: echo "${{ github.event.pull_request.title }}"

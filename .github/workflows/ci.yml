@@ -3,7 +3,7 @@ name: CI
 # The plugin's own gates, required on main: the hook self-tests, the Python
 # tools' and release scripts' tests plus plan_lint on the fixture consumer, the sync-brain, new-app and
 # template CI-script self-tests, the command pins, the generalisation
-# contract, shellcheck and the manifest checks. No secret and no token: every
+# contract, shellcheck, zizmor on the workflows and the manifest checks. No secret and no token: every
 # job reads only its own checkout.
 on:
   pull_request:
@@ -128,6 +128,55 @@ jobs:
       # `gh api ... || true` substitution are findings.
       - name: lint-shell
         run: bash template/.github/scripts/lint-shell.sh
+
+  # zizmor (docs.zizmor.sh), the static analyzer for GitHub Actions workflows,
+  # over this repository's workflows AND template/.github/workflows/ (what
+  # every consumer runs after sync-brain, so this scan covers them). Pinned
+  # with hashes in .github/requirements-ci.txt (Dependabot: pip, /.github).
+  # OFFLINE (--offline, and no token in the environment): the four online-only
+  # audits (impostor-commit, ref-confusion, known-vulnerable-actions,
+  # stale-action-refs) do not run; every other audit does. Default persona
+  # ("regular"): any finding exits 11-14 and fails the job. An accepted finding
+  # carries `# zizmor: ignore[<audit>] <reason>` on its own line, never a
+  # blanket ignore or a disabled audit.
+  zizmor:
+    name: zizmor (workflow security)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install zizmor (exact pin, hash-checked)
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary :all: -r .github/requirements-ci.txt
+          zizmor --version
+      - name: zizmor on .github/workflows/ and template/.github/workflows/ (offline)
+        run: |
+          set -uo pipefail
+          zizmor --offline .github/workflows template/.github/workflows
+      # The gate cannot rot: a known-bad workflow (outside .github/workflows/,
+      # so GitHub never runs it) must give a template-injection finding. A
+      # zizmor that scans nothing (exit 3), errors (1/2) or stops flagging it
+      # turns this step red.
+      - name: Self-check (the known-bad fixture must be flagged)
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/zizmor-bad.json"
+          zizmor --offline --format=json scripts/ci/tests/fixtures/zizmor-bad.yml > "$OUT"
+          rc=$?
+          echo "zizmor exit on the bad fixture: $rc"
+          if [ "$rc" -lt 11 ] || [ "$rc" -gt 14 ]; then
+            echo "::error::zizmor did not report findings on scripts/ci/tests/fixtures/zizmor-bad.yml (exit $rc; findings are 11-14)."; exit 1
+          fi
+          python3 -c 'import json,sys; ids={f["ident"] for f in json.load(open(sys.argv[1]))}; print("audits:", sorted(ids)); sys.exit(0 if "template-injection" in ids else 1)' "$OUT" \
+            || { echo "::error::zizmor ran but did not flag the fixture's template injection."; exit 1; }
 
   manifest:
     name: Plugin manifest
