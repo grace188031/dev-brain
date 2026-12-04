@@ -167,7 +167,14 @@ jobs:
           #    repository with its own fixture guard.conf; needs jq and
           #    python3, both on ubuntu runners). A fixed line, as above.
           bash .github/scripts/tests/test-bootstrap.sh || rc=1
-          # 5. This project's own extra self-tests, last.
+          # 5. The synced shell lint over every tracked shell script of this
+          #    repository (a pipe into a quiet grep under pipefail, a
+          #    `gh api ... || true` substitution), and its self-test. Fixed
+          #    lines, as above; a deliberate use carries
+          #    `# lint-shell: ok <reason>` on the same line.
+          bash .github/scripts/tests/test-lint-shell.sh || rc=1
+          bash .github/scripts/lint-shell.sh || rc=1
+          # 6. This project's own extra self-tests, last.
           # sync-brain:keep guard-tests
           # For example a project test of its own guard script:
           #   bash scripts/ci/tests/test-my-guard.sh || rc=1

@@ -296,7 +296,7 @@ fi
 # ── session mode: warns, never blocks ──
 unload
 out=$(prompt_in '' | bash "$SCRIPT" session 2>&1); rc=$?
-if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'NOT loaded'; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: session warns without marker (exit $rc)"; fi
+if [ "$rc" = 0 ] && grep -q 'NOT loaded' <<< "$out"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: session warns without marker (exit $rc)"; fi
 loaded s1
 out=$(prompt_in '' | bash "$SCRIPT" session 2>&1); rc=$?
 if [ "$rc" = 0 ] && [ -z "$out" ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: session silent with marker (exit $rc)"; fi

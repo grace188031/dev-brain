@@ -81,7 +81,8 @@ jobs:
           for t in scripts/ci/tests/test-sync-brain.sh scripts/ci/tests/autopilot-pins.sh scripts/ci/tests/test-literals.sh \
                    template/.github/scripts/test-detect-changes.sh template/.github/scripts/test-pr-body-check.sh \
                    template/.github/scripts/tests/test-check-health-ready.sh template/.github/scripts/tests/test-preview-smoke-guard.sh \
-                   template/.github/scripts/tests/test-plan-lint-ci.sh template/.github/scripts/tests/test-bootstrap.sh; do
+                   template/.github/scripts/tests/test-plan-lint-ci.sh template/.github/scripts/tests/test-bootstrap.sh \
+                   template/.github/scripts/tests/test-lint-shell.sh; do
             echo "== $t"
             bash "$t" || { echo "::error::$t failed"; rc=1; }
           done
@@ -122,6 +123,11 @@ jobs:
           shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh \
             template/.github/scripts/*.sh template/.github/scripts/tests/*.sh \
             template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
+      # The synced shell lint, run on this whole repository (every tracked
+      # shell script): a pipe into a quiet grep under pipefail and a
+      # `gh api ... || true` substitution are findings.
+      - name: lint-shell
+        run: bash template/.github/scripts/lint-shell.sh
 
   manifest:
     name: Plugin manifest
