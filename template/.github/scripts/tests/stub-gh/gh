@@ -13,6 +13,9 @@ Knobs:
   STUB_FAIL_LABEL_LIST=1  `gh label list` answers HTTP 500
   STUB_BIG_404=1          a 404 body is pretty-printed, "status" first, then ~300 KB more
   STUB_SHA_SUFFIX=<text>  appended (after a newline) to a branch's --jq output
+  STUB_REPO_VIEW=<o/n>    what `gh repo view --json nameWithOwner` resolves (default o/app)
+The stored protection is returned as stored, so a test can seed stricter settings
+(review counts, code owners, restrictions, signatures, ...) for a GET to read.
 Every call is appended to $STUB_STATE.log. Never reaches the network.
 """
 import json
@@ -72,6 +75,9 @@ def write_fails(what):
 
 
 jq = opt("--jq")
+if args[:2] == ["repo", "view"]:
+    out({"nameWithOwner": os.environ.get("STUB_REPO_VIEW", "o/app")}, jq)
+    sys.exit(0)
 if args and args[0] == "label":
     if args[1] == "list":
         if os.environ.get("STUB_FAIL_LABEL_LIST"):
@@ -94,9 +100,9 @@ if args and args[0] == "label":
             name = rest[0]
         if write_fails("label create " + name):
             http_error(500, "Server Error")
-        if name in st["labels"]:
-            sys.stderr.write("label already exists\n")
-            sys.exit(1)
+        # GitHub label names are case-insensitive: a case variant is the same label.
+        if name.lower() in [n.lower() for n in st["labels"]]:
+            http_error(422, "Validation Failed: label already_exists")
         st["labels"].append(name)
         save()
         sys.exit(0)
@@ -123,7 +129,12 @@ if parts == []:
     out(st["repo"], jq)
     sys.exit(0)
 if parts[0] == "branches":
-    b = parts[1]
+    # The real REST path carries a branch name with `/` as is:
+    # branches/<a/b> and branches/<a/b>/protection.
+    if len(parts) > 2 and parts[-1] == "protection":
+        b, parts = "/".join(parts[1:-1]), ["branches", "_", "protection"]
+    else:
+        b, parts = "/".join(parts[1:]), ["branches", "_"]
     if len(parts) == 2:
         if b not in st["branches"]:
             http_error(404, "Branch not found")
@@ -137,12 +148,20 @@ if parts[0] == "branches":
     if b not in st["branches"]:
         http_error(404, "Branch not found")
     if method == "PUT":
-        st["protection"][b] = {
+        # Like the real API, a PUT REPLACES the whole protection: anything the body
+        # does not set (stricter settings included) is gone afterwards.
+        p = {
             "required_status_checks": body["required_status_checks"],
             "enforce_admins": {"enabled": body["enforce_admins"]},
             "allow_force_pushes": {"enabled": body["allow_force_pushes"]},
             "allow_deletions": {"enabled": body["allow_deletions"]},
             "required_pull_request_reviews": body["required_pull_request_reviews"]}
+        if body.get("restrictions") is not None:
+            p["restrictions"] = body["restrictions"]
+        for k in ("required_linear_history", "required_conversation_resolution", "lock_branch", "block_creations"):
+            if k in body:
+                p[k] = {"enabled": bool(body[k])}
+        st["protection"][b] = p
         save()
         sys.exit(0)
     if b not in st["protection"]:

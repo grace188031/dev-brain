@@ -16,7 +16,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 SCRIPT=${BOOTSTRAP_SCRIPT:-$HERE/../bootstrap.sh}
 case $SCRIPT in /*) ;; *) SCRIPT="$PWD/$SCRIPT" ;; esac
-unset STUB_FAIL STUB_FAIL_WRITE STUB_FAIL_LABEL_LIST STUB_BIG_404 STUB_SHA_SUFFIX
+unset STUB_FAIL STUB_FAIL_WRITE STUB_FAIL_LABEL_LIST STUB_BIG_404 STUB_SHA_SUFFIX STUB_REPO_VIEW
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/test-bootstrap.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 STATE="$WORK/state.json"
@@ -54,6 +54,10 @@ reset() {  # reset [extra jq filter applied to the initial state]
 }
 run() {  # run [bootstrap args...]: sets OUT and RC
   OUT=$(cd "$REPO_DIR" && STUB_STATE="$STATE" PATH="$BIN:$PATH" bash "$SCRIPT" --repo o/app "$@" 2>&1)
+  RC=$?
+}
+run_raw() {  # run_raw [bootstrap args...]: like run, without the default --repo
+  OUT=$(cd "$REPO_DIR" && STUB_STATE="$STATE" PATH="$BIN:$PATH" bash "$SCRIPT" "$@" 2>&1)
   RC=$?
 }
 check() {  # check <name> <expected> <got>
@@ -152,11 +156,11 @@ check "failed PATCH repo: nothing after it" 1 "$(writes)"
 reset
 STUB_FAIL_WRITE='POST repos/o/app/git/refs' run
 check "failed POST ref exits 2" 2 "$RC"
-check "failed POST ref: no protection written" 0 "$(grep -c '/protection' "$STATE.log")"
+check "failed POST ref: no protection written" 0 "$(grep -c -- '-X PUT .*/protection' "$STATE.log")"
 reset
 STUB_FAIL_WRITE='PUT repos/o/app/branches/main/protection' run
 check "failed PUT protection exits 2" 2 "$RC"
-check "failed PUT protection: staging not protected after it" 0 "$(grep -c 'branches/staging/protection' "$STATE.log")"
+check "failed PUT protection: staging not protected after it" 0 "$(grep -c -- '-X PUT repos/o/app/branches/staging/protection' "$STATE.log")"
 reset
 STUB_FAIL_WRITE='label create' run
 check "failed label create exits 2" 2 "$RC"
@@ -200,6 +204,129 @@ bad_conf "label with a control character"    "GUARD_REVIEW_LABEL=$(printf 'sec\0
 conf "GUARD_INTEGRATION_BRANCH=release-next_1.2"; reset; run
 check "a branch name with - . _ digits is accepted" 0 "$RC"
 conf
+
+# 12. Existing protection STRICTER than the baseline is never lowered silently:
+#     apply stops (exit 2, no write) naming each stricter setting, unless
+#     --force-protection; --check reports it as info, not FAIL.
+STRICT='.protection.main = {required_status_checks: {strict: true, checks: [
+    {context: "Quality Gate (app)", app_id: 15368}, {context: "Security Gates", app_id: 15368},
+    {context: "Locked Core Check", app_id: 15368}, {context: "Secrets Scan", app_id: 15368},
+    {context: "Extra Check", app_id: 15368}]},
+  enforce_admins: {enabled: true}, allow_force_pushes: {enabled: false}, allow_deletions: {enabled: false},
+  required_pull_request_reviews: {required_approving_review_count: 2, require_code_owner_reviews: true,
+    dismiss_stale_reviews: true, require_last_push_approval: true},
+  restrictions: {users: [{login: "u"}], teams: [], apps: []},
+  required_signatures: {enabled: true}, required_linear_history: {enabled: true},
+  required_conversation_resolution: {enabled: true}}'
+reset "$STRICT"
+run
+check "stricter protection: apply exits 2" 2 "$RC"
+check "stricter protection: apply writes nothing" 0 "$(writes)"
+for s in 'required approving reviews: 2' 'code-owner reviews required' 'stale reviews dismissed' \
+         'approval of the last push required' 'push restricted' 'required checks not in guard.conf: Extra Check' \
+         'signed commits required' 'linear history required' 'conversation resolution required' '--force-protection'; do
+  check "stricter protection: apply names '$s'" yes "$(has "$s")"
+done
+check "stricter protection: main still has 2 approvals" 2 "$(jq '.protection.main.required_pull_request_reviews.required_approving_review_count' "$STATE")"
+reset "$STRICT"; run --check
+check "stricter protection: --check is not a FAIL for the stricter settings" 0 "$(grep -c '^  FAIL  main' <<< "$OUT")"
+check "stricter protection: --check names them as info" 1 "$(grep -c '^  info  main stricter than the baseline: required approving reviews: 2' <<< "$OUT")"
+reset "$STRICT"; run --force-protection
+check "stricter protection with --force-protection: apply exits 0" 0 "$RC"
+check "... the baseline replaces it (0 approvals)" 0 "$(jq '.protection.main.required_pull_request_reviews.required_approving_review_count' "$STATE")"
+check "... and the extra check is gone" 4 "$(jq '.protection.main.required_status_checks.checks | length' "$STATE")"
+check "... and the replacement is announced" yes "$(has 'replacing stricter protection on main')"
+# An equal state (a second apply) and an unprotected one behave as before.
+run;          check "equal protection: re-apply exits 0" 0 "$RC"
+check "equal protection: no stricter note" no "$(has 'stricter')"
+reset
+run;          check "unprotected: apply exits 0" 0 "$RC"
+STRICT_STAGING='.branches.staging = "'"$SHA"'" | .protection.staging = {required_status_checks: null, enforce_admins: {enabled: false},
+  allow_force_pushes: {enabled: true}, allow_deletions: {enabled: true}, required_linear_history: {enabled: true}}'
+reset "$STRICT_STAGING"
+run
+check "a looser state with one stricter setting (staging linear history): apply exits 2" 2 "$RC"
+check "... and names it on staging" yes "$(has 'staging: linear history required')"
+
+# 13. --repo must be exactly OWNER/NAME.
+for r in a/b/c ../../orgs/x 'o/..' '-o/app' 'o/' '/app' 'o/app x'; do
+  reset; run_raw --repo "$r"
+  check "--repo '$r' is refused (exit 2)" 2 "$RC"
+  check "--repo '$r': no gh call" 0 "$(calls)"
+done
+reset; run_raw --repo o.k/a_pp-1.x
+check "--repo o.k/a_pp-1.x is accepted (reaches the read-back)" yes "$(has 'bootstrap: repository o.k/a_pp-1.x')"
+
+# 14. Without --repo: the resolved repository is printed; apply requires it to
+#     equal the origin remote (gh repo view resolves a fork's parent).
+git -C "$REPO_DIR" remote add origin https://github.com/o/app.git
+reset; STUB_REPO_VIEW=parent/app run_raw
+check "no --repo, gh resolves another repo than origin: apply exits 2" 2 "$RC"
+check "... no write" 0 "$(writes)"
+check "... and says to pass --repo" yes "$(has 'pass --repo')"
+reset; STUB_REPO_VIEW=parent/app run_raw --check
+check "no --repo, --check prints the resolved repository" yes "$(has 'bootstrap: repository parent/app')"
+reset; STUB_REPO_VIEW=O/App run_raw
+check "no --repo, gh resolves origin's repo (case-insensitive): apply exits 0" 0 "$RC"
+git -C "$REPO_DIR" remote set-url origin git@github.com:o/app.git
+reset; STUB_REPO_VIEW=o/app run_raw
+check "no --repo, an ssh origin is matched too" 0 "$RC"
+git -C "$REPO_DIR" remote remove origin
+reset; STUB_REPO_VIEW=o/app run_raw
+check "no --repo and no origin remote: apply exits 2" 2 "$RC"
+
+# 15. A malformed board config exits 2 (documented), never jq's 5, before any gh call.
+printf '{"releaseTagPatterns": [\n' > "$REPO_DIR/plan_sync/board.config.json"
+reset; run
+check "malformed board.config.json exits 2" 2 "$RC"
+check "malformed board.config.json: no gh call" 0 "$(calls)"
+printf '{"releaseTagPatterns": ["frontend-v*", "backend-v*"]}\n' > "$REPO_DIR/plan_sync/board.config.json"
+
+# 16. guard.conf is parsed as the hooks parse it (guard_conf_all): blanks
+#     around `=`, a leading blank, a trailing comment after a quoted value.
+{
+  echo "GUARD_DEFAULT_BRANCH=main"
+  echo "  GUARD_INTEGRATION_BRANCH = staging"
+  echo "GUARD_EXPECTED_ROW='App CI|Quality Gate (app)'  # the gate"
+  echo "GUARD_EXPECTED_ROW = 'App CI|Security Gates'"
+} > "$REPO_DIR/.claude/guard.conf"
+reset; run
+check "hook-style guard.conf: apply exits 0" 0 "$RC"
+check "hook-style guard.conf: staging is created" yes "$(has 'creating staging at main')"
+check "hook-style guard.conf: main requires exactly the two checks" '["Quality Gate (app)","Security Gates"]' \
+  "$(jq -c '[.protection.main.required_status_checks.checks[].context] | sort' "$STATE")"
+check "hook-style guard.conf: staging is protected" 2 "$(jq '.protection.staging.required_status_checks.checks | length' "$STATE")"
+printf 'GUARD_DEFAULT_BRANCH=main\r\nGUARD_INTEGRATION_BRANCH=staging\r\nGUARD_EXPECTED_ROW='"'"'App CI|Security Gates'"'"'\r\n' > "$REPO_DIR/.claude/guard.conf"
+reset; run
+check "CRLF guard.conf: apply exits 0" 0 "$RC"
+check "CRLF guard.conf: the check name has no CR" '["Security Gates"]' "$(jq -c '[.protection.main.required_status_checks.checks[].context]' "$STATE")"
+conf
+
+# 17. releaseTagPatterns must be an array of plain pattern strings.
+for b in '{"releaseTagPatterns": "frontend-v*"}' '{"releaseTagPatterns": [1]}' '{"releaseTagPatterns": ["front end-v*"]}' \
+         '{"releaseTagPatterns": ["-v*"]}' '{"releaseTagPatterns": ["a/../b"]}' '{"releaseTagPatterns": ["v[0-9]*"]}'; do
+  printf '%s\n' "$b" > "$REPO_DIR/plan_sync/board.config.json"
+  reset; run
+  check "board $b: exit 2" 2 "$RC"
+  check "board $b: no gh call" 0 "$(calls)"
+done
+printf '{"plans": []}\n' > "$REPO_DIR/plan_sync/board.config.json"
+reset; run
+check "no releaseTagPatterns: apply exits 0, no ruleset" yes "$(has 'no releaseTagPatterns')"
+printf '{"releaseTagPatterns": ["frontend-v*", "backend-v*"]}\n' > "$REPO_DIR/plan_sync/board.config.json"
+
+# 18. A branch name with `/` reaches the stub the way the REST path carries it.
+conf "GUARD_INTEGRATION_BRANCH=release/next"; reset; run
+check "integration branch release/next: apply exits 0" 0 "$RC"
+check "integration branch release/next: created and protected" 1 "$(jq '[.protection["release/next"]] | length' "$STATE")"
+conf
+
+# 19. Label names are case-insensitive, as on GitHub.
+S_OUT=$(reset '.labels = ["Security-Reviewed"]'; STUB_STATE="$STATE" "$BIN/gh" label create --repo o/app -- security-reviewed 2>&1); S_RC=$?
+check "stub: creating a case variant of a label fails (422)" 1 "$S_RC"
+reset '.labels = ["Security-Reviewed"]'; run
+check "an existing Security-Reviewed is the label: apply exits 0" 0 "$RC"
+check "... and creates no label" 0 "$(grep -c 'label create' "$STATE.log")"
 
 echo "test-bootstrap: $PASS passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]
