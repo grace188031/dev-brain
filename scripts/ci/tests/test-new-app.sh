@@ -28,7 +28,10 @@
 #                                               $CLAUDE_CONFIG_DIR/plugins/installed_plugins.json
 #                                               (.plugins[id] = [{scope, version, gitCommitSha,
 #                                               projectPath}], as seen on 2.1.331) at the clone's pin,
-#                                               or at CLAUDE_INSTALLED_SHA; CLAUDE_NO_RECORD=1: none
+#                                               or at CLAUDE_INSTALLED_SHA; CLAUDE_NO_RECORD=1: none;
+#                                               CLAUDE_LOCAL_SHA adds a local-scope entry for the
+#                                               same path (before the project one with
+#                                               CLAUDE_LOCAL_FIRST=1), CLAUDE_USER_SHA a user-scope one
 #   claude plugin list                          plain text, exit 0
 # The script runs from a copy inside a fake plugin checkout (with an origin
 # remote) whose scripts/ci/sync-brain.sh (SYNC_RC = its exit code) and
@@ -131,7 +134,11 @@ case "$1 $2" in
       sha=${CLAUDE_INSTALLED_SHA:-$(git show HEAD:.claude/settings.json | jq -r '.extraKnownMarketplaces[].source.ref')}
       mkdir -p "$CLAUDE_CONFIG_DIR/plugins"
       jq -n --arg id "$3" --arg sha "$sha" --arg pp "$PWD" \
-        '{version: 2, plugins: {($id): [{scope: "user", version: "0.1.4", gitCommitSha: "1111111111111111111111111111111111111111"}, {scope: "project", version: "0.1.5", gitCommitSha: $sha, projectPath: $pp}]}}' \
+         --arg usha "${CLAUDE_USER_SHA:-}" --arg lsha "${CLAUDE_LOCAL_SHA:-}" --arg lfirst "${CLAUDE_LOCAL_FIRST:-0}" \
+        '{scope: "project", version: "0.1.5", gitCommitSha: $sha, projectPath: $pp} as $p
+         | (if $lsha == "" then [] else [{scope: "local", version: "0.1.5", gitCommitSha: $lsha, projectPath: $pp}] end) as $l
+         | (if $usha == "" then [] else [{scope: "user", version: "0.1.4", gitCommitSha: $usha}] end) as $u
+         | {version: 2, plugins: {($id): ($u + (if $lfirst == "1" then $l + [$p] else [$p] + $l end))}}' \
         > "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
     fi
     echo "✔ Successfully installed plugin: $3 (scope: project)"; exit 0 ;;
@@ -287,7 +294,7 @@ PLUGDIR=$FP
 # 9. a ref that is not 40 hex stops before the install
 FIX_REF=v0.1.5
 run_case -- o/app-one --template o/app-template
-check "ref not 40 hex: exit 1 naming it, no bootstrap, no claude call" '[ "$RC" -eq 1 ] && has "v0.1.5" && ! logged bootstrap && ! logged claude'
+check "ref not 40 hex: exit 1 naming the field and why, never the value, no bootstrap, no claude call" '[ "$RC" -eq 1 ] && has "source.ref is not exactly 40 lower-case hex characters: it has 6 characters" && ! has "v0.1.5" && ! logged bootstrap && ! logged claude'
 FIX_REF=$(tr 'a-f' 'A-F' <<< "$PIN")
 run_case -- o/app-one --template o/app-template
 check "ref in upper-case hex: exit 1, no claude call" '[ "$RC" -eq 1 ] && ! logged claude'
@@ -393,7 +400,16 @@ check "a name starting with '.': exit 2, the usage says why, and says GitHub Fre
 
 # 9c. the install record (best effort, never fails the run)
 run_case CLAUDE_MKT_KNOWN=1 CLAUDE_INSTALLED_SHA=$OTHER_PIN -- o/app-one --template o/app-template
-check "installed from another ref: exit 0, WARNING with both SHAs and the fix" '[ "$RC" -eq 0 ] && has "WARNING" && has "$OTHER_PIN" && has "$PIN" && has "marketplace update"'
+check "installed from another ref: exit 0, WARNING with both SHAs and the fix" '[ "$RC" -eq 0 ] && has "WARNING" && has "${OTHER_PIN:0:12}" && has "$PIN" && has "marketplace update"'
+# every entry for this clone counts, in any order, and a user-level one is named (G-1)
+run_case CLAUDE_MKT_KNOWN=1 CLAUDE_LOCAL_SHA=$OTHER_PIN -- o/app-one --template o/app-template
+check "install record: project entry at the pin, then a local one at another commit: WARNING naming it, exit 0" '[ "$RC" -eq 0 ] && has "WARNING" && has "scope=local" && has "${OTHER_PIN:0:12}" && ! has "installed at the pin"'
+run_case CLAUDE_MKT_KNOWN=1 CLAUDE_LOCAL_SHA=$OTHER_PIN CLAUDE_LOCAL_FIRST=1 -- o/app-one --template o/app-template
+check "install record: the same two entries in the other order: WARNING, exit 0" '[ "$RC" -eq 0 ] && has "WARNING" && has "scope=local" && ! has "installed at the pin"'
+run_case CLAUDE_MKT_KNOWN=1 CLAUDE_USER_SHA=$OTHER_PIN -- o/app-one --template o/app-template
+check "install record: a user-level entry at another commit: WARNING naming it, exit 0" '[ "$RC" -eq 0 ] && has "WARNING" && has "scope=user" && has "${OTHER_PIN:0:12}"'
+run_case CLAUDE_MKT_KNOWN=1 CLAUDE_USER_SHA="$PIN" -- o/app-one --template o/app-template
+check "install record: a user-level entry at the pin: no WARNING" '[ "$RC" -eq 0 ] && ! has "WARNING" && has "installed at the pin"'
 run_case CLAUDE_NO_RECORD=1 -- o/app-one --template o/app-template
 check "no install record: exit 0, says the check could not be made" '[ "$RC" -eq 0 ] && has "could not be made"'
 

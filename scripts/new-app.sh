@@ -34,8 +34,9 @@
 #      fix .claude/settings.json first instead of printing the refused values
 #      in a command. Entries of OTHER marketplaces are not this script's
 #      business and never stop it: one whose marketplace is neither declared
-#      under extraKnownMarketplaces nor built into Claude Code
-#      (claude-plugins-official) gives a one-line WARNING naming the key.
+#      under extraKnownMarketplaces nor built into Claude Code (the names in
+#      PI_BUILTIN_MKTS, scripts/lib/plugin-install.sh) gives a one-line
+#      WARNING naming the key.
 #      The marketplace repo must be this checkout's `origin` (https and ssh
 #      forms compared as <owner/name>; userinfo such as
 #      x-access-token:<token>@ is stripped from the authority before the
@@ -67,9 +68,10 @@
 #      ref, the first install may come from THAT ref, not the pin. So the
 #      script reads ${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/installed_plugins.json
 #      (.plugins[<plugin id>] entries {scope, version, gitCommitSha,
-#      projectPath}, as seen on Claude Code 2.1.331), best effort: a WARNING
-#      with both SHAs when this clone's entry is at another commit, a note when
-#      there is no entry; never a failure.
+#      projectPath}, as seen on Claude Code 2.1.331), best effort: every entry
+#      for this clone's path and every user-level one is listed (scope, short
+#      commit) with a WARNING unless a scope "project" entry exists and all of
+#      them are at the pin; a note when there is no entry; never a failure.
 #   4. This checkout's scripts/ci/sync-brain.sh --check --root <clone>. A
 #      WARNING when this checkout is not at the clone's pin (the check then
 #      compares against another template). Drift (exit 1) or an error (2, 3,
@@ -382,14 +384,16 @@ fi
 # Claude Code 2.1.331: .plugins[<id>] = [{scope, version, gitCommitSha, projectPath}]).
 say "$RISK."
 REC="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
-FOUND=$(pi_install_record "$PLUG" "$CLONE") || FOUND=""
-FOUND=$(cut -f2 <<< "$FOUND")
-if [ -z "$FOUND" ]; then
+pi_verify_record "$PLUG" "$CLONE" "" "$REF"
+if [ "$PI_REC" = none ] || [ "$PI_REC" = unreadable ]; then
   say "the install record check could not be made: no entry for $CLONE under $PLUG in $REC"
-elif [ "$FOUND" = "$REF" ]; then
+  [ -z "$PI_REC_LINES" ] || printf '%s\n' "$PI_REC_LINES"
+elif [ "$PI_REC" = ok ] && [ "$PI_REC_USER" != off ]; then
   say "the install record shows $PLUG installed at the pin $REF"
 else
-  say "WARNING: $PLUG was installed for this clone at $FOUND, not at the pin $REF (a $MKT marketplace already known on this machine at another ref). Fix: claude plugin marketplace update $MKT, or claude plugin marketplace remove $MKT then claude plugin marketplace add $MREPO#$REF --scope project, then claude plugin update $PLUG --scope project (dev-brain README, \"Bumping the pin\")."
+  say "the install record of $PLUG ($REC):"
+  printf '%s\n' "$PI_REC_LINES"
+  say "WARNING: not every install of $PLUG for this clone (listed above, user level included: which one Claude Code loads is not verified) is a project-scope install at the pin $REF (a $MKT marketplace already known on this machine at another ref?). Fix: claude plugin marketplace update $MKT, or claude plugin marketplace remove $MKT then claude plugin marketplace add $MREPO#$REF --scope project, then claude plugin update $PLUG --scope project (dev-brain README, \"Bumping the pin\")."
 fi
 
 step 4 "Check the synced files against the dev-brain template (sync-brain --check)"

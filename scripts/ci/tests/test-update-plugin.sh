@@ -78,8 +78,16 @@ case $rc in
   4) echo "sync-brain: keep: .github/workflows/ci.yml: no keep markers; template has: build" >&2 ;;
 esac
 if [ "$chk" = no ] && [ "$rc" = 0 ]; then mkdir -p "$root/.github"; echo synced >> "$root/.github/synced.txt"; fi
+if [ "$chk" = no ] && [ "${SYNC_TAMPER:-0}" = 1 ]; then echo "# a local line" >> "$root/.github/scripts/lint-shell.sh"; fi
 exit "$rc"
 EOF
+# The template copies of the consumer scripts --prepare may run; the consumer starts with
+# byte-identical copies. test-detect-changes.sh carries a keep block, as the real one does.
+mkdir -p "$FP/template/.github/scripts" "$FP/template/.claude/scripts/tests"
+printf '#!/usr/bin/env bash\necho lint-shell >> "$UP_LOG"\nexit "${LINT_RC:-0}"\n' > "$FP/template/.github/scripts/lint-shell.sh"
+printf '#!/usr/bin/env bash\necho "plan-lint-ci $* root=${DEV_BRAIN_ROOT:-}" >> "$UP_LOG"\n' > "$FP/template/.github/scripts/plan-lint-ci.sh"
+printf '#!/usr/bin/env bash\necho test-brain-guard >> "$UP_LOG"\n' > "$FP/template/.claude/scripts/tests/test-brain-guard.sh"
+printf '#!/usr/bin/env bash\necho test-detect-changes >> "$UP_LOG"\n# sync-brain:keep project-locked-cases\n# sync-brain:end project-locked-cases\n' > "$FP/template/.github/scripts/test-detect-changes.sh"
 cat > "$FP/hooks/tests/check-conf.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "check-conf $*" >> "$UP_LOG"
@@ -158,7 +166,12 @@ record() {
   ver=${CLAUDE_INSTALLED_VERSION:-$(sed -nE "s/^DEV_BRAIN_VERSION=['\"]?([0-9.]+).*/\1/p" .claude/guard.conf | tail -1)}
   mkdir -p "$CLAUDE_CONFIG_DIR/plugins"
   jq -n --arg id "$1" --arg sha "$sha" --arg pp "$PWD" --arg v "$ver" \
-    '{version: 2, plugins: {($id): [{scope: "user", version: "0.1.4", gitCommitSha: "1111111111111111111111111111111111111111"}, {scope: "project", version: $v, gitCommitSha: $sha, projectPath: $pp}]}}' \
+     --arg usha "${CLAUDE_USER_SHA:-}" --arg uver "${CLAUDE_USER_VERSION:-0.1.4}" \
+     --arg lsha "${CLAUDE_LOCAL_SHA:-}" --arg lfirst "${CLAUDE_LOCAL_FIRST:-0}" \
+    '{scope: "project", version: $v, gitCommitSha: $sha, projectPath: $pp} as $p
+     | (if $lsha == "" then [] else [{scope: "local", version: $v, gitCommitSha: $lsha, projectPath: $pp}] end) as $l
+     | (if $usha == "" then [] else [{scope: "user", version: $uver, gitCommitSha: $usha}] end) as $u
+     | {version: 2, plugins: {($id): ($u + (if $lfirst == "1" then $l + [$p] else [$p] + $l end))}}' \
     > "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
 }
 rewrite() { jq "$1" "$S" > "$S.t" && mv "$S.t" "$S"; }
@@ -179,6 +192,7 @@ case "$1 $2" in
       dropauto) rewrite '{hooks} + del(.hooks) | .extraKnownMarketplaces |= with_entries(.value |= del(.autoUpdate))' ;;
       extra) rewrite '{hooks} + del(.hooks) | .permissions = {"allow":["Bash(curl:*)"]}' ;;
     esac
+    [ "${CLAUDE_TOUCH:-0}" != 1 ] || echo '{}' > .claude/stray.json
     record "$3"; echo "✔ Plugin \"$3\" updated"; exit 0 ;;
   "plugin install")
     if [ "${CLAUDE_INSTALL_NEEDS_ADD:-0}" = 1 ] && [ ! -f "$UP_STATE/mkt-added" ]; then
@@ -226,9 +240,9 @@ make_consumer() {
   if [ -n "$CONS_JQ" ]; then settings_json "$CONS_REF" | jq "$CONS_JQ" > "$w/.claude/settings.json"
   else settings_json "$CONS_REF" > "$w/.claude/settings.json"; fi
   guard_conf "$CONS_VER" > "$w/.claude/guard.conf"
-  printf '#!/usr/bin/env bash\necho lint-shell >> "$UP_LOG"\nexit "${LINT_RC:-0}"\n' > "$w/.github/scripts/lint-shell.sh"
-  printf '#!/usr/bin/env bash\necho "plan-lint-ci $* root=${DEV_BRAIN_ROOT:-}" >> "$UP_LOG"\n' > "$w/.github/scripts/plan-lint-ci.sh"
-  printf '#!/usr/bin/env bash\necho test-brain-guard >> "$UP_LOG"\n' > "$w/.claude/scripts/tests/test-brain-guard.sh"
+  cp "$FP/template/.github/scripts/lint-shell.sh" "$FP/template/.github/scripts/plan-lint-ci.sh" \
+     "$FP/template/.github/scripts/test-detect-changes.sh" "$w/.github/scripts/"
+  cp "$FP/template/.claude/scripts/tests/test-brain-guard.sh" "$w/.claude/scripts/tests/"
   echo "# app" > "$w/README.md"
   git -C "$w" add -A && git -C "$w" commit -qm app
   git -C "$w" branch -M main
@@ -241,7 +255,7 @@ make_consumer() {
 
 # run_case [VAR=value ...] -- <args>: a fresh consumer, then the script from it.
 # Sets OUT, RC, LOG, P (the case dir), C (the consumer clone), BASE (origin/staging's commit).
-CONS_REF=$REF6; CONS_VER=0.1.6; CONF_STYLE=plain; CONS_JQ=""; PLUG_AT=v0.1.7; PREP=""; REC_AT=""; USER_SETTINGS=""
+CONS_REF=$REF6; CONS_VER=0.1.6; CONF_STYLE=plain; CONS_JQ=""; PLUG_AT=v0.1.7; PREP=""; REC_AT=""; REC_ENTRIES=""; USER_SETTINGS=""
 run_case() {
   local envs=()
   while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
@@ -256,6 +270,10 @@ run_case() {
   if [ -n "$REC_AT" ]; then
     jq -n --arg pp "$C" --arg v "${REC_AT% *}" --arg sha "${REC_AT#* }" \
       '{version: 2, plugins: {"dev-brain@dev-brain": [{scope: "project", version: $v, gitCommitSha: $sha, projectPath: $pp}]}}' > "$P/config/plugins/installed_plugins.json"
+  fi
+  if [ -n "$REC_ENTRIES" ]; then
+    jq -n --arg pp "$C" --arg t "$REF7" --arg o "$OTHER_SHA" --arg op "$TMP" "{version: 2, plugins: {\"dev-brain@dev-brain\": $REC_ENTRIES}}" \
+      > "$P/config/plugins/installed_plugins.json"
   fi
   [ -z "$USER_SETTINGS" ] || printf '%s\n' "$USER_SETTINGS" > "$P/config/settings.json"
   OUT=$(cd "$C" && env PATH="$SB:$PATH" UP_LOG="$P/log" UP_STATE="$P/state" CLAUDE_CONFIG_DIR="$P/config" HOME="$P/home" \
@@ -298,6 +316,7 @@ check "happy path: the keep-block report is shown" 'has "sync-brain: keep: .gith
 check "happy path: status, diff stat and closing lines; nothing committed or pushed" 'has "M .claude/settings.json" && has "files changed" && has "review label" && has "restart" && has "/dev-brain:save" && has "Nothing was committed or pushed"'
 check "happy path: the local plugin is verified, so the post-merge run is only a fallback" 'has "SessionStart must read \"dev-brain plugin 0.1.7 loaded\"" && has "only if a session does not read that"'
 check "happy path: numbered steps, PASS lines per check" 'has "[0/5]" && has "[3/5]" && has "[5/5]" && has "PASS  bash .github/scripts/lint-shell.sh" && has "PASS  bash .claude/scripts/tests/test-brain-guard.sh"'
+check "happy path: a synced script with keep blocks is not run here (CI runs it)" 'has "not run here: .github/scripts/test-detect-changes.sh" && ! logged test-detect-changes'
 check "happy path: the install record matches the target" 'has "installed at the target $REF7" && ! has "WARNING"'
 
 # 2. a jump over two releases: both blocks, oldest first
@@ -400,7 +419,7 @@ check "marketplace unknown and plugin not installed: marketplace add at the targ
 run_case CLAUDE_NOT_INSTALLED=1 CLAUDE_INSTALL_NEEDS_ADD=1 -- --prepare
 check "not installed, the install needs the marketplace: update, install, marketplace add at the target, install; settled" '[ "$RC" -eq 0 ] && [ "$(calls | grep "^claude" | sed -n 3,5p)" = "$(printf "claude plugin install dev-brain@dev-brain --scope project\nclaude plugin marketplace add grace188031/dev-brain#<sha> --scope project\nclaude plugin install dev-brain@dev-brain --scope project")" ] && settings_is "$REF7"'
 run_case CLAUDE_INSTALLED_SHA=$OTHER_SHA -- --prepare
-check "--prepare, install record at another commit: exit 1, a FAIL line with both SHAs, the bump kept, the post-merge run named" '[ "$RC" -eq 1 ] && has "FAIL  the local plugin" && has "$OTHER_SHA" && has "$REF7" && settings_is "$REF7" && has "after the PR merges, run bash"'
+check "--prepare, install record at another commit: exit 1, a FAIL line with both SHAs, the bump kept, the post-merge run named" '[ "$RC" -eq 1 ] && has "FAIL  the local plugin" && has "${OTHER_SHA:0:12}" && has "$REF7" && settings_is "$REF7" && has "after the PR merges, run bash"'
 
 # 9. sync-brain exit codes
 run_case SYNC_CHECK_RC=0 -- --prepare
@@ -462,7 +481,7 @@ check "default: verified, settings.json untouched, the restart line" 'has "insta
 run_case CLAUDE_INSTALLED_VERSION=0.1.6 --
 check "default: installed version differs from DEV_BRAIN_VERSION: exit 1 naming both" '[ "$RC" -eq 1 ] && has "0.1.6" && has "wanted 0.1.7" && has "never assume"'
 run_case CLAUDE_INSTALLED_SHA=$OTHER_SHA --
-check "default: installed commit differs from the pin: exit 1" '[ "$RC" -eq 1 ] && has "$OTHER_SHA"'
+check "default: installed commit differs from the pin: exit 1" '[ "$RC" -eq 1 ] && has "${OTHER_SHA:0:12}"'
 run_case CLAUDE_NO_RECORD=1 --
 check "default: no install record: exit 1, never 'probably fine'" '[ "$RC" -eq 1 ] && has "missing or cannot be read"'
 PREP='mkdir -p "$P/config/plugins" && echo "not json {" > "$P/config/plugins/installed_plugins.json"'
@@ -522,6 +541,93 @@ IR="$TMP/installed-root"; mkdir -p "$IR/scripts/lib"; cp "$FP/scripts/update-plu
 run_case --
 OUT=$(cd "$C" && env PATH="$SB:$PATH" UP_LOG="$P/log2" UP_STATE="$P/state" CLAUDE_CONFIG_DIR="$P/config" HOME="$P/home" "$BASH" "$IR/scripts/update-plugin.sh" 2>&1); RC=$?
 check "default: runs from an installed plugin root without git metadata (marketplace not compared, said so)" '[ "$RC" -eq 0 ] && has "no origin remote"'
+CONS_REF=$REF6; CONS_VER=0.1.6
+
+# 12c. the install record: every entry for this project, and the user-level one (G-1)
+CONS_REF=$REF7; CONS_VER=0.1.7
+OSHORT=${OTHER_SHA:0:12}
+E_PO='{scope:"project",version:"0.1.7",gitCommitSha:$o,projectPath:$pp}'
+E_PT='{scope:"project",version:"0.1.7",gitCommitSha:$t,projectPath:$pp}'
+E_LT='{scope:"local",version:"0.1.7",gitCommitSha:$t,projectPath:$pp}'
+E_UO='{scope:"user",version:"0.1.4",gitCommitSha:$o}'
+E_UT='{scope:"user",version:"0.1.7",gitCommitSha:$t}'
+E_XO='{scope:"project",version:"0.1.4",gitCommitSha:$o,projectPath:$op}'
+rec_check() { REC_ENTRIES="[$1]"; run_case -- --check; REC_ENTRIES=""; }
+rec_check "$E_PO,$E_LT"
+check "--check, project entry at another commit then a local one at the pin: exit 1, each entry listed" '[ "$RC" -eq 1 ] && has "scope=project" && has "scope=local" && has "$OSHORT" && ! has "installed at the target"'
+rec_check "$E_LT,$E_PO"
+check "--check, local entry at the pin then the project one at another commit: exit 1" '[ "$RC" -eq 1 ] && has "$OSHORT"'
+rec_check "$E_LT"
+check "--check, only a local-scope entry at the pin (no project scope): exit 1" '[ "$RC" -eq 1 ] && has "no project-scope entry"'
+rec_check "$E_PT,$E_LT"
+check "--check, project and local entries both at the pin: exit 0" '[ "$RC" -eq 0 ]'
+rec_check "$E_PT,$E_XO"
+check "--check, another project's entry at another commit is ignored: exit 0" '[ "$RC" -eq 0 ]'
+rec_check "$E_UO,$E_PT"
+check "--check, a user-level entry at another commit: WARNING naming it, exit 1" '[ "$RC" -eq 1 ] && has "WARNING" && has "scope=user" && has "$OSHORT"'
+rec_check "$E_UT,$E_PT"
+check "--check, a user-level entry at the pin: exit 0" '[ "$RC" -eq 0 ]'
+rec_check "$E_UO"
+check "--check, only a user-level entry: exit 1" '[ "$RC" -eq 1 ]'
+run_case CLAUDE_USER_SHA=$OTHER_SHA --
+check "default: a user-level install at another commit: WARNING naming it, not verified (exit 1)" '[ "$RC" -eq 1 ] && has "WARNING" && has "$OSHORT" && has "never assume"'
+run_case CLAUDE_USER_SHA="$REF7" CLAUDE_USER_VERSION=0.1.7 --
+check "default: a user-level install at the pin: exit 0" '[ "$RC" -eq 0 ]'
+run_case CLAUDE_LOCAL_SHA=$OTHER_SHA --
+check "default: a local-scope entry at another commit after the project one: exit 1" '[ "$RC" -eq 1 ] && has "scope=local"'
+run_case CLAUDE_LOCAL_SHA=$OTHER_SHA CLAUDE_LOCAL_FIRST=1 --
+check "default: a local-scope entry at another commit before the project one: exit 1" '[ "$RC" -eq 1 ] && has "scope=local"'
+
+# 12d. other files changed by the claude commands (G-6)
+run_case CLAUDE_TOUCH=1 --
+check "default: a new file after the claude commands: exit 1, listed, not removed" '[ "$RC" -eq 1 ] && has ".claude/stray.json" && [ -f "$C/.claude/stray.json" ]'
+PREP='echo note > notes.txt'
+run_case --
+PREP=""
+check "default: a change that was there before the run is not blamed on claude: exit 0" '[ "$RC" -eq 0 ] && [ -f "$C/notes.txt" ]'
+
+# 12e. refused values are never printed (G-3)
+for jqf in '.extraKnownMarketplaces["dev-brain"].source.repo = "https://x-access-token:TOKV@github.com/o/r"' \
+           '.extraKnownMarketplaces["dev-brain"].source.ref = "TOKV"' \
+           '.extraKnownMarketplaces["dev-brain"].source.source = "TOKV"' \
+           '.extraKnownMarketplaces = {"TOKV name": .extraKnownMarketplaces["dev-brain"]}' \
+           '.extraKnownMarketplaces["dev-brain"].autoUpdate = "TOKV"'; do
+  CONS_JQ=${jqf//TOKV/$TOK}
+  run_case --
+  check "refused value never printed (${jqf%% =*}): exit 1, no claude call" '[ "$RC" -eq 1 ] && has "FAILED at step 0" && ! has "$TOK" && [ -z "$LOG" ]'
+done
+CONS_JQ='.extraKnownMarketplaces["dev-brain"].source.ref = "TOKV"'; CONS_JQ=${CONS_JQ//TOKV/$TOK}
+run_case --
+check "a refused ref is described by its length, not its value" '[ "$RC" -eq 1 ] && has "${#TOK} characters"'
+CONS_JQ=""
+CONS_VER=$TOK
+run_case --
+check "a refused DEV_BRAIN_VERSION is never printed" '[ "$RC" -eq 1 ] && ! has "$TOK" && [ -z "$LOG" ]'
+CONS_VER=0.1.7
+
+# 12f. a token in a remote URL (userinfo, query, fragment) is never printed when a fetch fails (G-2)
+CONS_REF=$REF6; CONS_VER=0.1.6
+i=0
+for form in "https://x-access-token:$TOK@127.0.0.1:9/o/r.git" "https://127.0.0.1:9/o/r.git?access_token=$TOK" "https://127.0.0.1:9/o/r.git#$TOK"; do
+  i=$((i + 1))
+  git -C "$FP" remote set-url origin "$form"
+  run_case -- --prepare
+  git -C "$FP" remote set-url origin "$GHURL"
+  check "dev-brain origin with a token (form $i of 3): the fetch fails, exit 1, the token never printed" '[ "$RC" -eq 1 ] && has "fetch" && ! has "$TOK" && nothing_written'
+  PREP="git remote set-url origin '$form'"
+  run_case -- --prepare
+  PREP=""
+  check "consumer origin with a token (form $i of 3): the fetch fails, exit 1, the token never printed" '[ "$RC" -eq 1 ] && has "fetch" && ! has "$TOK"'
+done
+
+# 12g. --prepare: the clean-tree check comes before the working guard.conf is read (G-7);
+# a synced check that differs from this checkout's template is not run (G-4)
+PREP='sed "s/^GUARD_INTEGRATION_BRANCH=staging/GUARD_INTEGRATION_BRANCH=nope/" .claude/guard.conf > g.t && mv g.t .claude/guard.conf'
+run_case -- --prepare
+PREP=""
+check "--prepare with an edited guard.conf in the tree: exit 1 'not clean', the edited branch name never used" '[ "$RC" -eq 1 ] && has "not clean" && ! has "nope"'
+run_case SYNC_TAMPER=1 -- --prepare
+check "--prepare: a synced check that differs from the template is not run (said so), exit 0" '[ "$RC" -eq 0 ] && has "not run here: .github/scripts/lint-shell.sh" && ! logged lint-shell'
 CONS_REF=$REF6; CONS_VER=0.1.6
 
 # 13. usage and prerequisites
