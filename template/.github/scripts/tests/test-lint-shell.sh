@@ -55,41 +55,61 @@ lint
 check "rule 1 negatives: exit 0" 0 "$RC"
 check "rule 1 negatives: no finding" 0 "$(grep -c '^neg.sh:' <<< "$OUT")"
 
+# ---- Rule 1: other spellings of the same pipe ------------------------------------
+new_repo r1b
+put more.sh "$PF"'printf x @ /usr/bin/grep -q x\nprintf x @ \\grep -q x\nprintf x @ "grep" -q x\nprintf x @ env grep -q x\nprintf x @ sudo grep -q foo\nprintf x @ grep -qm1 x\nprintf x @ grep -E "a@b" -q\nprintf x @& grep -q x\nprintf x @ { grep -q x; }\nprintf x @ (grep -q x)\nprintf x @ zgrep -q x\nprintf x @ grep -E "a #b" -q\nprintf x @\\\ngrep -q x\n'
+lint
+n=3
+for what in "a path (/usr/bin/grep)" "a backslash (\\grep)" "quotes (\"grep\")" "env grep" "sudo grep" \
+            "digits in bundled flags (-qm1)" "a quoted pipe before -q" "a pipe-and (&) into grep" "a { } group" "a ( ) subshell" \
+            "zgrep" "a quoted # before -q" "a pipe continued with a trailing backslash"; do
+  check "rule 1: $what (more.sh:$n)" 1 "$(hits "more.sh:$n")"
+  n=$((n + 1))
+done
+
 # pipefail variants and a file that never turns it on
 new_repo pf
 put a.sh '#!/bin/bash\nset -o errexit -o pipefail\nprintf x @ grep -q x\n'
 put b.sh '#!/bin/bash\nset -eu\nprintf x @ grep -q x\n'
 put c.sh '#!/bin/bash\n# set -o pipefail is not used here\nprintf x @ grep -q x\n'
 put d.sh '#!/bin/bash\nf() { set -o pipefail; }\nprintf x @ grep -q x\n'
+put e.sh '#!/bin/bash\nshopt -so pipefail\nprintf x @ grep -q x\n'
+put f.sh '#!/bin/bash\nshopt -s -o pipefail\nprintf x @ grep -q x\n'
 lint
 check "pipefail via set -o errexit -o pipefail: finding" 1 "$(hits a.sh:3)"
 check "a file without pipefail: no rule-1 finding" 0 "$(hits b.sh:3)"
 check "pipefail only in a comment: no rule-1 finding" 0 "$(hits c.sh:3)"
 check "pipefail inside a { } function body: finding" 1 "$(hits d.sh:3)"
+check "pipefail via shopt -so pipefail: finding" 1 "$(hits e.sh:3)"
+check "pipefail via shopt -s -o pipefail: finding" 1 "$(hits f.sh:3)"
 
 # ---- Rule 2: $(gh api ... || true) / || : in any shell file --------------------
 new_repo r2
-put pos.sh '#!/bin/bash\nout=$(gh api repos/o/r @@ true)\nout=$(gh api repos/o/r 2>/dev/null @@ :)\nout=$(gh api repos/o/r --jq '"'"'.[] @ select(.a)'"'"' @@ true)\nx="$(cd d && gh api repos/o/r@@true)"\n'
-put neg.sh '#!/bin/bash\nout=$(gh api repos/o/r) @@ true\nout=$(gh api repos/o/r) @@ rc=$?\nout=$(gh pr view 1 @@ true)\n'
+put pos.sh '#!/bin/bash\nout=$(gh api repos/o/r @@ true)\nout=$(gh api repos/o/r 2>/dev/null @@ :)\nout=$(gh api repos/o/r --jq '"'"'.[] @ select(.a)'"'"' @@ true)\nx="$(cd d && gh api repos/o/r@@true)"\nv=$(gh api repos/o/r) @@ true\nv=$(gh --hostname h api repos/o/r @@ true)\nout=$(gh api repos/o/r \\\n  --jq .a @@ true)\nv=$(gh api r) @@ :\n'
+put neg.sh '#!/bin/bash\nout=$(gh api repos/o/r) @@ rc=$?\nout=$(gh pr view 1 @@ true)\nx=$(gh api a); y=$(other @@ true)\nout=$(gh pr list --search api @@ true)\n'
 lint
 check "rule 2 (no pipefail needed): exit 1" 1 "$RC"
-for n in 2 3 4 5; do
+for n in 2 3 4 5 6 7 8 10; do
   check "rule 2: positive at pos.sh:$n" 1 "$(hits "pos.sh:$n")"
 done
-check "rule 2 negatives: no finding in neg.sh" 0 "$(grep -c '^neg.sh:' <<< "$OUT")"
+check "rule 2: the continuation line is reported once, at its first line" 0 "$(hits "pos.sh:9")"
+check "rule 2 negatives (incl. x=\$(gh api a); y=\$(other || true)): no finding in neg.sh" 0 "$(grep -c '^neg.sh:' <<< "$OUT")"
 
 # ---- Comments and the marker ---------------------------------------------------
 new_repo mk
-put m.sh "$PF"'# printf x @ grep -q x\n  # out=$(gh api repos/o/r @@ true)\nprintf x @ grep -q x # lint-shell: ok the pipe is the thing under test\nprintf x @ grep -q x # lint-shell: ok\nprintf x @ grep -q x #lint-shell:ok   \nout=$(gh api r @@ true) # lint-shell: ok a seen-red replay\nprintf x @ grep -q x # other comment\n'
+put m.sh "$PF"'# printf x @ grep -q x\n  # out=$(gh api repos/o/r @@ true)\nprintf x @ grep -q x # lint-shell: ok the pipe is the thing under test\nprintf x @ grep -q x # lint-shell: ok\nprintf x @ grep -q x #lint-shell:ok   \nout=$(gh api r @@ true) # lint-shell: ok a seen-red replay\nprintf x @ grep -q x # other comment\nprintf x @ grep -q x # lint-shell: okay\nprintf x @ \\\n  grep -q x # lint-shell: ok a continued line\n'
 lint
 check "a comment line is skipped (rule 1)" 0 "$(hits m.sh:3)"
 check "an indented comment line is skipped (rule 2)" 0 "$(hits m.sh:4)"
 check "a marker with a reason allows the line" 0 "$(hits m.sh:5)"
-check "a marker with no reason is a finding" 1 "$(grep -c '^m.sh:6: a `# lint-shell: ok` marker needs a reason' <<< "$OUT")"
+check "a marker with no reason is a finding" 1 "$(grep -c '^m.sh:6: a `# lint-shell:` comment must read' <<< "$OUT")"
 check "... and does not allow the line" 1 "$(grep -c '^m.sh:6: a pipe into a quiet grep' <<< "$OUT")"
-check "a marker of blanks only is a finding" 1 "$(grep -c '^m.sh:7: a `# lint-shell: ok` marker needs a reason' <<< "$OUT")"
+check "a marker of blanks only is a finding" 1 "$(grep -c '^m.sh:7: a `# lint-shell:` comment must read' <<< "$OUT")"
 check "a marker with a reason allows a rule-2 line" 0 "$(hits m.sh:8)"
 check "another trailing comment does not allow the line" 1 "$(hits m.sh:9)"
+check "'# lint-shell: okay' is a finding (no blank after ok)" 1 "$(grep -c '^m.sh:10: a `# lint-shell:` comment must read' <<< "$OUT")"
+check "... and does not allow the line" 1 "$(grep -c '^m.sh:10: a pipe into a quiet grep' <<< "$OUT")"
+check "a marker on a continued line allows the joined line" 0 "$(hits m.sh:11)"
 
 # ---- Which files: *.sh, extensionless bash/sh shebangs, tracked only -----------
 new_repo files
@@ -100,6 +120,10 @@ put py '#!/usr/bin/env python3\n# set -o pipefail\nx = "printf x @ grep -q x"\n'
 put notes.txt "$PF"'printf x @ grep -q x\n'
 put ci.yml "$PF"'printf x @ grep -q x\n'
 put "dir with space/a b.sh" "$PF"'printf x @ grep -q x\n'
+put x.bash "$PF"'printf x @ grep -q x\n'
+put brew '#!/opt/homebrew/bin/bash\nset -o pipefail\nprintf x @ grep -q x\n'
+put envs '#!/usr/bin/env -S bash -e\nset -o pipefail\nprintf x @ grep -q x\n'
+put zz '#!/bin/zsh\nset -o pipefail\nprintf x @ grep -q x\n'
 printf '%b' "$PF"'printf x @ grep -q x\n' | tr '@' '|' > "$R/untracked.sh"
 lint
 check "an extensionless bash-shebang file is scanned" 1 "$(hits tool:3)"
@@ -110,10 +134,36 @@ check "a .txt file is not scanned" 0 "$(grep -c '^notes.txt:' <<< "$OUT")"
 check "a .yml file is not scanned" 0 "$(grep -c '^ci.yml:' <<< "$OUT")"
 check "a path with spaces is scanned and named whole" 1 "$(hits 'dir with space/a b.sh:3')"
 check "an untracked file is not scanned" 0 "$(grep -c '^untracked.sh:' <<< "$OUT")"
-check "the summary counts the shell files" 1 "$(grep -c 'in 4 shell file(s)' <<< "$OUT")"
+check "a *.bash file is scanned" 1 "$(hits x.bash:3)"
+check "a #!/opt/homebrew/bin/bash file is scanned" 1 "$(hits brew:3)"
+check "a #!/usr/bin/env -S bash -e file is scanned" 1 "$(hits envs:3)"
+check "a #!/bin/zsh file is scanned" 1 "$(hits zz:3)"
+check "the summary counts the shell files" 1 "$(grep -c 'in 8 shell file(s)' <<< "$OUT")"
 # run from a subdirectory: paths are still repository-relative
 OUT=$(cd "$R/dir with space" && bash "$LINT" 2>&1); RC=$?
 check "from a subdirectory: same findings, repository-relative paths" 1 "$(hits 'dir with space/a b.sh:3')"
+
+# ---- A tracked file named `-` is a file, never awk's stdin -----------------------
+new_repo dash
+put scripts/bad.sh "$PF"'printf x @ grep -q x\nprintf y @ grep -q y\n'
+put - '#!/bin/sh\necho hi\n'
+lint
+check "a file named - beside a bad script: exit 1" 1 "$RC"
+check "... both findings of the bad script are reported" 2 "$(grep -c '^scripts/bad.sh:[34]: ' <<< "$OUT")"
+check "... and both files are counted" 1 "$(grep -c 'in 2 shell file(s)' <<< "$OUT")"
+# A listed file that cannot be read is exit 2, never "no findings".
+new_repo unreadable
+put a.sh "$PF"'true\n'
+put b.sh "$PF"'true\n'
+chmod 000 "$R/b.sh"
+if [ -r "$R/b.sh" ]; then
+  echo "SKIP  an unreadable file (this user can read a mode-000 file)"
+else
+  lint
+  check "an unreadable listed file: exit 2" 2 "$RC"
+  check "... and says how many were read" 1 "$(grep -c '1 of 2 listed shell file(s) read' <<< "$OUT")"
+fi
+chmod 644 "$R/b.sh"
 
 # ---- Exit codes ------------------------------------------------------------------
 new_repo clean

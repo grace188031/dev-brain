@@ -220,9 +220,10 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
     'grep -q "# mine" "$R/$LCY" && outside_keep "$R/$LCY" | grep -qE "^          bash \.github/scripts/tests/test-bootstrap\.sh \|\| rc=1$"'
   OUT=$(cd "$R" && bash .github/scripts/tests/test-bootstrap.sh 2>&1); RC=$?
   check "the synced test-bootstrap.sh passes from the consumer path" '[ "$RC" -eq 0 ]' "rc=$RC $(printf '%s\n' "$OUT" | tail -1)"
-  for l in "bash \\.github/scripts/tests/test-lint-shell\\.sh \\|\\| rc=1" "bash \\.github/scripts/lint-shell\\.sh \\|\\| rc=1"; do
-    check "locked-core.yml runs '$l' outside any keep block" 'outside_keep "$R/$LCY" | grep -qE "^          $l$"'
-  done
+  check "locked-core.yml runs test-lint-shell.sh from a fixed guards line outside any keep block" \
+    'outside_keep "$R/$LCY" | grep -qE "^          bash \.github/scripts/tests/test-lint-shell\.sh \|\| rc=1$"'
+  check "locked-core.yml runs lint-shell.sh in its own every-PR step outside any keep block" \
+    'outside_keep "$R/$LCY" | grep -qxF "        run: bash .github/scripts/lint-shell.sh"'
   OUT=$(cd "$R" && bash .github/scripts/tests/test-lint-shell.sh 2>&1); RC=$?
   check "the synced test-lint-shell.sh passes from the consumer path" '[ "$RC" -eq 0 ]' "rc=$RC $(printf '%s\n' "$OUT" | tail -1)"
   # The lint over a consumer whose tracked files are exactly the synced template: no finding.

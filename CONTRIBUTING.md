@@ -102,5 +102,6 @@ python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer      # TOTAL
 for t in scripts/ci/tests/*.sh template/.github/scripts/test-*.sh template/.github/scripts/tests/*.sh; do bash "$t"; done
 BRAIN_GUARD_SETTINGS=template/.claude/settings.example.json bash template/.claude/scripts/tests/test-brain-guard.sh
 shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
+bash template/.github/scripts/lint-shell.sh      # no pipe into a quiet grep under pipefail, no gh api || true
 claude plugin validate .
 ```

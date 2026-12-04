@@ -167,13 +167,9 @@ jobs:
           #    repository with its own fixture guard.conf; needs jq and
           #    python3, both on ubuntu runners). A fixed line, as above.
           bash .github/scripts/tests/test-bootstrap.sh || rc=1
-          # 5. The synced shell lint over every tracked shell script of this
-          #    repository (a pipe into a quiet grep under pipefail, a
-          #    `gh api ... || true` substitution), and its self-test. Fixed
-          #    lines, as above; a deliberate use carries
-          #    `# lint-shell: ok <reason>` on the same line.
+          # 5. The synced shell lint's self-test (the lint itself runs on
+          #    every PR in the "Shell lint" step below). A fixed line, as above.
           bash .github/scripts/tests/test-lint-shell.sh || rc=1
-          bash .github/scripts/lint-shell.sh || rc=1
           # 6. This project's own extra self-tests, last.
           # sync-brain:keep guard-tests
           # For example a project test of its own guard script:
@@ -181,6 +177,20 @@ jobs:
           # sync-brain:end guard-tests
           [ "$rc" -eq 0 ] || echo "::error::Guard self-tests step failed (see the FAIL lines above)."
           exit "$rc"
+
+      # The synced shell lint (.github/scripts/lint-shell.sh) over EVERY tracked
+      # shell script of this repository, on EVERY pull request: a pipe into a
+      # quiet grep under pipefail and a `gh api ... || true` substitution are
+      # findings (a deliberate use carries `# lint-shell: ok <reason>` on the
+      # same line). Unconditional (only a checkout is needed), so a PR that
+      # adds such a script anywhere is red here, not the next guard PR. It runs
+      # after the plugin-only steps because it is project-checkout code; a
+      # failure fails this job, which turns the required Locked Core Check red
+      # (that job requires this one's result to be success).
+      - name: Shell lint (every pull request)
+        id: lint
+        if: always() && steps.checkout.outcome == 'success'
+        run: bash .github/scripts/lint-shell.sh
 
       # This project's own steps for this job go in the keep block below
       # (#1990 G6); sync-brain keeps them, while a step added anywhere else in
@@ -211,11 +221,12 @@ jobs:
           FETCH: ${{ steps.fetch.outcome }}
           PLANS: ${{ steps.plans.outcome }}
           GUARDS: ${{ steps.guards.outcome }}
+          LINT: ${{ steps.lint.outcome }}
           WANT: ${{ steps.decide.outputs.plans }}/${{ steps.decide.outputs.guards }}/${{ steps.decide.outputs.pin }}
           JOB_STATUS: ${{ job.status }}
         run: |
           failed=""
-          for pair in "Checkout repository=$CHECKOUT" "Decide what this pull request needs=$DECIDE" "Fetch and verify the pinned dev-brain plugin=$FETCH" "Plan lint=$PLANS" "Guard self-tests=$GUARDS"; do
+          for pair in "Checkout repository=$CHECKOUT" "Decide what this pull request needs=$DECIDE" "Fetch and verify the pinned dev-brain plugin=$FETCH" "Plan lint=$PLANS" "Guard self-tests=$GUARDS" "Shell lint=$LINT"; do
             name=${pair%=*}; outcome=${pair##*=}
             case $outcome in success|skipped) ;; *) failed="${failed:+$failed; }$name ($outcome)" ;;
             esac
@@ -230,6 +241,10 @@ jobs:
           fi
           if [ "$FETCH" = success ] && [[ $WANT == */true/* ]] && [ "$GUARDS" = skipped ]; then
             failed="${failed:+$failed; }Guard self-tests (wanted but skipped)"
+          fi
+          # The shell lint runs on every PR: after a good checkout, skipped is a failure.
+          if [ "$CHECKOUT" = success ] && [ "$LINT" != success ] && [ "$LINT" != failure ] && [ "$LINT" != cancelled ]; then
+            failed="${failed:+$failed; }Shell lint (did not run: '$LINT')"
           fi
           if [ -z "$failed" ] && [ "$JOB_STATUS" != success ]; then
             failed="no tracked step reported the failure (job status: $JOB_STATUS)"

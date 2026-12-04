@@ -64,9 +64,9 @@
 .github/scripts/tests/stub-gh/gh
 
 # The shell lint (a pipe into a quiet grep under pipefail; `$(gh api ... ||
-# true)`) over every tracked shell script, run by Locked Core's guard
-# self-tests, and its self-test. No keep blocks: replaced byte-identical; a
-# deliberate use carries `# lint-shell: ok <reason>` on its own line.
+# true)`) over every tracked shell script, run by Locked Core on every pull
+# request, and its self-test. No keep blocks: replaced byte-identical; a
+# deliberate use carries `# lint-shell: ok <reason>` on the same line.
 .github/scripts/lint-shell.sh
 .github/scripts/tests/test-lint-shell.sh
 

@@ -120,7 +120,9 @@ for p in .github/workflows/ci.yml .github/workflows/locked-core.yml .github/scri
          .semgrepignore scripts/ci/tests/own-pins.sh .claude/guard.conf .claude/settings.json .gitleaks.toml \
          .secretlintrc.json .secretlintignore plan_sync/docs-impact.json \
          .claude/scripts/brain-guard.sh .claude/scripts/tests/test-brain-guard.sh \
-         .github/scripts/bootstrap.sh .github/scripts/tests/test-bootstrap.sh .github/scripts/tests/stub-gh/gh; do
+         .github/scripts/bootstrap.sh .github/scripts/tests/test-bootstrap.sh .github/scripts/tests/stub-gh/gh \
+         .github/scripts/lint-shell.sh .github/scripts/tests/test-lint-shell.sh \
+         .github/workflows/lessons-sweep.yml .github/scripts/lessons-sweep.sh .github/scripts/tests/test-lessons-sweep.sh; do
   check "B2 locked: $p" "hit" "$(lc_hit "$p")"
 done
 for p in .github/dependabot.yml .claude/commands/save.md .claude/rules/merge-gates.md \

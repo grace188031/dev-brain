@@ -127,8 +127,8 @@ project's `.claude/rules/merge-gates.md` (refreshed by sync-brain); plan_lint in
   `-c core.quotepath=off` to any `git diff --name-only` that gates a job. The same goes for
   `$(gh api ... || true)`: gh prints an HTTP error's JSON body on stdout, so the substitution
   keeps the error body as if it were the answer; branch on gh's exit status instead.
-  `.github/scripts/lint-shell.sh` (synced, run by Locked Core's guard self-tests and dev-brain
-  CI) finds both in every tracked shell script; a deliberate use carries
+  `.github/scripts/lint-shell.sh` (synced, run by Locked Core on every pull request and by
+  dev-brain CI) finds both in every tracked shell script; a deliberate use carries
   `# lint-shell: ok <reason>` on the same line. A lesson that is not loaded prevents nothing:
   the pattern was written twice in the bootstrap script while this rule existed.
 - A `deployment_status` workflow that hands a secret to repo code runs that code FROM THE
