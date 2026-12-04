@@ -7,8 +7,9 @@ following release.
 ## v0.1.7
 
 The follow-ups of the v0.1.6 reviews, checked against current practice (user rulings
-2026-12-04): an established secret scanner behind the lesson leak filter, reviewer-marked
-blocking findings, and three CI additions. **An existing consumer reads "Upgrading from v0.1.6"
+2026-12-04): per-PR review depth by risk class, one script for a pin bump, an established
+secret scanner behind the lesson leak filter, reviewer-marked blocking findings, and three CI
+additions. **An existing consumer reads "Upgrading from v0.1.6"
 below before it bumps its pin.**
 
 Lesson loop:
@@ -16,19 +17,38 @@ Lesson loop:
 - `lessons_check.py scan` runs the hand-written filter (`shape`) and, when gitleaks 8.19.0 or
   later is installed, `gitleaks stdin` with the default rules (`scripts/lessons-gitleaks.toml`,
   never the project's own allow-list) on everything a lesson PR publishes. A crash, a timeout or
-  a missing binary is "not available (shape only)", never "clean", and the publish confirmation
-  shows which. `/dev-brain:promote-lesson` uses `scan` in step 2 and before the push.
-- `shape`'s credential rule is rebuilt in three steps (name part, introducer, value) and is
-  linear: 200,000 characters take a fraction of a second, and a token over 1,000 characters is
-  refused outright. Fourteen ordinary lines it refused now pass (prose after `--password`,
-  `docker run -p 8080:8080`, `password = os.environ[...]`, and others); every earlier must-refuse
-  input is still refused by `shape` alone.
+  gitleaks that is not installed or older than 8.19.0 is "not available (shape only)", never
+  "clean", and the publish confirmation shows which; a gitleaks that is installed but fails on
+  the input (crash, timeout, no report) is a refusal. `/dev-brain:promote-lesson` uses `scan`
+  in step 2 and before the push, on the files git will actually publish (the branch name and
+  the PR title included), and with a nickname set it also refuses the repository's own name.
+- `shape`'s credential rule is rebuilt in three steps (name part, introducer, value). Fourteen
+  ordinary lines it refused now pass (prose after `--password`, `docker run -p 8080:8080`,
+  `password = os.environ[...]`, and others). It is stricter than v0.1.6 elsewhere: a comparison
+  over 69,650 generated credential lines finds none that v0.1.6 refused and v0.1.7 passes (a
+  unit test keeps a smaller version of that comparison), and it now also refuses any tag
+  content or quoted value after a credential name, any URL carrying userinfo, a token over
+  1,000 characters and a line over 20,000. On the tested inputs (200,000 characters of each
+  filler, spaces and tabs included) it runs in a fraction of a second.
 - `GUARD_PROJECT_NICKNAME` (optional, `.claude/guard.conf`): with it, a lesson PR's origin,
   commit, title, body and branch name the nickname and the date, with no repository name, path,
   line or PR number. Without it the origin names the repository, and the confirmation says so.
 
 Review rules:
 
+- Per-PR review depth follows the risk class of the change (`merge-gates.md`, "Per-PR review
+  classes"; it replaces "/code-review high on any code PR"). `scripts/review_class.py` decides
+  the class from the PR's full file list with the lists autopilot already uses: A (routine
+  plan docs: the security reviewer only), B (tests only, or a Dependabot PR the existing check
+  accepts: plus `/code-review low`), C (app code in a component directory, under 400 changed
+  lines outside tests: plus `/code-review medium`), D (any locked, guard or security path, a
+  pin bump, 400 lines or more, anything that fits no class, or a list that cannot be read:
+  plus `/code-review high`). The two reviews start in parallel when the PR opens; a fix round
+  reviews only the delta; a head that only merges the integration branch in cleanly needs no new
+  `/code-review`; the loop stops after the third round. Unchanged: the security reviewer on
+  every head, wait-green, the label on locked paths, who merges, the release review, and the
+  every-10-merges batch review, which runs at `/code-review high`, records each PR's class and
+  covers what classes A to C did not get.
 - Each finding is blocking or non-blocking, and the reviewer marks it. P0/P1, `important` and
   critical/high always block. A P2 or medium carries `blocking` or `non-blocking` with a reason;
   an unmarked one blocks; one about a gate that can fail open, data published where it should not
@@ -36,16 +56,28 @@ Review rules:
   always blocks. The stop rule's condition is now "no blocking finding" plus the security review
   PASS on the head. `VERDICT: PASS` keeps its meaning. `/dev-brain:release-review` holds a
   release on a blocking medium.
-- `/dev-brain:save` Step 9 no longer reads as "the security reviewer or `/code-review`": on a
-  code PR both are required.
+- `/dev-brain:save` Step 9 and the CLAUDE.md core no longer read as "the security reviewer or
+  `/code-review`": the security reviewer is the gate for every class, and `/code-review` at the
+  class's level comes on top for classes B to D.
+- `/dev-brain:autopilot` sends a PASS that still lists a P2 or P3 finding to the user as
+  "merge #N?" instead of merging it unattended, and the security reviewer's own default verdict
+  fails on a P1 as well as a P0.
 
 Scripts:
 
 - `bootstrap.sh` reads existing required checks from both `checks` and the legacy `contexts`
   list (the API returns both), so a legacy extra check counts as stricter protection.
+- `scripts/update-plugin.sh` (plugin, not synced): one script for both moments of a pin bump.
+  `--prepare`, from a dev-brain clone on the release tag: checks the target is a release on
+  `main`, creates the bump branch, moves the pin and `DEV_BRAIN_VERSION`, updates the local
+  plugin, runs the sync and the synced checks, prints every "Upgrading from" block in between,
+  and stops before any commit. Without a flag, after the merge: updates the local plugin,
+  restores `.claude/settings.json` only for the known rewrite, fails unless the install record
+  shows `DEV_BRAIN_VERSION` at the pinned commit, and warns about a user-level marketplace
+  entry. `--check` only reads. No workflow opens the bump PR in this release.
 - `lint-shell.sh` strips a trailing carriage return (a CRLF file's `set -o pipefail` was not
   seen), and a line over 20,000 characters is a finding of its own instead of a scan that runs
-  for minutes.
+  for minutes (a comment line is skipped; a marker on the line above covers a data line).
 - `new-app.sh` strips credentials from the `origin` URL before comparing or printing it, checks
   every `enabledPlugins` entry (id, a JSON boolean, a declared marketplace), and never echoes a
   refused value in its recovery text.
@@ -66,16 +98,24 @@ CI:
 Docs:
 
 - Lessons S35 (a hand-written secret filter does not converge), P41 (a severity band is not a
-  blocking decision), P42 (cap the agents running suites at once).
+  blocking decision), P42 (cap the agents running suites at once), P43 (review depth follows
+  the risk of the change), P44 (a policy plugin is never auto-updated), C31 (the plugin CLI
+  rewrites the project settings file; restore only the known rewrite).
+- CONTRIBUTING: this repository follows the every-10-merges batch review on its own `main`;
+  README "Bumping the pin" is rewritten around `update-plugin.sh`, with the rollout order
+  (canary first) and the line not to keep a user-level marketplace entry.
 
 Upgrading from v0.1.6, in the pin-bump PR:
 
-1. `.claude/settings.json`: set `ref` to the v0.1.7 release commit. `.claude/guard.conf`: set
-   `DEV_BRAIN_VERSION=0.1.7`. Then `claude plugin update dev-brain@dev-brain --scope project`,
-   restart the session, run `sync-brain.sh --check` and the sync.
+1. This once, by hand (v0.1.6 has no `update-plugin.sh`): `.claude/settings.json`: set `ref` to
+   the v0.1.7 release commit. `.claude/guard.conf`: set `DEV_BRAIN_VERSION=0.1.7`. Then
+   `claude plugin update dev-brain@dev-brain --scope project`, restart the session, run
+   `sync-brain.sh --check` and the sync. Or, from a dev-brain clone checked out at `v0.1.7`:
+   `bash <clone>/scripts/update-plugin.sh --prepare` in the consumer checkout does all of that.
+   From the next release on, that command is the bump.
 2. The sync adds `sync-drift.yml`, `sync-drift.sh` and its self-test, and rewrites
    `locked-core.yml`, `ci.yml` and `backend-ci.yml` (one comment line each for the last two),
-   `bootstrap.sh`, `lint-shell.sh`, `lessons-sweep.sh`, their self-tests and the stub `gh`,
+   `bootstrap.sh`, `lint-shell.sh`, `lessons-sweep.sh`, the first two's self-tests and the stub `gh`,
    `test-detect-changes.sh`, `merge-gates.md` and the CLAUDE.md core. No keep block is defaulted
    or dropped.
 3. Optional: `GUARD_PROJECT_NICKNAME=<name>` in `.claude/guard.conf`, so a lesson PR does not
@@ -84,6 +124,11 @@ Upgrading from v0.1.6, in the pin-bump PR:
    CODEOWNERS); see README "Upgrading to v0.1.7 from v0.1.6".
 5. Run `bash .github/scripts/lint-shell.sh` after the sync: a CRLF shell file and a very long
    line are now seen.
+6. Per-PR review: nothing to edit. The sync writes the review classes into
+   `.claude/rules/merge-gates.md` and the CLAUDE.md core; until it lands, the commands apply
+   the deeper of the old and the new rule.
+7. Remove any `dev-brain` entry under `extraKnownMarketplaces` in your own
+   `~/.claude/settings.json`: the project's `.claude/settings.json` is the only pin.
 
 ## v0.1.6
 

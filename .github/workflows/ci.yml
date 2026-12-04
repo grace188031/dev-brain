@@ -1,6 +1,7 @@
 name: CI
 
-# The plugin's own gates, required on main: the hook self-tests, the Python
+# The plugin's own gates (required on main, except zizmor until the user adds it to the
+# branch protection): the hook self-tests, the Python
 # tools' and release scripts' tests plus plan_lint on the fixture consumer, the sync-brain, new-app and
 # template CI-script self-tests, the command pins, the generalisation
 # contract, shellcheck, zizmor on the workflows and the manifest checks. No secret and no token: every

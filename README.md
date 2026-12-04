@@ -262,6 +262,13 @@ a release.
   `drift-schedule` keep block.
 - Reviews now mark each P2 / medium finding `blocking` or `non-blocking`; an unmarked one blocks
   (`.claude/rules/merge-gates.md`, written by the sync).
+- Per-PR review depth now follows the PR's risk class (A to D, decided by
+  `scripts/review_class.py`; "Per-PR review classes" in `merge-gates.md`). Nothing to edit: the
+  sync writes the rule, and until it lands the commands apply the deeper of the old and the new.
+- The bump itself: from a dev-brain clone checked out at `v0.1.7`, run
+  `bash <clone>/scripts/update-plugin.sh --prepare` in this checkout; after the PR merges, run
+  it again without a flag if the session does not show the new version. Remove any `dev-brain`
+  entry under `extraKnownMarketplaces` in your own `~/.claude/settings.json`.
 - Run `bash .github/scripts/lint-shell.sh` after the sync: a shell file with CRLF line endings
   and a line over 20,000 characters are now seen.
 - `.github/workflows/locked-core.yml`: in the `locked-re` keep block, add

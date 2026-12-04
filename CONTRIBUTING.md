@@ -101,7 +101,10 @@ the batch review; user ruling 2026-12-04), on `main`:
   `git log --first-parent --merges --oneline <C>..origin/main`, where `<C>` is the commit that
   ADDED the newest `reviews/batch-*.md`
   (`git log --diff-filter=A --format=%H -1 origin/main -- 'reviews/batch-*.md'`; a later edit of
-  a record does not reset the count).
+  a record does not reset the count). If that command prints nothing there is no record yet:
+  never run the count with an empty `<C>` (`..origin/main` would count nothing); the first
+  record is `reviews/batch-2026-12-04.md`, added by the v0.1.7 release, and until it is on
+  `main` every merge counts.
 - At 10, pause merging and run the batch review before the next merge: `/code-review high` and a
   fresh `dev-brain:security-reviewer` over the combined diff since `<C>`, then one verifier that
   re-runs every reproduced input. Blocking findings are fixed (or verified false) in a PR of
