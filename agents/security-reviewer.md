@@ -114,3 +114,6 @@ finding below P2 (P3, when a prompt asks for it) is non-blocking unless you mark
 When a prompt asks for plain lines instead of a table (`/dev-brain:autopilot` Phase 2e does), a
 P2 line reads `P2 <file:line> blocking: <reason> - <issue>` or
 `P2 <file:line> non-blocking: <reason> - <issue>`; the prompt's own verdict line is unchanged.
+When there is no P2 or P3 finding, such a prompt asks for the exact line `OPEN FINDINGS: none`
+before the verdict line; write the tokens P2 and P3 nowhere else (not even to say there are none),
+because any other P2 or P3 token sends the PR to the user.

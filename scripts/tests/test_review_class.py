@@ -97,7 +97,22 @@ class Classify(unittest.TestCase):
     # --- class B: tests only ---
     def test_tests_only_is_b(self):
         f = ["backend/apps/python-api/tests/test_x.py", "frontend/app/components/Card.test.tsx"]
-        self.expect("B", f, self.counted(f, 900))
+        self.expect("B", f, self.counted(f, 100))
+
+    def test_b_ceiling_400_lines(self):
+        # F-3: a class-B PR (not Dependabot) of 400 or more changed lines in non-A paths is D;
+        # a test-path ERE can match app code (lib/tests/impl.ts), so volume never hides there.
+        f = ["backend/apps/python-api/tests/test_x.py", "frontend/app/lib/tests/impl.ts"]
+        self.expect("B", f, [(199, 0, f[0]), (200, 0, f[1])])
+        self.expect("D", f, [(200, 0, f[0]), (200, 0, f[1])])
+        self.expect("D", [f[1]], [(5000, 0, f[1])])
+
+    def test_b_docs_lines_do_not_count(self):
+        f = ["backend/apps/python-api/tests/test_x.py", "backend/backend_plan/stories/story-1-1-x.md"]
+        self.expect("B", f, [(399, 0, f[0]), (900, 0, f[1])])
+
+    def test_b_without_numstat_is_d(self):
+        self.expect("D", ["backend/apps/python-api/tests/test_x.py"], None, ok=False)
 
     def test_tests_and_docs_is_b(self):
         f = ["backend/apps/python-api/tests/test_x.py", "backend/backend_plan/stories/story-1-1-x.md"]
@@ -110,7 +125,13 @@ class Classify(unittest.TestCase):
     # --- class C: app code under 400 changed lines outside tests ---
     def test_app_code_under_400_is_c(self):
         f = ["frontend/app/lib/format.ts", "frontend/app/tests/format.test.ts"]
-        self.expect("C", f, [(100, 20, f[0]), (2000, 0, f[1])])
+        self.expect("C", f, [(100, 20, f[0]), (200, 0, f[1])])
+
+    def test_test_lines_count_toward_c(self):
+        # F-3: with non-test code in the PR, test lines count toward the 400.
+        f = ["frontend/app/lib/format.ts", "frontend/app/tests/format.test.ts"]
+        self.expect("C", f, [(10, 0, f[0]), (389, 0, f[1])])
+        self.expect("D", f, [(10, 0, f[0]), (390, 0, f[1])])
 
     def test_399_lines_is_c(self):
         f = ["backend/apps/python-api/app/scoring/x.py", "frontend/app/lib/y.ts"]
@@ -125,9 +146,74 @@ class Classify(unittest.TestCase):
         f = ["frontend/app/lib/y.ts", "backend/backend_plan/stories/story-1-1-x.md"]
         self.expect("D", f, [(10, 0, f[0]), (390, 0, f[1])])
 
-    def test_app_code_with_spaces_and_non_ascii_is_c(self):
-        f = ["frontend/app/components/My Card.tsx", "frontend/app/lib/résumé.ts"]
+    def test_app_code_with_spaces_is_c(self):
+        f = ["frontend/app/components/My Card.tsx"]
         self.expect("C", f, self.counted(f))
+
+    def test_non_ascii_app_code_is_d(self):
+        # F-5: a non-ASCII path outside docs and tests (a Unicode look-alike) is D.
+        for p in ["frontend/app/lib/résumé.ts", "frontend/app/lib/аuth.ts"]:
+            with self.subTest(p=p):
+                out = self.expect("D", [p], self.counted([p]))
+                self.assertIn("non-ASCII", out)
+
+    def test_non_ascii_doc_stays_a(self):
+        self.expect("A", ["frontend/frontend_plan/stories/café.md"])
+
+    def test_case_variant_of_a_locked_path_is_d(self):
+        # F-5: matches a locked or guard pattern case-insensitively but not case-sensitively.
+        for p in ["frontend/app/prisma/Schema.prisma", "backend/apps/python-api/app/Models/user.py",
+                  "frontend/app/Package.json", "frontend/app/tests/E2E/a.spec.ts"]:
+            with self.subTest(p=p):
+                out = self.expect("D", [p], self.counted([p]))
+                self.assertIn("case variant", out)
+
+    # --- F-2: dependency files (GUARD_STOP_<name>_DEPS_ERE) are D, except in an accepted Dependabot PR ---
+    DEPS = ["frontend/app/package.json", "frontend/app/pnpm-lock.yaml", "pnpm-lock.yaml",
+            "backend/apps/python-api/pyproject.toml", "backend/apps/python-api/uv.lock"]
+
+    def test_dependency_files_are_d(self):
+        for p in self.DEPS:
+            with self.subTest(p=p):
+                out = self.expect("D", [p], self.counted([p]))
+                self.assertIn("DEPS_ERE", out)
+
+    def test_dependency_files_in_an_accepted_dependabot_pr_are_b(self):
+        ok = f"AUTO-MERGE OK for #7 at {'a' * 40}; x\n"
+        for p in self.DEPS:
+            with self.subTest(p=p):
+                self.expect("B", [p], self.counted([p], 900), extra=self.dependabot(ok))
+
+    def test_dockerfile_and_migrations_follow_the_project_patterns(self):
+        # No new word list: in a component directory they are C unless the project's locked paths
+        # or DENY_RE cover them (the fixture covers neither); at the root they fit no class (D).
+        for p in ["frontend/app/Dockerfile", "backend/apps/python-api/alembic/versions/0001_init.py",
+                  "frontend/app/prisma/migrations/2026_x/migration.sql"]:
+            with self.subTest(p=p):
+                self.expect("C", [p], self.counted([p]))
+                ok = f"AUTO-MERGE OK for #7 at {'a' * 40}; x\n"
+                self.expect("B", [p], self.counted([p]), extra=self.dependabot(ok))
+        self.expect("D", ["Dockerfile"], self.counted(["Dockerfile"]))
+
+    # --- F-4: LOCKED_RE from assignments on non-comment lines; two distinct values fail closed ---
+    def locked_core(self, body):
+        wf = self.tmp / "locked-core.yml"
+        wf.write_text(body, encoding="utf-8")
+        return wf
+
+    def test_commented_locked_re_is_ignored(self):
+        wf = self.locked_core("    # LOCKED_RE='^never$'\n          LOCKED_RE='^\\.github/workflows/|^scripts/ci/'\n")
+        self.expect("D", ["scripts/ci/x.sh"], self.counted(["scripts/ci/x.sh"]), locked=wf)
+
+    def test_only_a_commented_locked_re_is_d(self):
+        wf = self.locked_core("    # LOCKED_RE='^scripts/ci/'\n")
+        self.expect("D", ["backend/backend_plan/plan.json"], locked=wf, ok=False)
+
+    def test_two_distinct_locked_re_values_are_d(self):
+        wf = self.locked_core("  LOCKED_RE='^a/'\n  LOCKED_RE='^b/'\n")
+        self.expect("D", ["backend/backend_plan/plan.json"], locked=wf, ok=False)
+        wf = self.locked_core("  LOCKED_RE='^scripts/ci/'\n  LOCKED_RE='^scripts/ci/'\n")
+        self.expect("A", ["backend/backend_plan/plan.json"], locked=wf)
 
     def test_app_code_without_numstat_is_d(self):
         self.expect("D", ["frontend/app/lib/format.ts"], None, ok=False)
@@ -236,10 +322,10 @@ class Classify(unittest.TestCase):
         self.expect("D", f, ok=False, extra=["--numstat", str(self.tmp / "missing.txt")])
 
     def test_quoted_numstat_path_is_read(self):
-        f = ["frontend/app/lib/café.ts"]
+        f = ["frontend/app/tests/café_test.py"]
         ns = self.tmp / "ns.txt"
-        ns.write_text('3\t1\t"frontend/app/lib/caf\\303\\251.ts"\n', encoding="utf-8")
-        self.expect("C", f, extra=["--numstat", str(ns)])
+        ns.write_text('3\t1\t"frontend/app/tests/caf\\303\\251_test.py"\n', encoding="utf-8")
+        self.expect("B", f, extra=["--numstat", str(ns)])
 
     # --- Dependabot: the verdict of scripts/release/dependabot_check.py, never re-derived ---
     def dependabot(self, text):
@@ -396,6 +482,65 @@ class MergeOnly(unittest.TestCase):
         rc, out = self.run_tool("0" * 40)
         self.assertNotEqual(rc, 0, out)
         self.assertIn("MERGE-ONLY: no", out)
+
+
+class Round(MergeOnly):
+    """`round` (F-1): the scope and level of a fix round's /code-review. The level never drops
+    within a PR; a higher class, a first round or a rewritten history reviews the whole PR."""
+
+    def round(self, cls, last, reviewed=None, head=None):
+        head = head or self.git("rev-parse", "HEAD")
+        p = subprocess.run([sys.executable, "-I", str(TOOL), "round", "--repo", str(self.repo), "--class", cls,
+                            "--last-class", last, "--reviewed", reviewed or self.reviewed, "--head", head,
+                            "--base", "staging"], capture_output=True, text=True)
+        out = p.stdout + p.stderr
+        get = lambda k: (re.findall(rf"^{k}: (\S+)", p.stdout, re.M) or [None])[-1]  # noqa: E731
+        return p.returncode, get("LEVEL"), get("RANGE"), out
+
+    def test_first_round_is_the_whole_pr(self):
+        rc, level, rng, out = self.round("C", "none", reviewed="none", head=self.reviewed)
+        self.assertEqual((rc, level, rng), (0, "medium", f"staging...{self.reviewed}"), out)
+
+    def test_same_class_reviews_the_delta(self):
+        head = self.commit("g.txt", "fix\n", "fix")
+        rc, level, rng, out = self.round("C", "C", head=head)
+        self.assertEqual((rc, level, rng), (0, "medium", f"{self.reviewed}..{head}"), out)
+
+    def test_higher_class_reviews_the_whole_pr_at_the_new_level(self):
+        head = self.commit("g.txt", "fix\n", "fix")
+        rc, level, rng, out = self.round("D", "C", head=head)
+        self.assertEqual((rc, level, rng), (0, "high", f"staging...{head}"), out)
+
+    def test_lower_class_keeps_the_highest_level(self):
+        head = self.commit("g.txt", "fix\n", "fix")
+        rc, level, rng, out = self.round("B", "D", head=head)
+        self.assertEqual((rc, level, rng), (0, "high", f"{self.reviewed}..{head}"), out)
+
+    def test_rewritten_history_reviews_the_whole_pr(self):
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        head = self.commit("h.txt", "rewritten\n", "rewritten")
+        rc, level, rng, out = self.round("C", "C", head=head)
+        self.assertEqual((rc, level, rng), (0, "medium", f"staging...{head}"), out)
+
+    def test_clean_staging_merge_needs_no_code_review(self):
+        self.git("merge", "-q", "--no-ff", "--no-edit", "staging")
+        rc, level, rng, out = self.round("C", "C")
+        self.assertEqual((rc, rng), (0, "none"), out)
+        rc, level, rng, out = self.round("D", "C")
+        self.assertEqual((rc, level), (0, "high"), out)
+        self.assertNotEqual(rng, "none", out)
+
+    def test_class_a_needs_no_code_review(self):
+        rc, level, rng, out = self.round("A", "none", reviewed="none", head=self.reviewed)
+        self.assertEqual((rc, level), (0, "none"), out)
+
+    def test_bad_input_fails_toward_the_whole_pr_at_high(self):
+        rc, level, rng, out = self.round("X", "C")
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(level, "high", out)
+        rc, level, rng, out = self.round("C", "C", head="0" * 40)
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(level, "high", out)
 
 
 if __name__ == "__main__":

@@ -604,9 +604,12 @@ if [ -n "$conf" ] && [ -n "$push" ] && [ "$conf" -lt "$push" ]; then ok "the pub
 # from save.md, autopilot.md and the CLAUDE.md core, decided by scripts/review_class.py. ---
 CLASS_HEAD='| Class | Paths (from guard.conf and the autopilot Phase 2e lists, never a new list) | Per-PR review |'
 CLASS_A='| A | Only routine allow-list paths that are docs: plan docs, plan.json, batch records | A fresh security reviewer on the head SHA (the merge gate, unchanged). No `/code-review`. |'
-CLASS_B='| B | Only tests, or a Dependabot minor/patch PR (`dependabot_check.py` prints `AUTO-MERGE OK` for this PR and head) | The security reviewer, plus `/code-review low` on the hand-written part only (a Dependabot PR has none). The Dependabot check still applies. |'
-CLASS_C='| C | App code outside locked, security and guard paths, under 400 changed lines outside tests | The security reviewer and `/code-review medium`, started in parallel when the PR opens. |'
-CLASS_D='| D | Any locked path (`GUARD_LOCKED_PATHS_ERE`, `LOCKED_RE`), security-class words (`DENY_RE`), workflows, hooks, scripts a gate runs, any CLAUDE.md, auth, payments, schema, a pin bump, or a class-C PR of 400 changed lines or more | The security reviewer and `/code-review high`, in parallel. |'
+# Gate review of v0.1.7 (F-2, F-3, F-5): dependency files are D outside an accepted Dependabot PR; B has a
+# 400-line ceiling too and C counts test lines; case variants of locked paths and non-ASCII code are D.
+CLASS_B='| B | Only tests, under 400 changed lines outside the class-A docs, or a Dependabot minor/patch PR (`dependabot_check.py` prints `AUTO-MERGE OK` for this PR and head) | The security reviewer, plus `/code-review low` on the hand-written part only (a Dependabot PR has none). The Dependabot check still applies. |'
+CLASS_C='| C | App code outside locked, security, guard and dependency paths, under 400 changed lines in all its paths (tests included) | The security reviewer and `/code-review medium`, started in parallel when the PR opens. |'
+CLASS_D='| D | Any locked path (`GUARD_LOCKED_PATHS_ERE`, `LOCKED_RE`) or a case variant of one, security-class words (`DENY_RE`), dependency manifests and lockfiles (`GUARD_STOP_<name>_DEPS_ERE`, outside an accepted Dependabot PR), workflows, hooks, scripts a gate runs, any CLAUDE.md, auth, payments, schema, a pin bump, a non-ASCII path outside docs and tests, or a class-B or class-C PR of 400 changed lines or more | The security reviewer and `/code-review high`, in parallel. |'
+present 'Dockerfiles and migrations are class D only when the project'"'"'s locked paths or `DENY_RE` cover them' "$MG"
 NO_CLASS='Any path that fits no class makes the PR class D.'
 FAILED_LIST='A failed listing also makes it class D (fail closed)'
 CLASS_REF='The review class (A to D) and the `/code-review` level it sets are stated once, in `.claude/rules/merge-gates.md` "Per-PR review classes".'
@@ -632,14 +635,28 @@ present 'After the third round, stop: split or rethink the PR' "$MG"
 present '| Third review round on one PR |'
 # The commands run the script with Phase 2e's own two variables (one definition: the script has no
 # list of its own) and treat a non-zero exit or a missing class as D.
-CLASSIFY='python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_class.py" classify --files "$S/files.txt" --numstat "$S/numstat.txt" --allow-re "$ALLOW_RE" --deny-re "$DENY_RE"'
+# F-6: the patterns come from the integration branch (`git show origin/staging:<file>`), never the
+# PR's checkout, so a PR never supplies the patterns that classify it.
+CLASSIFY='python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_class.py" classify --files "$S/files.txt" --numstat "$S/numstat.txt" --allow-re "$ALLOW_RE" --deny-re "$DENY_RE" --guard-conf "$S/guard.conf" --locked-core "$S/locked-core.yml"'
 RCLASS_LINE='[ -n "$RCLASS" ] || RCLASS=D'
+# F-1: every fix round's /code-review level and range come from `review_class.py round`.
+ROUND='python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_class.py" round --class "$RCLASS" --last-class "$LAST_CLASS" --reviewed "$LAST_REVIEWED" --head "$SHA" --base origin/staging'
+ROUND_REF='Each review round runs the `/code-review` level and range that `review_class.py round` prints (the fix-round rule in `.claude/rules/merge-gates.md` "Per-PR review classes"), and records the reviewed SHA, its review class and the `/code-review` level of the round'
 for f in "$F" "$SAVE"; do
   present "$CLASSIFY" "$f"
   present "$RCLASS_LINE" "$f"
   present 'git -C {main-checkout} -c core.quotePath=false diff --numstat --no-renames "origin/staging...$SHA"' "$f"
-  present 'review_class.py merge-only' "$f"
+  present 'git -C {main-checkout} show origin/staging:.claude/guard.conf > "$S/guard.conf"' "$f"
+  present 'git -C {main-checkout} show origin/staging:.github/workflows/locked-core.yml > "$S/locked-core.yml"' "$f"
+  present "$ROUND" "$f"
+  present "$ROUND_REF" "$f"
 done
+WHOLE='When the new head'"'"'s class is higher than the class of the last `/code-review`, or the last reviewed head is not an ancestor of the new head (a rebase or force-push), that round reviews the whole PR (`origin/staging...<head>`) at the new level'
+present "$WHOLE" "$MG"
+n=$(cd "$PLUGIN" && grep -rlF -- "$WHOLE" commands agents skills template | wc -l | tr -d ' ')
+if [ "$n" = 1 ]; then ok "fix-round scope: stated in exactly one file"; else bad "fix-round scope: stated in $n files (want 1: merge-gates.md)"; fi
+present 'a lower class never lowers the level within one PR: the round runs at the highest class the PR has had' "$MG"
+present 'python3 <plugin root>/scripts/review_class.py round --class <class> --last-class <class of the last /code-review> --reviewed <last-reviewed-sha> --head <sha> --base origin/staging' "$MG"
 present '--dependabot-verdict "$S/dependabot.txt" --pr {pr-number} --sha "$SHA"' "$SAVE"
 if [ ! -f "$PLUGIN/scripts/review_class.py" ] || grep -nE "turnstile|coupon|presign" "$PLUGIN/scripts/review_class.py" >/dev/null; then bad "review_class.py carries a deny list of its own"; else ok "review_class.py carries no deny list of its own (Phase 2e passes DENY_RE)"; fi
 # Speed: both reviewers start in parallel when the PR opens; the session may start the next PR.
@@ -692,28 +709,53 @@ else bad "review class: a failed listing is class D with a non-zero exit (no CLA
 absent_in '(or `/code-review`)' "$CORE"
 present 'the security reviewer on the head is the merge gate for every review class, and `/code-review` at the class'"'"'s level is required on top of it for classes B, C and D' "$CORE"
 
-# R5 (v0.1.7 release review, security review A1): an open P2 or P3 finding line in the Phase 2e report is
-# "merge #N?", whatever the verdict line says (merge-gates.md: an open blocking P2 keeps the loop open, and
-# any open finding goes to the user). The parse lines are taken from autopilot.md as written and run on
-# sample reports: the plain-line form the prompt asks for, the agent's table form, and a clean report.
-present 'OPEN=$(grep -E '"'"'^[[:space:]]*(([-*][[:space:]]+)?P[23]([^[:alnum:]]|$)|\|[^|]*\|[[:space:]]*P[23][[:space:]]*\|)'"'"' <<<"$BODY" || true)'
-present 'a non-empty `OPEN` (an open P2 or P3 finding line, blocking or not) is "merge #N?"'
-PARSE=$(grep -E '^   (LAST|BODY|HIGH|OPEN)=' "$F")
+# R5 / D-1 (v0.1.7 gate review): the Phase 2e parse fails closed on P2 and P3. A PASS is accepted for an
+# unattended merge only when the report holds the exact line `OPEN FINDINGS: none` once and, with that line
+# removed, no P2 or P3 token at all (any case, as a whole token): a finding-line shape list missed nine
+# common shapes. A report that merely discusses "P2" in prose goes to the user: the safe direction.
+# The parse lines are taken from autopilot.md as written and run on sample reports.
+NONE_LINE='OPEN FINDINGS: none'
+present 'NONE=$(grep -cx '"'"'OPEN FINDINGS: none'"'"' <<<"$BODY" || true)'
+present 'OPEN=$(grep -vx '"'"'OPEN FINDINGS: none'"'"' <<<"$BODY" | grep -iE '"'"'(^|[^[:alnum:]])P[23]([^[:alnum:]]|$)'"'"' || true)'
+present 'when there is no P2 or P3 finding, write this exact line before the `VERDICT:` line: `OPEN FINDINGS: none`'
+present '`NONE` is exactly 1 and `OPEN` is empty'
+present 'a report that merely discusses P2 or P3 in prose goes to the user (the safe direction)'
+absent 'a non-empty `OPEN` (an open P2 or P3 finding line, blocking or not) is "merge #N?"'
+absent '\|[^|]*\|[[:space:]]*P[23][[:space:]]*\|'
+present "the exact line \`$NONE_LINE\`" "$SR"
+PARSE=$(grep -E '^   (LAST|BODY|HIGH|NONE|OPEN)=' "$F")
 accepts() {  # accepts <report text>: 0 when Phase 2e's parse would accept the report as PASS
   printf '%s\n' "$1" > "$TMP/report.txt"
-  REPORT="$TMP/report.txt" bash -c 'eval "$1"; [ "$LAST" = "VERDICT: PASS" ] && [ -z "$HIGH" ] && [ -z "${OPEN:-}" ]' _ "$PARSE"
+  REPORT="$TMP/report.txt" bash -c 'eval "$1"; [ "$LAST" = "VERDICT: PASS" ] && [ -z "$HIGH" ] && [ "${NONE:-}" = 1 ] && [ -z "${OPEN:-}" ]' _ "$PARSE"
 }
-if [ "$(grep -cE '^   (LAST|BODY|HIGH|OPEN)=' "$F")" = 4 ]; then ok "verdict parse: LAST, BODY, HIGH and OPEN lines present"; else bad "verdict parse: LAST, BODY, HIGH and OPEN lines present"; fi
-R_CLEAN=$'REVIEWED: a.md\nNo P2 or P3 findings; nothing else to report.\nVERDICT: PASS'
-R_BLOCK=$'REVIEWED: x.sh\nP2 x.sh:3 blocking: gate fails open - exits 0 when the scanner is missing\nVERDICT: PASS'
-R_NONBLOCK=$'REVIEWED: x.sh\nP2 x.sh:3 non-blocking: wording only - comment typo\nVERDICT: PASS'
-R_P3=$'REVIEWED: x.sh\n- P3 x.sh:9 non-blocking: style\nVERDICT: PASS'
-R_TABLE=$'REVIEWED: x.sh\n| 2 | P2 | blocking: a check skipped into a pass | x.sh:3 | Risk | d | f |\nVERDICT: PASS'
-R_P1=$'REVIEWED: x.sh\nP1 x.sh:3 auth bypass\nVERDICT: PASS'
-if accepts "$R_CLEAN"; then ok "verdict parse: a clean PASS (that names no P2 or P3) is accepted"; else bad "verdict parse: a clean PASS (that names no P2 or P3) is accepted"; fi
-for r in "$R_BLOCK" "$R_NONBLOCK" "$R_P3" "$R_TABLE" "$R_P1"; do
-  if accepts "$r"; then bad "verdict parse: an open finding is merge #N?: $(sed -n 2p <<<"$r" | cut -c1-50)"; else ok "verdict parse: an open finding is merge #N?: $(sed -n 2p <<<"$r" | cut -c1-50)"; fi
+if [ "$(grep -cE '^   (LAST|BODY|HIGH|NONE|OPEN)=' "$F")" = 5 ]; then ok "verdict parse: LAST, BODY, HIGH, NONE and OPEN lines present"; else bad "verdict parse: LAST, BODY, HIGH, NONE and OPEN lines present"; fi
+R_CLEAN=$'REVIEWED: a.md\nOPEN FINDINGS: none\nVERDICT: PASS'
+R_CLEAN_NOLINE=$'REVIEWED: a.md\nNothing to report.\nVERDICT: PASS'
+R_PROSE=$'REVIEWED: a.md\nOPEN FINDINGS: none\nI looked for P2 issues and found none.\nVERDICT: PASS'
+R_TWICE=$'REVIEWED: a.md\nOPEN FINDINGS: none\nOPEN FINDINGS: none\nVERDICT: PASS'
+R_P1=$'REVIEWED: x.sh\nOPEN FINDINGS: none\nP1 x.sh:3 auth bypass\nVERDICT: PASS'
+if accepts "$R_CLEAN"; then ok "verdict parse: a clean PASS with the exact OPEN FINDINGS line is accepted"; else bad "verdict parse: a clean PASS with the exact OPEN FINDINGS line is accepted"; fi
+for r in "$R_CLEAN_NOLINE" "$R_PROSE" "$R_TWICE" "$R_P1"; do
+  if accepts "$r"; then bad "verdict parse: merge #N?: $(sed -n 2,3p <<<"$r" | paste -sd' ' - | cut -c1-60)"; else ok "verdict parse: merge #N?: $(sed -n 2,3p <<<"$r" | paste -sd' ' - | cut -c1-60)"; fi
 done
+# The nine shapes a line-shape parser missed, each in a report that also carries the clean line.
+while IFS= read -r shape; do
+  r=$'REVIEWED: x.sh\nOPEN FINDINGS: none\n'"$shape"$'\nVERDICT: PASS'
+  if accepts "$r"; then bad "verdict parse: an open P2/P3 is merge #N?: $shape"; else ok "verdict parse: an open P2/P3 is merge #N?: $shape"; fi
+done <<'SHAPES'
+**P2** x.sh:3 blocking: fails open
+1. P2 x.sh:3 blocking: fails open
+[P2] x.sh:3 blocking: fails open
++ P2 x.sh:3 blocking: fails open
+> P2 x.sh:3 blocking: fails open
+| P2 | x.sh:3 | blocking |
+| 1 | x.sh:3 | P2 | blocking |
+Findings: P2 x.sh:3 blocking: fails open
+p2 x.sh:3 blocking: fails open
+P2 x.sh:3 non-blocking: wording only
+- P3 x.sh:9 non-blocking: style
+| 2 | P2 | blocking: a check skipped into a pass | x.sh:3 | Risk | d | f |
+SHAPES
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
