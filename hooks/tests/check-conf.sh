@@ -12,6 +12,10 @@
 #     ERE that GUARD_APPROVAL_DIRS now replaces);
 #   - DEV_BRAIN_VERSION, when set, is x.y.z (plan-lint-ci.sh requires it and
 #     compares it with the pinned plugin.json version).
+#   - GUARD_PROJECT_NICKNAME, when set, is a short plain name (the name a public
+#     dev-brain lesson PR gives this project): letters, digits, space, . _ -,
+#     starting with a letter or digit, at most 40 characters; no / # @ (the
+#     same rule as scripts/lessons_check.py NICKNAME_RE).
 # Exit 0 = valid; 1 = problems (listed); 2 = usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
@@ -31,6 +35,9 @@ else
   [ -n "$(guard_expected_rows)" ] || problem "GUARD_EXPECTED_ROW is unset: wait-green.sh can never certify a PR"
   dbv=$(guard_conf_get DEV_BRAIN_VERSION '')
   [ -z "$dbv" ] || grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<< "$dbv" || problem "DEV_BRAIN_VERSION must be x.y.z, the pinned plugin.json version (got '$dbv')"
+  nick=$(guard_conf_get GUARD_PROJECT_NICKNAME '')
+  [ -z "$nick" ] || grep -qE '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$' <<< "$nick" \
+    || problem "GUARD_PROJECT_NICKNAME must be a short plain name: letters, digits, space, . _ - (no / # @), starting with a letter or digit, at most 40 characters; quote it and put a comment on its own line (got '$nick')"
   for v in GUARD_LOCKED_PATHS_ERE GUARD_LOCKED_BASENAMES_ERE GUARD_EXTRA_APPROVAL_PATHS_ERE GUARD_RELEASE_TAG_ERE GUARD_THEIRS_FILES_ERE GUARD_TEST_PATH_ERE GUARD_TEST_FILE_TEXT_ERE GUARD_SCOPE_ALWAYS_ERE; do
     val=${!v}
     [ -z "$val" ] || ere_ok "$val" || problem "$v is not a valid ERE: $val"

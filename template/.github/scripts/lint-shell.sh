@@ -41,8 +41,19 @@
 #      not, inside the gh call is skipped whole. gh prints an
 #      HTTP error's JSON body on STDOUT and exits non-zero, so the error body
 #      is kept as if it were the answer.
+# A trailing CR (a file with CRLF line endings) is stripped from each line
+# before anything is matched: the shebang, pipefail, the marker and both rules.
+# A line longer than 20,000 characters is not parsed: it is reported as a
+# finding of its own ("line too long to lint"), so it never hides a finding
+# silently. Split it, or cover it with a `# lint-shell: ok <reason>` marker on
+# the line DIRECTLY ABOVE it, alone on that line or trailing it (for a heredoc
+# opener, so an embedded blob's data stays unchanged). A marker on the long
+# line itself is not read. A long line whose first non-blank character is `#`
+# is a comment and is skipped. A long code line that contains `pipefail`
+# anywhere (a fixed-string search) turns rule 1 on for its file, covered or not.
 # Lines that end in `\` are joined with the next before the rules run (the
-# finding names the first line). Comment lines are skipped, and so is a
+# finding names the first line); a line too long to lint is never joined.
+# Comment lines are skipped, and so is a
 # trailing comment (a `#` at the start of a word, outside quotes). A deliberate
 # use is allowed with a marker on the same line (or any joined line):
 # `# lint-shell: ok <reason>`; the reason is required, and a marker with no
@@ -57,6 +68,11 @@
 #     string that holds the pattern can give a false positive (use the
 #     marker), and `set -o pipefail` inside a string counts as turning it on;
 #   - pipefail inherited from a sourced file or the caller is not seen;
+#   - on a line too long to lint, the word `pipefail` anywhere (a string or
+#     a heredoc blob included) turns rule 1 on for the file, which can give a
+#     false positive later in it (use the marker there); a pipe into a quiet
+#     grep ON that long line is never seen (the line is a finding, or the
+#     marker above it says it was looked at);
 #   - grep reached through an alias, a function, `xargs`, `sh -c`, or a wrapper
 #     whose option takes a separate value (`sudo -u root grep -q`) is not seen;
 #   - backtick substitutions and `|| echo ...` fallbacks for rule 2 are not
@@ -95,6 +111,7 @@ while IFS= read -r -d '' f; do
     *.*) continue ;;
     *) first=""
        IFS= read -r first < "$f" || [ -n "$first" ] || continue
+       first=${first%$'\r'}
        [[ $first =~ $SHEBANG_RE ]] || continue ;;
   esac
   # ./ prefix: a file named `-` (or anything awk could take for stdin) is
@@ -219,19 +236,58 @@ function gh_status_dropped(c,   i, e, body, after, pre) {
   return 0
 }
 function report(msg) { print F ":" START ": " msg; found++ }
+# lead_hash(s): 1 when the first non-blank character of s is `#` (a comment line);
+# reads only the leading blanks, never the whole of a long line.
+function lead_hash(s,   j, c) {
+  for (j = 1; ; j++) {
+    c = substr(s, j, 1)
+    if (c != " " && c != "\t") return (c == "#")
+  }
+}
+# marked_above(i): 1 when line i-1 (itself short enough to lint) carries a valid
+# `# lint-shell: ok <reason>` in its comment part, alone or trailing (a heredoc
+# opener); that marker covers a line too long to lint directly below it.
+function marked_above(i,   p, c) {
+  if (i < 2 || ((i - 1) in LONG)) return 0
+  p = L[i - 1]; c = code(p)
+  return match(substr(p, length(c) + 1), /#[ \t]*lint-shell:[ \t]*ok[ \t]+[^ \t]/) > 0
+}
 function scan(f,   line, nr, i, c, pf, raw, ok, why, k, rc, logical, mk, bad, cl) {
   nr = 0; pf = 0
-  while ((rc = (getline line < f)) > 0) { nr++; L[nr] = line; if (sets_pipefail(code(line))) pf = 1 }
+  while ((rc = (getline line < f)) > 0) {
+    nr++
+    # A CRLF file: the CR is not part of the line (pipefail, the marker, both rules).
+    if (substr(line, length(line)) == CR) line = substr(line, 1, length(line) - 1)
+    L[nr] = line
+    # A line over MAXLEN is never parsed (the parse is quadratic in some awks);
+    # it is a finding of its own below, so it cannot hide one silently. A long
+    # comment line is skipped like any comment. A long code line that holds
+    # `pipefail` anywhere (a fixed-string search, no regex over the line) turns
+    # rule 1 on for the file, whether or not a marker covers the line.
+    if (length(line) > MAXLEN) {
+      LONG[nr] = 1
+      if (lead_hash(line)) LONGC[nr] = 1
+      else if (index(line, "pipefail") > 0) pf = 1
+      continue
+    }
+    if (sets_pipefail(code(line))) pf = 1
+  }
   if (rc < 0) { print "lint-shell: cannot read " f > "/dev/stderr"; return }
   close(f)
   scanned++
   F = substr(f, 3)
   for (i = 1; i <= nr; i++) {
-    START = i; raw = L[i]; logical = code(raw); mk = 0; bad = 0
-    # Join `\`-continued lines (the code part of each).
+    START = i; raw = L[i]
+    if (i in LONG) {
+      if (!(i in LONGC) && !marked_above(i))
+        report("line too long to lint (over " MAXLEN " characters), so neither rule was checked on it; fix: split it, or put `# lint-shell: ok <reason>` alone on the line directly above it (or at the end of that line, for a heredoc opener)")
+      continue
+    }
+    logical = code(raw); mk = 0; bad = 0
+    # Join `\`-continued lines (the code part of each); never a line too long to lint.
     comments = substr(raw, length(logical) + 1)
     k = i
-    while (logical ~ /\\$/ && k < nr) {
+    while (logical ~ /\\$/ && k < nr && !((k + 1) in LONG)) {
       k++; cl = code(L[k]); comments = comments "\n" substr(L[k], length(cl) + 1)
       sub(/\\$/, "", logical); logical = logical " " cl
     }
@@ -253,10 +309,12 @@ function scan(f,   line, nr, i, c, pf, raw, ok, why, k, rc, logical, mk, bad, cl
     }
     i = k
   }
-  for (i = 1; i <= nr; i++) delete L[i]
+  for (i = 1; i <= nr; i++) { delete L[i]; if (i in LONG) delete LONG[i]; if (i in LONGC) delete LONGC[i] }
 }
 BEGIN {
   SQ = sprintf("%c", 39)
+  CR = sprintf("%c", 13)
+  MAXLEN = 20000
   # After the pipe: groups, `!`, if/while/until; VAR=value; wrappers (option
   # words only; timeout with its duration); a path, backslash or quotes; the
   # grep family (z, bz, xz, g prefixes; e, f).

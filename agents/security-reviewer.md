@@ -61,10 +61,18 @@ convention); its security doc is `plan_sync/SECURITY.md` when present.
     a route's auth only by a generated Auth column: that column is read from the code, so it
     agrees with whatever the PR does.
 
-### P2 — MEDIUM (fix in follow-up)
+### P2 — MEDIUM (each one marked blocking or non-blocking)
 12. **Logging PII**: user emails, names, or tokens in log output
 13. **Missing CSRF Protection**: state-changing GETs, missing CSRF tokens on forms
 14. **Dependency Risk**: new dependencies without justification, known CVEs
+
+Every P2 finding carries `blocking: <reason>` or `non-blocking: <reason>`, the reason one clause
+(the review-loop stop rule in the project's `.claude/rules/merge-gates.md` reads this mark: a
+blocking P2 keeps the review loop open even when the verdict is PASS). An unmarked P2 is blocking.
+A P2 is blocking by definition when it is any of: (1) a gate or check that can fail open or be skipped into a pass; (2) data published or sent somewhere it should not go; (3) a destructive or privileged action on the wrong target; (4) an existing protection silently weakened.
+You may not mark those non-blocking. Mark any other P2 by what it costs if it ships as is; a
+finding below P2 (P3, when a prompt asks for it) is non-blocking unless you mark it
+`blocking: <reason>`. P0 and P1 are always blocking and carry no mark.
 
 ## Process
 1. Get the list of changed files: `git diff --name-only origin/<integration branch>...HEAD`
@@ -79,7 +87,8 @@ convention); its security doc is `plan_sync/SECURITY.md` when present.
 
 ## Rules
 - You are a **reporter**, not a fixer. Output findings only.
-- Be specific: file path, line number, exact vulnerability, severity, fix suggestion.
+- Be specific: file path, line number, exact vulnerability, severity, the blocking mark of a P2,
+  fix suggestion.
 - Do NOT flag false positives to pad the report. Only real issues.
 - If you find ZERO issues, say so clearly; a clean report is valuable.
 - Say explicitly whether the project has a tenant module and how you decided (where you counted
@@ -93,9 +102,18 @@ convention); its security doc is `plan_sync/SECURITY.md` when present.
 **Tenant module:** present / absent (where counted)
 **Issues found:** N (P0: X, P1: Y, P2: Z)
 
-| # | Severity | File:Line | Issue | Description | Fix |
-|---|----------|-----------|-------|-------------|-----|
-| 1 | P0 | app/routes/payments.py:45 | SQL Injection | Raw f-string in query | Use parameterized query |
+| # | Severity | Blocking | File:Line | Issue | Description | Fix |
+|---|----------|----------|-----------|-------|-------------|-----|
+| 1 | P0 | blocking | app/routes/payments.py:45 | SQL Injection | Raw f-string in query | Use parameterized query |
+| 2 | P2 | blocking: the audit step now passes when the scanner is missing (a check skipped into a pass) | .github/scripts/audit.sh:31 | Dependency Risk | `command -v` miss exits 0 | Exit non-zero when the scanner is absent |
+| 3 | P2 | non-blocking: a dev-only dependency, never in the shipped build | web/package.json:58 | Dependency Risk | New devDependency without a stated reason | Name the reason in the PR body |
 
-**Verdict:** PASS / FAIL (any P0 = FAIL)
+**Verdict:** PASS / FAIL (any P0 or P1 = FAIL)
 ```
+
+When a prompt asks for plain lines instead of a table (`/dev-brain:autopilot` Phase 2e does), a
+P2 line reads `P2 <file:line> blocking: <reason> - <issue>` or
+`P2 <file:line> non-blocking: <reason> - <issue>`; the prompt's own verdict line is unchanged.
+When there is no P2 or P3 finding, such a prompt asks for the exact line `OPEN FINDINGS: none`
+before the verdict line; write the tokens P2 and P3 nowhere else (not even to say there are none),
+because any other P2 or P3 token sends the PR to the user.

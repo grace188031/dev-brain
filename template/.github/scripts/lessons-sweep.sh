@@ -21,9 +21,12 @@
 #     check the pin's provenance (refs/remotes/upstream/<branch>), so dev-brain's
 #     current LESSONS.md is read from there with no further network call. The
 #     file is data only: lessons_check.py (from the PINNED commit) reads it;
-#   - dev-brain's open PRs: `gh pr list --repo` with GH_TOKEN (sent only to
-#     GitHub's API, like the issue calls); when that is refused, one
-#     unauthenticated API call (60 an hour per runner address).
+#   - dev-brain's open PRs: first `gh pr list --repo` with GH_TOKEN, this job's own
+#     GITHUB_TOKEN (sent only to GitHub's API, like the issue calls). GitHub's docs
+#     limit that token's permissions to the repository that contains the workflow
+#     and do not say whether it may READ another public repository's pull requests,
+#     so when that call is refused, one unauthenticated REST call reads the same
+#     public list (60 an hour per runner address).
 # A failure to obtain either input, or a sweep that does not produce a valid
 # result, means the sweep could not run: a warning in the job summary, a
 # comment on the open sweep issue when there is one, and exit 0, never a false
@@ -93,8 +96,9 @@ PLUGIN=${DEV_BRAIN_ROOT:-}
 git -C "$PLUGIN" show "refs/remotes/upstream/$BRANCH:skills/lessons/LESSONS.md" > "$T/LESSONS.md" 2>/dev/null \
   || cannot "dev-brain's $BRANCH copy of skills/lessons/LESSONS.md is not in the fetched clone"
 
-# dev-brain's open PRs: authenticated through gh first, the unauthenticated REST call
-# when gh is refused; both are reduced to number, headRefName, isCrossRepository, body.
+# dev-brain's open PRs: the job token through gh first (whether it may read another
+# public repository is not documented), the unauthenticated REST call when gh is refused;
+# both are reduced to number, headRefName, isCrossRepository, body.
 if gh pr list --repo "$SLUG" --state open --limit 100 --json number,title,headRefName,isCrossRepository,body \
      > "$T/pulls.json" 2> "$T/gh-pr.err"; then
   SHAPE=gh

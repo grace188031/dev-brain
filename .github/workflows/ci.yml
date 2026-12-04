@@ -1,10 +1,12 @@
 name: CI
 
-# The plugin's own gates, required on main: the hook self-tests, the Python
+# The plugin's own gates (required on main, except zizmor until the user adds it to the
+# branch protection): the hook self-tests, the Python
 # tools' and release scripts' tests plus plan_lint on the fixture consumer, the sync-brain, new-app and
 # template CI-script self-tests, the command pins, the generalisation
-# contract, shellcheck and the manifest checks. No secret and no token: every
-# job reads only its own checkout.
+# contract, shellcheck, zizmor on the workflows and the manifest checks. No secret and no token: every
+# job reads only its own checkout (the Python tools job also downloads the
+# pinned, sha256-verified gitleaks release, with no credential).
 on:
   pull_request:
   push:
@@ -39,6 +41,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The real-scanner case of lessons_check.py `scan` (RealGitleaksTests) runs only with
+      # gitleaks on PATH; without it the test skips. The pin is the consumers' Secrets Scan one
+      # (template/.github/workflows/secrets-scan.yml): the version and this digest move together,
+      # never one without the other, and a failed download or digest check stops the job.
+      - name: Install gitleaks (pinned, sha256-verified)
+        env:
+          GITLEAKS_VERSION: 8.24.3
+          GITLEAKS_SHA256: 9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c
+        run: |
+          set -euo pipefail
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks-bin"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+          echo "$RUNNER_TEMP/gitleaks-bin" >> "$GITHUB_PATH"
       - name: Unit tests (stdlib)
         run: |
           set -uo pipefail
@@ -78,11 +96,12 @@ jobs:
           git config --global user.email ci@example.invalid
           git config --global user.name ci
           rc=0
-          for t in scripts/ci/tests/test-sync-brain.sh scripts/ci/tests/test-new-app.sh scripts/ci/tests/autopilot-pins.sh scripts/ci/tests/test-literals.sh \
+          for t in scripts/ci/tests/test-sync-brain.sh scripts/ci/tests/test-new-app.sh scripts/ci/tests/test-update-plugin.sh scripts/ci/tests/autopilot-pins.sh scripts/ci/tests/test-literals.sh \
                    template/.github/scripts/test-detect-changes.sh template/.github/scripts/test-pr-body-check.sh \
                    template/.github/scripts/tests/test-check-health-ready.sh template/.github/scripts/tests/test-preview-smoke-guard.sh \
                    template/.github/scripts/tests/test-plan-lint-ci.sh template/.github/scripts/tests/test-bootstrap.sh \
-                   template/.github/scripts/tests/test-lint-shell.sh template/.github/scripts/tests/test-lessons-sweep.sh; do
+                   template/.github/scripts/tests/test-lint-shell.sh template/.github/scripts/tests/test-lessons-sweep.sh \
+                   template/.github/scripts/tests/test-sync-drift.sh; do
             echo "== $t"
             bash "$t" || { echo "::error::$t failed"; rc=1; }
           done
@@ -120,7 +139,7 @@ jobs:
           shellcheck --version
           # -x follows the `# shellcheck source=` directives; -P SCRIPTDIR
           # resolves them relative to each script.
-          shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh \
+          shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/*.sh scripts/lib/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh \
             template/.github/scripts/*.sh template/.github/scripts/tests/*.sh \
             template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
       # The synced shell lint, run on this whole repository (every tracked
@@ -128,6 +147,57 @@ jobs:
       # `gh api ... || true` substitution are findings.
       - name: lint-shell
         run: bash template/.github/scripts/lint-shell.sh
+
+  # zizmor (docs.zizmor.sh), the static analyzer for GitHub Actions workflows,
+  # over this repository's workflows AND template/.github/workflows/ (what
+  # every consumer runs after sync-brain, so this scan covers them). Pinned
+  # with hashes in .github/requirements-ci.txt (Dependabot: pip, /.github).
+  # OFFLINE (--offline, and no token in the environment): the four online-only
+  # audits (impostor-commit, ref-confusion, known-vulnerable-actions,
+  # stale-action-refs) do not run; every other audit does. Default persona
+  # ("regular"): any finding exits 11-14 and fails the job. An accepted finding
+  # carries `# zizmor: ignore[<audit>] <reason>` on its own line, never a
+  # blanket ignore or a disabled audit.
+  zizmor:
+    name: zizmor (workflow security)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install zizmor (exact pin, hash-checked)
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --require-hashes --only-binary :all: -r .github/requirements-ci.txt
+          zizmor --version
+      - name: zizmor on .github/workflows/ and template/.github/workflows/ (offline)
+        run: |
+          set -uo pipefail
+          zizmor --offline .github/workflows template/.github/workflows
+      # The gate cannot rot: a known-bad workflow (outside .github/workflows/,
+      # so GitHub never runs it) must give a template-injection finding. A
+      # zizmor that scans nothing (exit 3), errors (1/2) or stops flagging it
+      # turns this step red.
+      - name: Self-check (the known-bad fixture must be flagged)
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/zizmor-bad.json"
+          # GitHub runs this as `bash -e`: the expected non-zero exit must not end
+          # the step before it is read.
+          rc=0
+          zizmor --offline --format=json scripts/ci/tests/fixtures/zizmor-bad.yml > "$OUT" || rc=$?
+          echo "zizmor exit on the bad fixture: $rc"
+          if [ "$rc" -lt 11 ] || [ "$rc" -gt 14 ]; then
+            echo "::error::zizmor did not report findings on scripts/ci/tests/fixtures/zizmor-bad.yml (exit $rc; findings are 11-14)."; exit 1
+          fi
+          python3 -c 'import json,sys; ids={f["ident"] for f in json.load(open(sys.argv[1]))}; print("audits:", sorted(ids)); sys.exit(0 if "template-injection" in ids else 1)' "$OUT" \
+            || { echo "::error::zizmor ran but did not flag the fixture's template injection."; exit 1; }
 
   manifest:
     name: Plugin manifest

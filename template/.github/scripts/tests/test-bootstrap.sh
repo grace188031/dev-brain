@@ -16,7 +16,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 SCRIPT=${BOOTSTRAP_SCRIPT:-$HERE/../bootstrap.sh}
 case $SCRIPT in /*) ;; *) SCRIPT="$PWD/$SCRIPT" ;; esac
-unset STUB_FAIL STUB_FAIL_WRITE STUB_FAIL_LABEL_LIST STUB_BIG_404 STUB_SHA_SUFFIX STUB_REPO_VIEW
+unset STUB_FAIL STUB_FAIL_WRITE STUB_FAIL_LABEL_LIST STUB_BIG_404 STUB_SHA_SUFFIX STUB_REPO_VIEW STUB_LEGACY_CONTEXTS STUB_EMPTY_PROTECTION
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/test-bootstrap.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 STATE="$WORK/state.json"
@@ -382,6 +382,80 @@ for r in o/. o/..; do
   check "--repo '$r' is refused (exit 2)" 2 "$RC"
   check "--repo '$r': no gh call" 0 "$(calls)"
 done
+
+# 22. The real GET carries both required_status_checks.checks and contexts
+#     (contexts mirrors the checks' names); a protection set long ago through
+#     the old API or the web UI can name a check in contexts only. The existing
+#     required names are the union of both lists; the app pin comes from checks.
+unset_legacy() { jq 'del(.put_branches)' "$STATE" > "$STATE.t" && mv "$STATE.t" "$STATE"; }
+reset; run
+S_OUT=$(STUB_STATE="$STATE" "$BIN/gh" api repos/o/app/branches/main/protection 2>&1)
+check "stub: a GET protection carries contexts mirroring checks" true \
+  "$(jq -c '([.required_status_checks.checks[].context] | sort) == (.required_status_checks.contexts | sort)' <<< "$S_OUT")"
+run --check
+check "mirrored lists: --check exits 0" 0 "$RC"
+check "mirrored lists: no stricter note" no "$(has 'stricter')"
+run
+check "mirrored lists: re-apply exits 0" 0 "$RC"
+# A legacy extra name in contexts only (STUB_LEGACY_CONTEXTS) is a stricter setting.
+unset_legacy
+: > "$STATE.log"
+STUB_LEGACY_CONTEXTS='Old Check' run
+check "legacy contexts-only check: apply exits 2" 2 "$RC"
+check "legacy contexts-only check: apply writes nothing" 0 "$(writes)"
+check "legacy contexts-only check: apply names it" yes "$(has 'main: required checks not in guard.conf: Old Check')"
+STUB_LEGACY_CONTEXTS='Old Check' run --check
+check "legacy contexts-only check: --check exits 0" 0 "$RC"
+check "legacy contexts-only check: --check reports it as info" 1 \
+  "$(grep -c '^  info  main stricter than the baseline: required checks not in guard.conf: Old Check' <<< "$OUT")"
+STUB_LEGACY_CONTEXTS='Old Check' run --force-protection
+check "legacy contexts-only check with --force-protection: apply exits 0" 0 "$RC"
+check "... and the replacement is announced" yes "$(has 'replacing stricter protection on main')"
+check "... and the legacy name is gone" '[]' \
+  "$(STUB_STATE="$STATE" STUB_LEGACY_CONTEXTS='Old Check' "$BIN/gh" api repos/o/app/branches/main/protection --jq '[.required_status_checks.contexts[] | select(. == "Old Check")]' | jq -c .)"
+# A baseline name in contexts only (no app pin in checks) is a FAIL naming the pin.
+reset; run
+jq '.protection.main.required_status_checks.checks |= map(select(.context != "Secrets Scan"))
+    | .protection.main.required_status_checks.contexts = ["Quality Gate (app)", "Security Gates", "Locked Core Check", "Secrets Scan"]' \
+  "$STATE" > "$STATE.t" && mv "$STATE.t" "$STATE"
+run --check
+check "baseline name in contexts only: --check exits 1" 1 "$RC"
+check "baseline name in contexts only: FAIL names the app pin" 1 \
+  "$(grep -c '^  FAIL  main required checks: not pinned to app_id 15368: Secrets Scan' <<< "$OUT")"
+check "baseline name in contexts only: not reported as missing" no "$(has 'missing ["Secrets Scan"]')"
+# ... and so is a baseline name pinned to another app.
+reset; run
+jq '(.protection.main.required_status_checks.checks[] | select(.context == "Secrets Scan") | .app_id) = 99' \
+  "$STATE" > "$STATE.t" && mv "$STATE.t" "$STATE"
+run --check
+check "baseline name on another app: FAIL names the app pin" 1 \
+  "$(grep -c '^  FAIL  main required checks: not pinned to app_id 15368: Secrets Scan' <<< "$OUT")"
+# A baseline name in neither list is still reported missing.
+reset; run
+jq '.protection.main.required_status_checks.checks |= map(select(.context != "Secrets Scan"))' "$STATE" > "$STATE.t" && mv "$STATE.t" "$STATE"
+run --check
+check "baseline name in neither list: FAIL names it missing" 1 \
+  "$(grep -c '^  FAIL  main required checks: missing: Secrets Scan' <<< "$OUT")"
+
+# 23. A protection with no required_status_checks at all (an empty body, or the
+#     key null) is a FAIL on the required-checks row, never ok.
+reset; run
+jq '.protection.main = {}' "$STATE" > "$STATE.t" && mv "$STATE.t" "$STATE"
+run --check
+check "empty protection body: --check exits 1" 1 "$RC"
+check "empty protection body: the required-checks row is a FAIL" 1 "$(grep -c '^  FAIL  main required checks: no required status checks' <<< "$OUT")"
+check "empty protection body: no ok required-checks row for main" 0 "$(grep -c '^  ok    main required checks' <<< "$OUT")"
+reset; run
+jq '.protection.main.required_status_checks = null' "$STATE" > "$STATE.t" && mv "$STATE.t" "$STATE"
+run --check
+check "required_status_checks null: the required-checks row is a FAIL" 1 "$(grep -c '^  FAIL  main required checks: no required status checks' <<< "$OUT")"
+# ... and an empty response body (gh exits 0, prints nothing): jq reads no input,
+# so a diff computed from it is empty; the row must still be a FAIL, never ok.
+reset; run
+STUB_EMPTY_PROTECTION=main run --check
+check "empty protection response: --check exits 1" 1 "$RC"
+check "empty protection response: the required-checks row is a FAIL" 1 "$(grep -c '^  FAIL  main required checks: no required status checks' <<< "$OUT")"
+check "empty protection response: no ok required-checks row for main" 0 "$(grep -c '^  ok    main required checks' <<< "$OUT")"
 
 echo "test-bootstrap: $PASS passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]

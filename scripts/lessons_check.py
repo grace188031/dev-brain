@@ -20,7 +20,30 @@ could get wrong, so none of them depends on the model noticing:
           single-label or name:port host (db-prod-01, postgres-primary:5432,
           grafana:3000), a two-label internal name on no known TLD
           (payments.billing), a bucket, project or region name, a phone or card
-          number, a person's name, and any private fact in plain words.
+          number, a person's name, and any private fact in plain words. A line
+          over MAX_LINE (20,000) characters, or a run of more than MAX_TOKEN
+          (1,000) with no space, is refused outright. Tested speed (CPU time):
+          200,000 characters of each filler in the speed test (letters, dots,
+          digits, symbols, spaces, tabs, `fix `, the skip-marker prefix, ...)
+          as ten lines just under MAX_LINE of words just under MAX_TOKEN, in
+          under 2 s each.
+  scan    --text-file F [F ...] [--gitleaks PATH] [--gitleaks-timeout S] [--forbid T ...]
+          shape on each file, AND gitleaks (8.19.0 or later: `gitleaks stdin`)
+          when one is found (PATH given, else `gitleaks` on PATH), fed each file
+          on stdin with the plugin's own scripts/lessons-gitleaks.toml (the
+          default rules; never the consumer's allow-list). Each --forbid text
+          (case-insensitive, never echoed) found in a file is a "forbidden
+          text" finding. One JSON line per file: {file, shape: ok|refused,
+          findings, gitleaks: clean|leaks|failed|unavailable, rules (rule ids
+          only, never the match), reason}. Then the REFUSED lines and a last
+          line: `shape: OK; gitleaks: clean`, `shape: OK; gitleaks: not
+          available (shape only): <reason>` (the caller shows it to the user),
+          `scan: REFUSED ...` or `scan: gitleaks failed on <file>: <reason>`.
+          Exit 0 only when shape passes and gitleaks is clean or unavailable
+          (not installed or older than 8.19.0, decided by one `gitleaks
+          version` probe per run); 1 when shape refuses, gitleaks finds a leak,
+          or a gitleaks that answered the probe fails on a file (a crash, a
+          timeout, no usable report: never clean); 2 usage.
   dedupe  --lessons LESSONS.md [--also F ...] [--open-prs-json F] --text T | --text-file F
           Compare one lesson with every row of the files given (table rows of
           every section, and bullet lines) and with the open lesson PRs
@@ -35,6 +58,16 @@ could get wrong, so none of them depends on the model noticing:
           on stdout, JSON to --json. Exit 0 nothing missed, 1 some missed,
           2 error. A missing project file is "no project lessons file" (exit 0:
           a new app has none).
+  origin  --repo OWNER/NAME --date D [--guard-conf F] [--path P:L] [--pr N] [--lesson-file F]
+          What a lesson PR says about its source, as JSON {nickname, source,
+          short, slug, origin, note}. With GUARD_PROJECT_NICKNAME in F (the
+          committed guard.conf, parsed like hooks/lib/guard.sh guard_conf_all,
+          never sourced): source, short and slug are the nickname's, and origin
+          is `<nickname>, <date>` plus a story or bug id the lesson line itself
+          carries; no path, line or PR number. Without it: source is owner/name,
+          short the repository name, and origin
+          `owner/name, date[, path:line][, PR #n]`, with a one-line note on how
+          to set a nickname. Exit 2 on a malformed nickname, repo or date.
   append  --lessons LESSONS.md --prefix P --lesson T|--lesson-file F --origin O --prevents R|--prevents-file F
           Append one row to the section whose ids carry prefix P, with the next
           id never used in the file (an id named anywhere in it, prose
@@ -59,8 +92,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
+import signal
+import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -96,7 +134,7 @@ NEAR_MIN_SHARED = 4
 # of the lesson's tokens (promote-lesson puts the line verbatim under ## Lesson).
 PR_CONTAINS = 0.85
 
-SKIP_MARK = re.compile(r"<!--\s*dev-brain:skip\b[^>]*-->", re.I)
+SKIP_MARK = re.compile(r"<!--[ \t]{0,20}dev-brain:skip\b[^>]{0,500}-->", re.I)   # bounded: linear on a long line
 ID_RE = re.compile(r"^[A-Z]{1,3}\d+[a-z]?$")
 
 STOP = set("""
@@ -424,12 +462,13 @@ def corpus(lessons: Path, also: list[Path]) -> list[Entry]:
 
 
 # ── shape ────────────────────────────────────────────────────────────────────
-# The only mechanical barrier before a line goes to a PUBLIC PR without anyone
-# asking, so it refuses too much rather than too little: a refusal costs one
-# manual promotion, a miss publishes private data (security review P1-2).
+# The mechanical barrier before a line goes to a PUBLIC PR (with gitleaks behind
+# it in `scan`, and the user's yes to everything that leaves after both), so it
+# refuses too much rather than too little: a refusal costs one manual promotion,
+# a miss publishes private data (security review P1-2).
 # It is a best-effort pattern filter, NOT a guarantee. Known passes, left to the
-# model's own read in promote-lesson step 2 and to the user, who reviews and
-# merges every lesson PR (the full list is in the module docstring): another
+# model's own read in promote-lesson step 2 and to the user, who confirms every
+# lesson before it is published (the full list is in the module docstring): another
 # organisation's repository named inside a public
 # URL (`https://github.com/<org>/<private repo>/issues/12`), a phone or card
 # number, a person's or customer's name, and any private fact written as plain
@@ -466,58 +505,165 @@ CODE_WORD_CC = set("id is in it to do at as by no me us so py sh js ts md rb go 
 # Two-label names that read as hosts but are well-known library or code names.
 CODE_NAMES = {"socket.io", "request.app", "logger.info", "user.name", "logger.warn", "console.info", "app.info",
               "flask.app", "fastapi.app", "express.app", "next.app"}
-# One rule for every credential syntax (gate review S1): a credential word anywhere in
-# an identifier, flag, quoted key or XML tag (`DB_PASSWORD`, `--api-key`, `"apiKey"`,
-# `<password>`, `x-api-key`), then an introducer (any mix of quotes, `=`, `:`, `>` and
-# spaces), then the next token: the VALUE. `auth` counts only as a whole name part
-# (`auth=`, `x_auth_token`), never inside `author` or `oauth`; `pass` only as the last
-# part of a compound or quoted name (`DB_PASS`, `"pass"`), never the word "pass". The
-# name may start after a dot (`auth.password=`, `this.credentials.secret =`): a
-# lookbehind that excluded the dot let every dotted key through (gate P1-1).
-CRED_NAME = re.compile(
-    r"(?<![A-Za-z0-9_-])(-{0,2}[A-Za-z0-9_.-]*?(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|apikey|"
-    r"access[_-]?key|signing[_-]?key|encryption[_-]?key|private[_-]?key|client[_-]?secret|credentials?|bearer|"
-    r"(?:(?<![A-Za-z0-9])|(?<=[_-]))auth(?![A-Za-z0-9])|(?<=[_\"'-])pass(?![A-Za-z0-9]))[A-Za-z0-9_-]*)", re.I)
-CRED_INTRO = re.compile(r"[\"'`\s=:>]+")
+# One rule for every credential syntax (gate review S1), in three steps:
+#   1. NAME: a credential word (CRED_WORD) and the identifier part around it, letters,
+#      digits, `_` and `-` (`DB_PASSWORD`, `--api-key`, `x-api-key`). A dot ends a part, so
+#      in `auth.password=` and `this.credentials.secret =` each part is a name of its own
+#      and the LAST one, the one right before the introducer, is judged (gate P1-1).
+#      `auth` counts only as a whole name part (never `author`, `oauth`), `pass` only after
+#      `_`, `-` or a quote (`DB_PASS`, `"pass"`), never the word "pass".
+#   2. INTRODUCER: any mix of quotes, backslashes, `=`, `:`, `>` and spaces. A quote that
+#      closes the name's own quotes or code span (`"password":`, `` `API_KEY` ``) is not the
+#      value's; a quote or backtick that ENDS the introducer opens the value, which is then
+#      quoted (`password "x"`, `` the password `x` ``, `\"password\": \"x\"`). After `>`, the
+#      name is a tag when the whole tag name (letters, digits, `_ . : -`) starts at a `<`
+#      (`<db.password>`, `<wsse:Password>`), else it ends a placeholder (`<realistic password>`).
+#   3. VALUE (_secret_value): never a placeholder, a variable or an environment/secret-store
+#      read, each matched as the WHOLE value (`$DB_PASSWORD`, `os.environ["X"]`,
+#      `process.env.X`); always a secret when quoted, inside a tag or after `=`; after a flag,
+#      a quoted key, a name alone in a code span or `:`, a secret when it mixes letters with
+#      digits or symbols, or (after a password-type name) is digits only, 6 or more, or a single
+#      non-prose word (`--password hunter`, `password: correcthorse`); in plain prose ("the
+#      token X"), a letters-and-digits value of 6 or more that is not a known technical term
+#      (`sha256`). A name ending in -file, -env, -helper, ... (`--password-file /run/secrets/db`)
+#      names where the value comes from: a path or a plain name passes, a secret-like value not.
+CRED_WORD = re.compile(
+    r"password|passwd|pwd|passphrase|secret|token|api[ _-]?key|apikey|access[_-]?key|signing[_-]?key|"
+    r"encryption[_-]?key|private[_-]?key|client[_-]?secret|credentials?|bearer|"
+    r"(?<![A-Za-z0-9])auth(?![A-Za-z0-9])|(?<=[_\"'-])pass(?![A-Za-z0-9])", re.I)
+NAME_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+TAG_CHARS = NAME_CHARS | frozenset(".:")
+QUOTES = "\"'`"
+CRED_INTRO = re.compile(r"[\"'`\\\s=:>]+")
+PASSWORD_NAME = re.compile(r"(?:password|passwd|pwd|passphrase|pass)$", re.I)
+# A name that says where the value comes from, not the value: --password-file, --password-stdin, TOKEN_ENV.
+REFERENCE_NAME = re.compile(r"[_-](?:file|path|stdin|env|helper|cmd|command|dir|header|field)$", re.I)
 PLACEHOLDER = re.compile(
-    r"(<[^>]*>|\$\{\{.*|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|x{3,}|\*{3,}|\.{3}|…|true|false|yes|no|required|optional|"
+    r"(<[^>]*>|\$\{\{.*|x{3,}|\*{3,}|\.{3}|…|true|false|yes|no|required|optional|"
     r"none|null|empty|redacted|changeme|placeholder|example|read|write|unset|\S{0,3})$", re.I)
+VARIABLE = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$\(.*\)?|%\w+%")
+# A read from the environment or a secret store, as code, matched as the whole value:
+# os.environ[...], process.env.X, import.meta.env.X, System.getenv(...), ENV[...], secrets.X.
+CODE_REF = re.compile(r"(?:[A-Za-z_$][\w$]*\.)+(?:env|environ)(?:\.[A-Za-z_$][\w$]*|[\[(].*)?|"
+                      r"(?:[A-Za-z_$][\w$]*\.)*(?:getenv|ENV|environ)[\[(].*|(?:secrets|vars)\.[A-Za-z_]\w*")
+# Words that follow a credential name in prose ("the --password flag", "password: confirmation").
+PROSE = STOP | set("""because instead flag flags option options prompt prompts argument arguments parameter
+parameters field fields value values input inputs confirmation setting settings variable helper manager
+string str text bytes stored hashed salted encrypted masked redact rotate rotated prints file files logged hidden
+""".split())
+# Technical terms with letters and digits that follow a credential name in prose ("the token sha256 digest").
+TERMS = set("""sha1 sha224 sha256 sha384 sha512 md5 base32 base64 utf8 utf16 x509 ipv4 ipv6 oauth2 http2 http3
+aes128 aes256 rsa2048 rsa4096 ed25519 hs256 hs512 rs256 es256 pbkdf2 argon2 argon2id bcrypt2 tls12 tls13
+""".split())
 # Clients whose -u user:pass / -p<password> options carry a credential with no keyword (S2).
+# Only the options AFTER the client name, up to the end of its command, are read.
 CRED_CLIENTS = re.compile(r"\b(?:curl|wget|mysql|psql|mongo|mongosh|redis-cli|docker|podman|ssh|scp|sshpass|ftp|lftp|"
-                          r"smbclient|az|aws|gcloud|kubectl|helm)\b")
+                          r"smbclient|az|aws|gcloud|kubectl|helm)\b(?:[^`;|&\n.]|\.(?!\s|$))*")
+VALUE_WINDOW = 200     # a credential value is read from at most this many characters
+MAX_TOKEN = 1000       # a lesson has no word this long: a longer run of non-space characters is refused outright
+MAX_LINE = 20_000      # nor a line this long (whitespace included): a longer line is refused outright
 
 
-def _cred_value(after: str) -> tuple[str, bool, int] | None:
-    """(value, quoted, length consumed) of the token after a credential name's introducer."""
+def _cred_value(text: str, pos: int, quote: str | None) -> tuple[str, bool] | None:
+    """(value, quoted) of the token at text[pos:], read within VALUE_WINDOW characters; `quote`
+    is the quote character that opened it (the last character of the introducer), if any."""
+    after = text[pos:pos + VALUE_WINDOW]
     if after.startswith("${{"):
-        end = after.find("}}")
-        return after[: end + 2 if end >= 0 else len(after)], False, end + 2 if end >= 0 else len(after)
+        return after, False                          # a workflow expression: a placeholder
     if not after:
-        return None  # the name ends the text: no value follows
-    if after[0] in "\"'`":
-        q = after[0]
-        end = after.find(q, 1)
+        return None                                  # the name ends the text: no value follows
+    if quote:
+        end = after.find(quote)
         if end < 0:
-            return None
-        return after[1:end], True, end + 1
+            m = re.match(r"\S+", after)
+            return (m.group(0), True) if m else None
+        return after[:end].rstrip("\\"), True
     if after.startswith("<"):
         end = after.find(">")
-        return (after[: end + 1], False, end + 1) if end >= 0 else None
+        return (after[: end + 1], False) if end >= 0 else None
     m = re.match(r"[^\s`'\",;)<}\]]+", after)
-    return (m.group(0).rstrip(".:"), False, m.end()) if m else None
+    return (m.group(0).rstrip(".:"), False) if m else None
 
 
-def _value_like(v: str, quoted: bool, strict: bool) -> bool:
-    """A credential VALUE, not a placeholder, a flag, a variable or a word of prose."""
-    if not v or PLACEHOLDER.fullmatch(v) or v.startswith("-") or re.fullmatch(r"\$\{?\w+\}?|%\w+%", v):
+def _secret_value(name: str, sep: str, val: str, quoted: bool, keyed: bool) -> bool:
+    """Step 3 of the credential rule above."""
+    if not val or PLACEHOLDER.fullmatch(val) or VARIABLE.fullmatch(val) or CODE_REF.fullmatch(val):
         return False
-    if quoted or strict:
+    if val.startswith("-") and "=" not in sep and not quoted:
+        return False                                 # the next flag
+    alpha, digit = re.search(r"[A-Za-z]", val), re.search(r"\d", val)
+    symbol = re.search(r"[^A-Za-z0-9]", val.strip("()"))
+    if REFERENCE_NAME.search(name):                  # --password-file, TOKEN_ENV: a path or a name passes
+        return bool(alpha and (digit or symbol) and "/" not in val and not re.fullmatch(r"[A-Za-z_.-]+", val))
+    if quoted or "=" in sep:
         return True
-    if re.search(r"\d", v) and re.search(r"[A-Za-z]", v):
-        return True                                  # letters and digits: hunter2, 4f9a8b7c6d5e
-    if re.search(r"[A-Za-z]", v) and re.search(r"[^A-Za-z0-9]", v.strip("()")):
-        return True                                  # letters and symbols: correct-horse-battery
-    return False
+    pw = PASSWORD_NAME.search(name)
+    if not keyed:                                    # plain prose
+        return bool(alpha and digit and len(val) >= 6 and val.lower() not in TERMS)
+    if alpha and (digit or symbol):
+        return True                                  # hunter2, correct-horse-battery
+    if pw and val.rstrip(">").isdigit() and len(val.rstrip(">")) >= 6:
+        return True
+    return bool(pw and val.isalpha() and len(val) >= (4 if name.startswith("-") else 8) and val.lower() not in PROSE)
+
+
+def _credentials(text: str) -> list[str]:
+    """Every `name <introducer> value` span the credential rule refuses, left to right, in linear time."""
+    spans, pos = [], 0
+    while True:
+        m = CRED_WORD.search(text, pos)
+        if not m:
+            return spans
+        i, j = m.start(), m.end()
+        while i > 0 and text[i - 1] in NAME_CHARS:
+            i -= 1
+        while j < len(text) and text[j] in NAME_CHARS:
+            j += 1
+        pos = j                                      # the next name starts after this one
+        name = text[i:j]
+        intro = CRED_INTRO.match(text, j)
+        if not intro:
+            continue                                 # `secrets.X` goes on: no value here
+        sep, start = intro.group(0), intro.end()
+        before = text[i - 1] if i else ""
+        if sep.startswith(">"):
+            k = i
+            while k > 0 and i - k < VALUE_WINDOW and text[k - 1] in TAG_CHARS:
+                k -= 1
+            if not (k > 0 and text[k - 1] == "<"):
+                continue                             # the end of a placeholder (`<realistic password>`)
+            inner = re.match(r"([^<\s][^<]*)</", text[j + 1:j + 1 + VALUE_WINDOW])
+            if inner and _secret_value(name, "=", inner.group(1), True, True):
+                spans.append(text[i:j + 1 + inner.end()])
+            continue
+        own = sep.lstrip("\\")
+        spanned = bool(before) and before in QUOTES and own.startswith(before)
+        rest = own[1:] if spanned else sep           # the introducer after the name's own closing quote
+        if not rest:
+            continue                                 # `--password`. or "token", : the name alone
+        quote = rest[-1] if rest[-1] in QUOTES else None
+        keyed = spanned or name.startswith("-") or bool(re.search(r"[\"':]", rest))
+        got = _cred_value(text, start, quote)
+        if got and _secret_value(name, rest, got[0], got[1], keyed):
+            spans.append(text[i:start + len(got[0]) + (1 if got[1] and quote else 0)])
+
+
+def _client_credentials(text: str) -> list[str]:
+    """-u user:pass and -p<password> after a database, container or cloud client's name (S2)."""
+    spans = []
+    for c in CRED_CLIENTS.finditer(text):
+        for m in re.finditer(r"(?<!\S)(?:-u|--user)[ =](\S+)|(?<!\S)-p(\S+)|(?<!\S)-p\s+(\S+)", c.group(0)):
+            if m.group(1):
+                user, _, pw = m.group(1).strip("\"'").partition(":")
+                if pw and not (VARIABLE.match(pw) or PLACEHOLDER.fullmatch(pw)):
+                    spans.append(m.group(0))
+                continue
+            v = (m.group(2) or m.group(3)).strip("\"'")
+            if not re.search(r"[A-Za-z]", re.sub(r"/(?:tcp|udp)\b", "", v)) or VARIABLE.match(v) \
+                    or PLACEHOLDER.fullmatch(v) or v.startswith("-") or v.lower() in PROSE:
+                continue                             # a port (-p 8080:8080), a flag, a variable
+            spans.append(m.group(0))
+    return spans
 
 
 def _redact(v: str) -> str:
@@ -554,52 +700,50 @@ def _is_host(name: str, in_path: bool) -> bool:
     return last in TLDS or len(last) == 2
 
 
+NON_SPACE = re.compile(r"\S*")
+MAX_FINDINGS = 50      # a refusal lists at most this many findings (each one rewrites the text)
+
+
+class _Enough(Exception):
+    pass
+
+
 def shape_findings(text: str) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
+    try:
+        _shape(text, found)
+    except _Enough:
+        found.append(("more", f"further findings not listed (the first {MAX_FINDINGS} are)"))
+    return found
+
+
+def _shape(text: str, found: list[tuple[str, str]]) -> None:
     rest = text
 
     def take(cls: str, shown: str, span: str) -> None:
         nonlocal rest
         found.append((cls, shown))
         rest = rest.replace(span, " ")
+        if len(found) >= MAX_FINDINGS:
+            raise _Enough
 
+    # one run of non-space characters longer than any word: not a lesson (and the
+    # patterns below stay linear on what remains, a run of at most MAX_TOKEN)
+    widest = max(map(len, text.splitlines()), default=0)
+    if widest > MAX_LINE:
+        found.append(("overlong line", f"{widest} characters on one line (a lesson line has at most {MAX_LINE})"))
+        return
+    longest = max(map(len, text.split()), default=0)
+    if longest > MAX_TOKEN:
+        found.append(("overlong token", f"{longest} characters with no space (a lesson has no word over {MAX_TOKEN})"))
+        return
     if SKIP_MARK.search(rest) or "dev-brain:skip" in rest:
         take("skip marker", "<!-- dev-brain:skip ... -->: a promoted line would be invisible to dedupe", "dev-brain:skip")
-    # a credential name followed by a value, in any syntax (S1); see CRED_NAME
-    src = rest
-    for m in list(CRED_NAME.finditer(src)):
-        intro = CRED_INTRO.match(src, m.end())
-        if not intro:
-            continue                                 # the identifier goes on (`secrets.X`): no value here
-        got = _cred_value(src[intro.end():])
-        if got is None:
-            continue
-        val, quoted, used = got
-        sep = intro.group(0)
-        if sep.startswith(">") and src[max(0, m.start() - 1):m.start()] != "<":
-            continue                                 # the end of a placeholder (`<realistic password>`), not a tag
-        # `=` assigns: any value but a placeholder is a secret. A flag, a quoted key, a
-        # `:` or a tag takes the value test. Plain prose ("the token is checked",
-        # "no credentials (401)") only refuses a letters-and-digits or quoted value.
-        strict = "=" in sep
-        flag = m.group(1).startswith("-")
-        # a password-type name: a flag takes any value, `:` a letters-only one of 8 or more
-        if re.search(r"(?:password|passwd|pwd|passphrase)$", m.group(1), re.I) and not PLACEHOLDER.fullmatch(val) \
-                and not val.startswith(("-", "$")) and (flag and not quoted and len(val) >= 4 and "=" not in sep
-                                                         or ":" in sep and re.fullmatch(r"[A-Za-z]{8,}", val)):
-            strict = True
-        if not (strict or quoted or flag or re.search(r"[\"':>]", sep)):
-            if not (quoted or (re.search(r"\d", val) and re.search(r"[A-Za-z]", val) and len(val) >= 6)):
-                continue
-        if _value_like(val, quoted, strict):
-            span = src[m.start(): intro.end() + used]
-            take("secret-looking token", _redact(span), span)
-    # -u user:pass and -p<password> on a database, container or cloud client's command line (S2)
-    if CRED_CLIENTS.search(rest):
-        for m in list(re.finditer(r"(?<!\S)(?:-u|--user)[ =]\S+:\S+|(?<!\S)-p(\S+)|(?<!\S)(?:-p|--password)\s+(\S+)", rest)):
-            v = m.group(1) or m.group(2) or ""
-            if m.group(0).startswith(("-u", "--user")) or (v and not v.isdigit() and not v.startswith("-")):
-                take("secret-looking token", _redact(m.group(0)), m.group(0))
+    if re.search(r"gitleaks:allow", rest, re.I):
+        take("scanner allow marker", "gitleaks:allow: it would hide this line from the secret scanner", "gitleaks:allow")
+    # a credential name followed by a value, in any syntax (S1), and a client's -u/-p (S2)
+    for span in _credentials(rest) + _client_credentials(rest):
+        take("secret-looking token", _redact(span), span)
     # a quoted bare hex of 16+ (unless right after commit, sha or pin)
     src = rest
     for m in list(re.finditer(r"([\"'])([0-9a-fA-F]{16,})\1", src)):
@@ -623,7 +767,7 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
                   (r"\bnpm_[A-Za-z0-9]{16,}", 0),
                   (r"\bkey-[a-z0-9]{20,}", 0),
                   (r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", 0),
-                  (r"\b(?:Bearer|Basic)\s+[^\s`'\"]{8,}", re.I)]:
+                  (r"\b(?:Bearer|Basic)\s+(?![$<])[^\s`'\"]{8,}", re.I)]:
         for m in list(re.finditer(r, rest, fl)):
             take("secret-looking token", _redact(m.group(0)), m.group(0))
     # cloud resource names and private paths
@@ -633,14 +777,17 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
                               r"/(?:Users|home)/[A-Za-z0-9._-]+(?:/[^\s`'\"]*)?", rest)):
         take("private path", _redact(m.group(0)), m.group(0))
     # connection strings: credentials before an @, a jdbc URL, a database scheme
-    for m in list(re.finditer(r"\b[a-z][a-z0-9+.-]*:(?://)?[^\s/:@`'\"]+:[^\s@`'\"]+@[^\s`'\"]+|\bjdbc:[^\s`'\"]+|"
+    for m in list(re.finditer(r"(?<![a-z0-9+.:-])[a-z][a-z0-9+.-]*:(?://)?[^\s/:@`'\"]+:[^\s@`'\"]+@[^\s`'\"]+|\bjdbc:[^\s`'\"]+|"
                               r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver)://[^\s`'\"]+",
                               rest, re.I)):
         take("connection string", m.group(0).split(":")[0] + ":...", m.group(0))
     # every scheme://... is a URL; an http(s) URL on a public documentation host passes,
     # but only its scheme and host are set aside: its path and query go through every check below
-    for m in list(re.finditer(r"\b([a-z][a-z0-9+.-]*)://([^/\s`'\")>\]?#]*)([^\s`'\")>\]]*)", rest, re.I)):
+    for m in list(re.finditer(r"(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*)://([^/\s`'\")>\]?#]*)([^\s`'\")>\]]*)", rest, re.I)):
         scheme, host, tail = m.group(1).lower(), m.group(2).lower().rsplit("@", 1)[-1].split(":")[0], m.group(3)
+        if "@" in m.group(2):                # userinfo (a user, a token, a password), on any host
+            take("url", f"{scheme}://...@{host or '...'} (credentials in the URL)", m.group(0))
+            continue
         if (scheme in ("http", "https") and not _private_host(host)) or not host:
             rest = rest.replace(m.group(0), " " + tail, 1)
             continue
@@ -650,7 +797,7 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
             take("url", "//" + m.group(1).lower(), m.group(0))
     # email addresses (a quoted local part, any script, no dot in the domain); an example domain is fine,
     # a package or action version (`checkout@v4`, `x@1.2.3`, `x@<sha>`) is not an address
-    for m in list(re.finditer(r"(?:\"[^\"\n]+\"|[^\s@<>()\[\]`'\",;:=?&]+)@([^\s@<>()\[\]`'\",;]+)", rest)):
+    for m in list(re.finditer(r"(?:\"[^\"\n]+\"|(?<![^\s@<>()\[\]`'\",;:=?&])[^\s@<>()\[\]`'\",;:=?&]+)@([^\s@<>()\[\]`'\",;]+)", rest)):
         dom = m.group(1).rstrip(".").lower()
         if re.match(r"^(v?\d[\w.]*|<[^>]*>|[0-9a-f]{7,40}|latest|main|head|next|stable|beta|canary)$", dom):
             continue
@@ -659,7 +806,7 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
         else:
             rest = rest.replace(m.group(0), " ")
     # public side effects in a PR body: closing keywords with an issue ref, @mentions, issue refs
-    for m in list(re.finditer(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s+(?:[\w.-]+/[\w.-]+)?#\d+", rest, re.I)):
+    for m in list(re.finditer(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[ \t]{0,20}:?\s{1,20}(?:[\w.-]+/[\w.-]+)?#\d+", rest, re.I)):
         take("public side effect", m.group(0), m.group(0))
     for m in list(re.finditer(r"(?<![\w.@/`>-])@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?![\w/@-]|\.\w)", rest)):
         take("public side effect", m.group(0) + " (a mention notifies that account)", m.group(0))
@@ -712,7 +859,7 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
     src = rest
     for m in list(re.finditer(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\w|\.\d)", src)):
         octets = [int(g) for g in m.groups()]
-        pre = src[:m.start()]
+        pre = src[max(0, m.start() - 16):m.start()]
         if all(o < 100 for o in octets) and re.search(r"(?:\bversion |(?<![A-Za-z])v|@)$", pre, re.I):
             continue
         if all(o <= 255 for o in octets):
@@ -725,14 +872,15 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
             take("ip address", v, v)
     # hostnames, matched without regard to case, with underscores, after a dot or before a suffix
     src = rest
-    for m in list(re.finditer(r"(?<![A-Za-z0-9])((?:[A-Za-z0-9_-]+\.)+[A-Za-z]{2,})(?![A-Za-z0-9])", src)):
-        name = m.group(1)
-        if src[max(0, m.start() - 2):m.start()] == "*.":
+    # (one start per run of name characters, after any leading dots: `.acme.internal`)
+    for m in list(re.finditer(r"(?<![A-Za-z0-9_.-])\.*((?:[A-Za-z0-9_-]+\.)+[A-Za-z]{2,})(?![A-Za-z0-9])", src)):
+        name, s, e = m.group(1), m.start(1), m.end(1)
+        if src[max(0, s - 2):s] == "*.":
             continue                       # a wildcard (*.vendor.app) names a platform, not a host
-        word = re.search(r"\S*$", src[:m.start()]).group(0) + re.match(r"\S*", src[m.end():]).group(0)
+        left = src[max(0, s - MAX_TOKEN):s]
+        word = left[max(left.rfind(c) for c in " \t\n\r") + 1:] + NON_SPACE.match(src, e).group(0)
         if _is_host(name, "/" in word):
             take("hostname", name.lower(), name)
-    return found
 
 
 # ── append ───────────────────────────────────────────────────────────────────
@@ -792,6 +940,133 @@ def cmd_shape(args: argparse.Namespace) -> int:
     for cls, shown in findings:
         print(f"REFUSED {cls}: {shown}")
     return 1
+
+
+# ── scan: shape plus gitleaks ────────────────────────────────────────────────
+# `gitleaks stdin` exists from gitleaks 8.19.0 (it replaced `detect --pipe`); the
+# consumers' Secrets Scan pins 8.24.3. The config is the plugin's own: gitleaks'
+# default rules and nothing else, never the consumer's .gitleaks.toml (its
+# allow-list would hide a finding). gitleaks runs in an empty temporary directory
+# (so no .gitleaks.toml or .gitleaksignore there applies) with every GITLEAKS_*
+# variable removed (they would replace the config), and reads the text on stdin.
+GITLEAKS_MIN = (8, 19, 0)
+GITLEAKS_CONFIG = Path(__file__).resolve().parent / "lessons-gitleaks.toml"
+GITLEAKS_TIMEOUT = 60
+NOT_AVAILABLE = "gitleaks: not available (shape only)"
+
+
+def _gitleaks_env() -> dict:
+    return {k: v for k, v in os.environ.items() if not k.upper().startswith("GITLEAKS")}
+
+
+def _run(cmd: list[str], data: bytes, timeout: float, cwd: str) -> tuple[int, bytes] | str:
+    """(exit code, stdout) of cmd, or the reason it did not finish. The whole process
+    group is killed on a timeout, so a child that hangs cannot keep the pipes open."""
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             cwd=cwd, env=_gitleaks_env(), start_new_session=True)
+    except OSError as exc:
+        return f"could not run ({exc.strerror or exc})"
+    try:
+        out, _ = p.communicate(data, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
+        p.communicate()
+        return f"timed out after {timeout:g} s"
+    return p.returncode, out
+
+
+def gitleaks_probe(binary: str | None, timeout: float) -> tuple[str | None, str]:
+    """(path, version) of a usable gitleaks, or (None, the reason there is none)."""
+    path = binary or shutil.which("gitleaks")
+    if not path:
+        return None, "not installed"
+    if os.sep in path or (os.altsep and os.altsep in path):
+        path = os.path.abspath(path)            # gitleaks runs in a temporary directory
+    with tempfile.TemporaryDirectory(prefix="lessons-gitleaks.") as d:
+        got = _run([path, "version"], b"", timeout, d)
+    if isinstance(got, str):
+        return None, got
+    m = re.search(rb"(\d+)\.(\d+)\.(\d+)", got[1])
+    if got[0] == 0 and not m:                   # a source build prints `dev`: usable if it has `stdin`
+        with tempfile.TemporaryDirectory(prefix="lessons-gitleaks.") as d:
+            helped = _run([path, "stdin", "--help"], b"", timeout, d)
+        if not isinstance(helped, str) and helped[0] == 0:
+            return path, "version unknown"
+        return None, "`gitleaks version` printed no version and `gitleaks stdin --help` failed"
+    if got[0] != 0 or not m:
+        return None, f"`gitleaks version` exited {got[0]} without a version"
+    version = tuple(int(g) for g in m.groups())
+    shown = ".".join(map(str, version))
+    if version < GITLEAKS_MIN:
+        return None, f"version {shown} is older than {'.'.join(map(str, GITLEAKS_MIN))} (no `stdin` command)"
+    return path, shown
+
+
+def gitleaks_scan(path: str, text: str, timeout: float) -> tuple[str, list[str], str]:
+    """(clean | leaks | unavailable, rule ids, reason) for one text. Only an exit 0
+    with an empty report is clean; only an exit 1 with findings in the report is
+    leaks; anything else (a crash, a timeout, no report) is unavailable."""
+    with tempfile.TemporaryDirectory(prefix="lessons-gitleaks.") as d:
+        report = Path(d) / "report.json"
+        cmd = [path, "stdin", "--no-banner", "--redact", "--exit-code", "1", "--config", str(GITLEAKS_CONFIG),
+               "--report-format", "json", "--report-path", str(report), "--log-level", "error"]
+        got = _run(cmd, text.encode("utf-8"), timeout, d)
+        if isinstance(got, str):
+            return "unavailable", [], got
+        try:
+            found = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            found = None
+    rc = got[0]
+    if rc == 0 and found == []:
+        return "clean", [], ""
+    if rc == 1 and isinstance(found, list) and found and all(isinstance(f, dict) for f in found):
+        # the rule id only, never the match: a report line could carry the secret
+        rules = sorted({re.sub(r"[^A-Za-z0-9_.-]", "", str(f.get("RuleID") or ""))[:64] or "unknown" for f in found})
+        return "leaks", rules, ""
+    return "unavailable", [], f"exited {rc} without a usable report"
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    texts = [(f, read_text(Path(f))) for f in args.text_file]
+    forbid = [f for f in (args.forbid or []) if f.strip()]
+    # One probe per run: not installed or too old is "unavailable" (shape alone, exit 0);
+    # a gitleaks that answered the probe and then fails on a file is "failed" (exit 1).
+    path, why = gitleaks_probe(args.gitleaks, args.gitleaks_timeout)
+    refused, failed = [], []
+    for name, text in texts:
+        findings = shape_findings(text)
+        low = text.lower()
+        findings += [("forbidden text", f"a value given with --forbid (#{n})")
+                     for n, f in enumerate(forbid, 1) if f.lower() in low]
+        if path:
+            verdict, rules, reason = gitleaks_scan(path, text, args.gitleaks_timeout)
+            if verdict == "unavailable":
+                verdict = "failed"
+                failed.append(f"scan: gitleaks failed on {name}: {reason}")
+        else:
+            verdict, rules, reason = "unavailable", [], why
+        print(json.dumps({"file": name, "shape": "refused" if findings else "ok",
+                          "findings": [{"class": c, "shown": s} for c, s in findings],
+                          "gitleaks": verdict, "rules": rules, "reason": reason}))
+        refused += [f"REFUSED {name}: {c}: {s}" for c, s in findings]
+        refused += [f"REFUSED {name}: gitleaks: {r}" for r in rules]
+    scanner = ("gitleaks: clean" + (" (version unknown)" if why == "version unknown" else "")) if path \
+        else f"{NOT_AVAILABLE}: {why}"
+    for line in refused + failed[:-1]:
+        print(line)
+    if failed:
+        print(failed[-1])
+        return 1
+    if refused:
+        print("scan: REFUSED" if path else f"scan: REFUSED ({scanner})")
+        return 1
+    print(f"shape: OK; {scanner}")
+    return 0
 
 
 def cmd_dedupe(args: argparse.Namespace) -> int:
@@ -872,6 +1147,66 @@ def _one_of(value: str | None, path: str | None, what: str) -> str:
     if (value is None) == (path is None):
         raise ParseError(f"give exactly one of --{what} and --{what}-file")
     return value if value is not None else read_text(Path(path)).rstrip("\n")
+
+
+# ── origin: what a lesson PR says about where the lesson came from ───────────
+# The project's nickname, when its committed .claude/guard.conf sets one, replaces
+# the repository's owner/name everywhere a lesson PR names its source, and the
+# origin then carries no path, line or PR number of the private repository (user
+# ruling, v0.1.7). guard.conf is parsed with guard_conf_all's rules (hooks/lib/guard.sh),
+# never sourced: KEY=value, optional spaces around `=`, one pair of quotes stripped
+# (a comment may follow a quoted value), trailing spaces stripped, the last line wins.
+NICKNAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
+REPO_RE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
+ITEM_ID_RE = re.compile(r"\b(?:story|bug)-\d+(?:-\d+)*[a-z]?\b", re.I)
+
+
+def guard_conf_value(text: str, key: str) -> str:
+    value = ""
+    for line in text.splitlines():
+        m = re.match(rf"\s*{re.escape(key)}\s*=\s*(.*)$", line)
+        if not m:
+            continue
+        v = m.group(1)
+        q = re.match(r"'(.*)'\s*(#.*)?$", v) or re.match(r'"(.*)"\s*(#.*)?$', v)
+        if q:
+            v = q.group(1)
+        value = v.rstrip()
+    return value
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", text.lower())).strip("-")
+
+
+def lesson_origin(repo: str, date: str, nickname: str, path: str | None, pr: int | None, lesson: str) -> dict:
+    """{nickname, source, short, slug, origin, note}: source names the project in the commit
+    message, short in the PR title, slug in the branch name; origin is the LESSONS.md origin
+    cell and the PR body's ## Source line. With a nickname all four are the nickname's."""
+    if not REPO_RE.fullmatch(repo):
+        raise ParseError(f"--repo must be owner/name (got {repo!r})")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        raise ParseError(f"--date must be YYYY-MM-DD (got {date!r})")
+    if nickname:
+        if not NICKNAME_RE.fullmatch(nickname):
+            raise ParseError("GUARD_PROJECT_NICKNAME must be a short plain name: letters, digits, space, - _ . "
+                             "(no / # @), starting with a letter or digit, at most 40 characters")
+        item = ITEM_ID_RE.search(lesson)
+        origin = f"{nickname}, {date}" + (f", {item.group(0)}" if item else "")
+        return {"nickname": nickname, "source": nickname, "short": nickname, "slug": _slug(nickname),
+                "origin": origin, "note": ""}
+    parts = [repo, date] + ([path] if path else []) + ([f"PR #{pr}"] if pr else [])
+    return {"nickname": None, "source": repo, "short": repo.split("/", 1)[1], "slug": _slug(repo.split("/", 1)[1]),
+            "origin": ", ".join(parts),
+            "note": f"The origin names this repository ({repo}); to name a project nickname instead, set "
+                    "GUARD_PROJECT_NICKNAME in .claude/guard.conf (a normal PR)."}
+
+
+def cmd_origin(args: argparse.Namespace) -> int:
+    nickname = guard_conf_value(read_text(Path(args.guard_conf)), "GUARD_PROJECT_NICKNAME") if args.guard_conf else ""
+    lesson = read_text(Path(args.lesson_file)) if args.lesson_file else ""
+    print(json.dumps(lesson_origin(args.repo, args.date, nickname, args.path, args.pr, lesson), indent=2))
+    return 0
 
 
 def cmd_append(args: argparse.Namespace) -> int:
@@ -978,6 +1313,11 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("shape")
     s.add_argument("--text")
     s.add_argument("--text-file")
+    c = sub.add_parser("scan")
+    c.add_argument("--text-file", nargs="+", required=True)
+    c.add_argument("--gitleaks", help="the gitleaks binary (default: gitleaks on PATH)")
+    c.add_argument("--gitleaks-timeout", type=float, default=GITLEAKS_TIMEOUT)
+    c.add_argument("--forbid", action="append", help="text that must not appear (case-insensitive, repeatable)")
     d = sub.add_parser("dedupe")
     d.add_argument("--lessons", required=True)
     d.add_argument("--also", nargs="*", default=[])
@@ -989,6 +1329,13 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--lessons", required=True)
     w.add_argument("--open-prs-json")
     w.add_argument("--json")
+    o = sub.add_parser("origin")
+    o.add_argument("--repo", required=True)
+    o.add_argument("--date", required=True)
+    o.add_argument("--guard-conf", help="the committed .claude/guard.conf of the default branch, when it has one")
+    o.add_argument("--path", help="path:line of the lesson (named only when no nickname is set)")
+    o.add_argument("--pr", type=int, help="the merged PR's number (named only when no nickname is set)")
+    o.add_argument("--lesson-file")
     a = sub.add_parser("append")
     a.add_argument("--lessons", required=True)
     a.add_argument("--prefix", required=True)
@@ -1004,7 +1351,7 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--allow-empty", action="store_true")
     args = ap.parse_args(argv)
     try:
-        return {"shape": cmd_shape, "dedupe": cmd_dedupe, "sweep": cmd_sweep, "append": cmd_append,
+        return {"shape": cmd_shape, "scan": cmd_scan, "origin": cmd_origin, "dedupe": cmd_dedupe, "sweep": cmd_sweep, "append": cmd_append,
                 "added-lines": cmd_added}[args.cmd](args)
     except ParseError as exc:
         print(f"lessons_check.py: {exc}", file=sys.stderr)

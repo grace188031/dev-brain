@@ -1,0 +1,8 @@
+# gitleaks configuration for `lessons_check.py scan` (the last check before a
+# lesson leaves a project for the public dev-brain repository): gitleaks'
+# default rules, and nothing else. No allow-list on purpose: the consumer's
+# .gitleaks.toml is never used here, because its allow-list would hide a finding.
+title = "dev-brain lesson scan"
+
+[extend]
+useDefault = true

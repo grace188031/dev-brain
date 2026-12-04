@@ -28,7 +28,10 @@
 #                                               $CLAUDE_CONFIG_DIR/plugins/installed_plugins.json
 #                                               (.plugins[id] = [{scope, version, gitCommitSha,
 #                                               projectPath}], as seen on 2.1.331) at the clone's pin,
-#                                               or at CLAUDE_INSTALLED_SHA; CLAUDE_NO_RECORD=1: none
+#                                               or at CLAUDE_INSTALLED_SHA; CLAUDE_NO_RECORD=1: none;
+#                                               CLAUDE_LOCAL_SHA adds a local-scope entry for the
+#                                               same path (before the project one with
+#                                               CLAUDE_LOCAL_FIRST=1), CLAUDE_USER_SHA a user-scope one
 #   claude plugin list                          plain text, exit 0
 # The script runs from a copy inside a fake plugin checkout (with an origin
 # remote) whose scripts/ci/sync-brain.sh (SYNC_RC = its exit code) and
@@ -57,6 +60,7 @@ make_plugin() {
 local FP=$1
 mkdir -p "$FP/scripts/ci" "$FP/.claude-plugin"
 [ -f "$SRC" ] && cp "$SRC" "$FP/scripts/new-app.sh"
+mkdir -p "$FP/scripts/lib" && cp "$PLUGIN/scripts/lib/plugin-install.sh" "$FP/scripts/lib/"
 printf '{"name":"dev-brain","version":"0.1.5"}\n' > "$FP/.claude-plugin/plugin.json"
 if [ "$2" = yes ]; then
   mkdir -p "$FP/template/.github/scripts"
@@ -130,7 +134,11 @@ case "$1 $2" in
       sha=${CLAUDE_INSTALLED_SHA:-$(git show HEAD:.claude/settings.json | jq -r '.extraKnownMarketplaces[].source.ref')}
       mkdir -p "$CLAUDE_CONFIG_DIR/plugins"
       jq -n --arg id "$3" --arg sha "$sha" --arg pp "$PWD" \
-        '{version: 2, plugins: {($id): [{scope: "user", version: "0.1.4", gitCommitSha: "1111111111111111111111111111111111111111"}, {scope: "project", version: "0.1.5", gitCommitSha: $sha, projectPath: $pp}]}}' \
+         --arg usha "${CLAUDE_USER_SHA:-}" --arg lsha "${CLAUDE_LOCAL_SHA:-}" --arg lfirst "${CLAUDE_LOCAL_FIRST:-0}" \
+        '{scope: "project", version: "0.1.5", gitCommitSha: $sha, projectPath: $pp} as $p
+         | (if $lsha == "" then [] else [{scope: "local", version: "0.1.5", gitCommitSha: $lsha, projectPath: $pp}] end) as $l
+         | (if $usha == "" then [] else [{scope: "user", version: "0.1.4", gitCommitSha: $usha}] end) as $u
+         | {version: 2, plugins: {($id): ($u + (if $lfirst == "1" then $l + [$p] else [$p] + $l end))}}' \
         > "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
     fi
     echo "✔ Successfully installed plugin: $3 (scope: project)"; exit 0 ;;
@@ -286,7 +294,7 @@ PLUGDIR=$FP
 # 9. a ref that is not 40 hex stops before the install
 FIX_REF=v0.1.5
 run_case -- o/app-one --template o/app-template
-check "ref not 40 hex: exit 1 naming it, no bootstrap, no claude call" '[ "$RC" -eq 1 ] && has "v0.1.5" && ! logged bootstrap && ! logged claude'
+check "ref not 40 hex: exit 1 naming the field and why, never the value, no bootstrap, no claude call" '[ "$RC" -eq 1 ] && has "source.ref is not exactly 40 lower-case hex characters: it has 6 characters" && ! has "v0.1.5" && ! logged bootstrap && ! logged claude'
 FIX_REF=$(tr 'a-f' 'A-F' <<< "$PIN")
 run_case -- o/app-one --template o/app-template
 check "ref in upper-case hex: exit 1, no claude call" '[ "$RC" -eq 1 ] && ! logged claude'
@@ -313,6 +321,67 @@ run_case -- o/app-one --template o/app-template
 check "ssh origin (git@github.com:owner/name.git) equals the https marketplace repo: no marketplace WARNING" '[ "$RC" -eq 0 ] && ! has "is not this checkout"'
 PLUGDIR=$FP
 
+# 9f. an origin with a token in its userinfo: compared and printed without it. The
+# credential-shaped value is built at run time from parts, never written whole in a file.
+TOKP=gh; TOK="${TOKP}p_$(printf '%036d' 7)"
+FP_TOK="$TMP/plugin-tok"; make_plugin "$FP_TOK" yes "https://x-access-token:$TOK@github.com/grace188031/dev-brain.git"
+FP_TOK2="$TMP/plugin-tok2"; make_plugin "$FP_TOK2" yes "https://x-access-token:$TOK@github.com/someone/fork.git"
+PLUGDIR=$FP_TOK
+run_case -- o/app-one --template o/app-template
+check "token in origin's userinfo, same repository: exit 0, no marketplace WARNING" '[ "$RC" -eq 0 ] && ! has "is not this checkout"'
+check "token in origin's userinfo, same repository: the token is never printed" '! has "$TOK" && ! has "x-access-token"'
+PLUGDIR=$FP_TOK2
+run_case -- o/app-one --template o/app-template
+check "token in origin's userinfo, other repository: WARNING and exit 1, origin named without the token" '[ "$RC" -eq 1 ] && has "WARNING" && has "someone/fork" && ! has "$TOK" && ! has "x-access-token"'
+# Userinfo is stripped from the authority only: an `@` in the path is not userinfo, so
+# a non-GitHub origin whose path holds `@github.com/<the repo>` is never read as GitHub.
+FP_PATHAT="$TMP/plugin-pathat"; make_plugin "$FP_PATHAT" yes "https://evil.example/x@github.com/grace188031/dev-brain.git"
+PLUGDIR=$FP_PATHAT
+run_case -- o/app-one --template o/app-template
+check "an @ in the origin's path is not userinfo: a non-GitHub origin is not this repository (WARNING, exit 1)" '[ "$RC" -eq 1 ] && has "WARNING" && has "unreadable" && ! logged bootstrap'
+# An origin it cannot parse is named "unreadable", never printed (it may carry a token).
+n=0
+for u in "https://github.com/grace188031/dev-brain.git?access_token=$TOK" "https://github.com/grace188031/dev-brain.git#$TOK" \
+         "$TOK@github.com:grace188031/dev-brain.git" "https:/u:$TOK@github.com/grace188031/dev-brain.git"; do
+  n=$((n + 1)); FPU="$TMP/plugin-unread$n"; make_plugin "$FPU" yes "$u"; PLUGDIR=$FPU
+  run_case -- o/app-one --template o/app-template
+  check "an unparsable origin ($n): WARNING 'unreadable', exit 1, the value never printed" '[ "$RC" -eq 1 ] && has "unreadable" && ! has "$TOK" && ! has "access_token"'
+done
+PLUGDIR=$FP
+
+# 9g. every enabledPlugins entry is validated; a refusal names the key, never the value
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "evil@dev-brain": "true"}'
+run_case -- o/app-one --template o/app-template
+check "enabledPlugins value \"true\" (a string): exit 1 naming the key, no bootstrap, no claude call" '[ "$RC" -eq 1 ] && has "\"evil@dev-brain\" has a value that is not the JSON boolean" && ! logged bootstrap && ! logged claude'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "evil@dev-brain": "VALUE-MUST-NOT-PRINT"}'
+run_case -- o/app-one --template o/app-template
+check "enabledPlugins string value: refused, the value never printed" '[ "$RC" -eq 1 ] && has "\"evil@dev-brain\"" && ! has "VALUE-MUST-NOT-PRINT"'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "tool@other-market": true}'
+run_case -- o/app-one --template o/app-template
+check "a plugin of an undeclared, non-built-in marketplace: a WARNING naming the key, the run goes on (exit 0)" '[ "$RC" -eq 0 ] && has "WARNING: enabledPlugins \"tool@other-market\"" && logged "claude plugin install dev-brain@dev-brain"'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "x@claude-plugins-official": true, "y@claude-plugins-official": false}'
+run_case -- o/app-one --template o/app-template
+check "plugins of the built-in marketplace (true or false): exit 0, no enabledPlugins WARNING" '[ "$RC" -eq 0 ] && ! has "WARNING: enabledPlugins"'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "x@claude-plugins-official": "true"}'
+run_case -- o/app-one --template o/app-template
+check "a built-in marketplace entry with a string value is still refused" '[ "$RC" -eq 1 ] && has "\"x@claude-plugins-official\" has a value that is not the JSON boolean" && ! logged claude'
+FIX_SETTINGS='.enabledPlugins = {"x@claude-plugins-official": true}'
+run_case -- o/app-one --template o/app-template
+check "no plugin enabled from the dev-brain marketplace: refused" '[ "$RC" -eq 1 ] && ! logged claude'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "bad key@dev-brain": false}'
+run_case -- o/app-one --template o/app-template
+check "a key that is not <plugin>@<marketplace>: exit 1 naming it" '[ "$RC" -eq 1 ] && has "\"bad key@dev-brain\" is not <plugin>@<marketplace>" && ! logged claude'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "old@dev-brain": false}'
+run_case -- o/app-one --template o/app-template
+check "a disabled (false) plugin of the declared marketplace beside the one enabled: exit 0" '[ "$RC" -eq 0 ]'
+FIX_SETTINGS='.enabledPlugins = {"dev-brain@dev-brain": true, "evil@dev-brain": "true"}'
+run_case -- o/app-one --template o/app-template
+check "after a pin refusal: the recovery says to fix settings.json first, with no interpolated pin" 'nd_has "fix .claude/settings.json first" && ! nd_has "evil" && ! nd_has "marketplace add grace188031" && ! nd_has "install dev-brain@dev-brain"'
+FIX_SETTINGS='.extraKnownMarketplaces["dev-brain"].source.repo = "someone-else/dev-brain"'
+run_case -- o/app-one --template o/app-template
+check "after an origin refusal: the recovery never prints the refused repo in a command" '[ "$RC" -eq 1 ] && nd_has "fix .claude/settings.json first" && ! nd_has "someone-else"'
+FIX_SETTINGS=.
+
 # 9d. what is done, after a failure in each later step
 run_case CLAUDE_INSTALL_FAIL_ALWAYS=1 -- o/app-one --template o/app-template
 check "install fails: Done includes the bootstrap; recovery from the install, no bootstrap" '[ "$RC" -eq 1 ] && grep -qF "bootstrap applied and checked" <<< "$(done_line)" && ! grep -qF "plugin dev-brain@dev-brain installed" <<< "$(done_line)" && nd_has "claude plugin install" && nd_has "marketplace add grace188031/dev-brain#$PIN" && ! nd_has "bootstrap.sh"'
@@ -331,7 +400,16 @@ check "a name starting with '.': exit 2, the usage says why, and says GitHub Fre
 
 # 9c. the install record (best effort, never fails the run)
 run_case CLAUDE_MKT_KNOWN=1 CLAUDE_INSTALLED_SHA=$OTHER_PIN -- o/app-one --template o/app-template
-check "installed from another ref: exit 0, WARNING with both SHAs and the fix" '[ "$RC" -eq 0 ] && has "WARNING" && has "$OTHER_PIN" && has "$PIN" && has "marketplace update"'
+check "installed from another ref: exit 0, WARNING with both SHAs and the fix" '[ "$RC" -eq 0 ] && has "WARNING" && has "${OTHER_PIN:0:12}" && has "$PIN" && has "marketplace update"'
+# every entry for this clone counts, in any order, and a user-level one is named (G-1)
+run_case CLAUDE_MKT_KNOWN=1 CLAUDE_LOCAL_SHA=$OTHER_PIN -- o/app-one --template o/app-template
+check "install record: project entry at the pin, then a local one at another commit: WARNING naming it, exit 0" '[ "$RC" -eq 0 ] && has "WARNING" && has "scope=local" && has "${OTHER_PIN:0:12}" && ! has "installed at the pin"'
+run_case CLAUDE_MKT_KNOWN=1 CLAUDE_LOCAL_SHA=$OTHER_PIN CLAUDE_LOCAL_FIRST=1 -- o/app-one --template o/app-template
+check "install record: the same two entries in the other order: WARNING, exit 0" '[ "$RC" -eq 0 ] && has "WARNING" && has "scope=local" && ! has "installed at the pin"'
+run_case CLAUDE_MKT_KNOWN=1 CLAUDE_USER_SHA=$OTHER_PIN -- o/app-one --template o/app-template
+check "install record: a user-level entry at another commit: WARNING naming it, exit 0" '[ "$RC" -eq 0 ] && has "WARNING" && has "scope=user" && has "${OTHER_PIN:0:12}"'
+run_case CLAUDE_MKT_KNOWN=1 CLAUDE_USER_SHA="$PIN" -- o/app-one --template o/app-template
+check "install record: a user-level entry at the pin: no WARNING" '[ "$RC" -eq 0 ] && ! has "WARNING" && has "installed at the pin"'
 run_case CLAUDE_NO_RECORD=1 -- o/app-one --template o/app-template
 check "no install record: exit 0, says the check could not be made" '[ "$RC" -eq 0 ] && has "could not be made"'
 

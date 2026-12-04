@@ -190,6 +190,62 @@ else
 fi
 chmod 644 "$R/b.sh"
 
+# ---- CRLF line endings: a trailing CR is stripped before every rule ---------------
+new_repo crlf
+put crlf.sh '#!/usr/bin/env bash\r\nset -euo pipefail\r\nprintf x @ grep -q x\r\nprintf x @ grep -q x # lint-shell: ok\r\nprintf x @ grep -q x # lint-shell: ok a reason\r\nout=$(gh api r @@ true)\r\n'
+put crlf-tool '#!/bin/sh\r\nset -o pipefail\r\nprintf x @ grep -q x\r\n'
+lint
+check "CRLF: pipefail is seen, rule 1 fires" 1 "$(hits crlf.sh:3)"
+check "CRLF: a marker with no reason is still a finding" 1 "$(grep -c '^crlf.sh:4: a `# lint-shell:` comment must read' <<< "$OUT")"
+check "CRLF: a marker with a reason allows the line" 0 "$(hits crlf.sh:5)"
+check "CRLF: rule 2 fires" 1 "$(hits crlf.sh:6)"
+check "CRLF: an extensionless file with a CRLF shebang is scanned" 1 "$(hits crlf-tool:3)"
+
+# ---- A line too long to lint is a finding of its own, found quickly ---------------
+new_repo long
+# put_long <path> <before> <after> [count]: a file whose last line is <before>, then
+# [count] (default 3,000,000) `a` characters, then <after>; `@` is `|` as in put.
+put_long() {
+  { printf '%b' "$2" | tr '@' '|'
+    awk -v n="${4:-3000000}" 'BEGIN { s = "aaaaaaaaaa"; while (length(s) < n) s = s s; printf "%s", substr(s, 1, n) }'
+    printf '%b' "$3" | tr '@' '|'; } > "$R/$1"
+  g add -- "$1"
+}
+put_long big.sh "$PF"'echo "' '" @ grep -q x\nprintf x @ grep -q y\n'
+put_long big-ok.sh '#!/usr/bin/env bash\necho ' ' # lint-shell: ok generated data\n'
+put_long big-join.sh "$PF"'printf x @ \\\ngrep -q ' '\n'
+put_long near.sh "$PF"'echo ' ' @ grep -q x\n' 19900
+T0=$(date +%s)
+lint
+T1=$(date +%s)
+check "a 3 MB line: the scan finishes within 60 s" yes "$([ $((T1 - T0)) -le 60 ] && echo yes || echo no)"
+check "a 3 MB line: reported as a finding of its own" 1 "$(grep -c '^big.sh:3: line too long to lint' <<< "$OUT")"
+check "... the lint exits 1" 1 "$RC"
+check "... and the lines after it are still linted" 1 "$(hits big.sh:4)"
+check "a long line with only a trailing marker is still reported (no in-line marker for long lines)" 1 "$(grep -c '^big-ok.sh:2: line too long to lint' <<< "$OUT")"
+check "a long line after a continued line is reported, not joined" 1 "$(grep -c '^big-join.sh:4: line too long to lint' <<< "$OUT")"
+check "a line just under the bound is still linted" 1 "$(hits near.sh:3)"
+check "the finding names the marker-above fix" 1 "$(grep -c '^big.sh:3: .*alone on the line directly above' <<< "$OUT")"
+
+# ---- A long line: comment lines, the marker on the line above, pipefail kept ------
+new_repo long2
+put_long comment.sh '#!/usr/bin/env bash\n  # ' '\n' 25000
+put_long above.sh '#!/usr/bin/env bash\n# lint-shell: ok an embedded blob\necho ' '\n' 25000
+put_long heredoc.sh '#!/usr/bin/env bash\ncat <<'"'"'EOF'"'"' # lint-shell: ok an embedded blob\n' '\nEOF\n' 25000
+put_long above-noreason.sh '#!/usr/bin/env bash\n# lint-shell: ok\necho ' '\n' 25000
+put_long above-far.sh '#!/usr/bin/env bash\n# lint-shell: ok an embedded blob\n:\necho ' '\n' 25000
+put_long pf-above.sh '#!/usr/bin/env bash\n# lint-shell: ok generated\nset -euo pipefail; : ' '\nprintf x @ grep -q x\n' 25000
+put_long pf-trailing.sh '#!/usr/bin/env bash\nset -euo pipefail; : ' ' # lint-shell: ok generated\nprintf x @ grep -q x\n' 25000
+lint
+check "a long comment-only line is skipped like any comment" 0 "$(grep -c '^comment.sh:' <<< "$OUT")"
+check "a marker alone on the line above covers a long line" 0 "$(grep -c '^above.sh:' <<< "$OUT")"
+check "a marker trailing the line above (a heredoc opener) covers a long data line" 0 "$(grep -c '^heredoc.sh:' <<< "$OUT")"
+check "a marker with no reason above does not cover it" 1 "$(grep -c '^above-noreason.sh:3: line too long to lint' <<< "$OUT")"
+check "a marker two lines above does not cover it" 1 "$(grep -c '^above-far.sh:4: line too long to lint' <<< "$OUT")"
+check "a covered long line that turns pipefail on still turns it on (rule 1 after it)" 1 "$(hits pf-above.sh:4)"
+check "a long pipefail line with a trailing marker: reported" 1 "$(grep -c '^pf-trailing.sh:2: line too long to lint' <<< "$OUT")"
+check "... and rule 1 still fires after it" 1 "$(hits pf-trailing.sh:3)"
+
 # ---- Exit codes ------------------------------------------------------------------
 new_repo clean
 put ok.sh "$PF"'v=$(printf x)\ngrep -q x <<< "$v"\n'

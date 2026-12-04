@@ -92,6 +92,35 @@ convention, not an app path, and `app-template` ships it.
    Release is a notes page for people (watchers are notified, and a pin-bump PR can link it);
    Claude Code and consumers' CI read the tag and `plugin.json`, never the Release.
 
+## The every-10-merges batch review
+
+This repository follows the rule it gives its consumers (`template/.claude/rules/merge-gates.md`,
+the batch review; user ruling 2026-12-04), on `main`:
+
+- Before each merge into `main`, count the merges since the last record:
+  `git log --first-parent --merges --oneline <C>..origin/main`, where `<C>` is the commit that
+  ADDED the newest `reviews/batch-*.md`
+  (`git log --diff-filter=A --format=%H -1 origin/main -- 'reviews/batch-*.md'`; a later edit of
+  a record does not reset the count). If that command prints nothing there is no record yet:
+  never run the count with an empty `<C>` (`..origin/main` would count nothing); the first
+  record is `reviews/batch-2026-12-04.md`, added by the v0.1.7 release, and until it is on
+  `main` every merge counts.
+- At 10, pause merging and run the batch review before the next merge: `/code-review high` and a
+  fresh `dev-brain:security-reviewer` over the combined diff since `<C>`, then one verifier that
+  re-runs every reproduced input. Blocking findings are fixed (or verified false) in a PR of
+  their own before merging resumes; the rest go to the user with a proposed owner each, as in
+  the review-loop stop rule. The batch review
+  runs at `/code-review high` and covers what classes A to C did not get at the PR: the per-PR review classes (`merge-gates.md` "Per-PR
+  review classes", decided by `scripts/review_class.py`) give routine docs, tests and small app
+  changes a lighter review or none, so cross-PR problems are caught here.
+- The record is `reviews/batch-<YYYY-MM-DD>.md`: the range reviewed (`<C>..<head>`), the merges
+  it covers with each one's review class, each finding with its disposition, and the suite counts on the reviewed head. It is
+  committed in the PR that closes the review.
+- A release review counts: when a release PR's security review, correctness review and verifier
+  ran on the combined tree of everything since `<C>`, the release PR adds the record and the
+  count restarts there. A release that bundles many branches in one merge is therefore reviewed
+  at least as often as this rule asks.
+
 ## Checks before a PR
 
 ```
@@ -101,7 +130,10 @@ python3 -m unittest discover -s scripts/release/tests
 python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer      # TOTAL 0
 for t in scripts/ci/tests/*.sh template/.github/scripts/test-*.sh template/.github/scripts/tests/*.sh; do bash "$t"; done
 BRAIN_GUARD_SETTINGS=template/.claude/settings.example.json bash template/.claude/scripts/tests/test-brain-guard.sh
-shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
+shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/*.sh scripts/lib/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
 bash template/.github/scripts/lint-shell.sh      # no pipe into a quiet grep under pipefail, no gh api || true
+python3 -m venv /tmp/zz && /tmp/zz/bin/pip install --require-hashes --only-binary :all: -r .github/requirements-ci.txt
+/tmp/zz/bin/zizmor --offline .github/workflows template/.github/workflows        # no findings, exit 0
+/tmp/zz/bin/zizmor --offline scripts/ci/tests/fixtures/zizmor-bad.yml             # MUST fail (exit 11-14)
 claude plugin validate .
 ```

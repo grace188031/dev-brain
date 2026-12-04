@@ -27,9 +27,22 @@
 #      one marketplace (a plain name) under extraKnownMarketplaces, its source
 #      `github`, its repo a strict <owner/name>, its ref exactly 40 lower-case
 #      hex characters, and exactly one plugin <name>@<that marketplace> enabled
-#      (both halves a plain name). The marketplace repo must be this checkout's
-#      `origin` (https and ssh forms compared as <owner/name>): on a mismatch a
-#      WARNING names both and the run stops, unless --allow-other-marketplace.
+#      (both halves a plain name). Every enabledPlugins entry is checked, not
+#      only that one: its key must be a plain <plugin>@<marketplace> and its
+#      value the JSON boolean true or false (a string "true" is refused); a
+#      refusal names the key, never the value, and the recovery then says to
+#      fix .claude/settings.json first instead of printing the refused values
+#      in a command. Entries of OTHER marketplaces are not this script's
+#      business and never stop it: one whose marketplace is neither declared
+#      under extraKnownMarketplaces nor built into Claude Code (the names in
+#      PI_BUILTIN_MKTS, scripts/lib/plugin-install.sh) gives a one-line
+#      WARNING naming the key.
+#      The marketplace repo must be this checkout's `origin` (https and ssh
+#      forms compared as <owner/name>; userinfo such as
+#      x-access-token:<token>@ is stripped from the authority before the
+#      compare; the origin URL itself is never printed, only its
+#      <owner/name> or "unreadable"): on a mismatch a WARNING names both and
+#      the run stops, unless --allow-other-marketplace.
 #   2. THIS checkout's template/.github/scripts/bootstrap.sh, run with the
 #      clone as working directory (it reads the clone's .claude/guard.conf and
 #      plan_sync/board.config.json): --repo <owner/name>, then --repo
@@ -55,9 +68,10 @@
 #      ref, the first install may come from THAT ref, not the pin. So the
 #      script reads ${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/installed_plugins.json
 #      (.plugins[<plugin id>] entries {scope, version, gitCommitSha,
-#      projectPath}, as seen on Claude Code 2.1.331), best effort: a WARNING
-#      with both SHAs when this clone's entry is at another commit, a note when
-#      there is no entry; never a failure.
+#      projectPath}, as seen on Claude Code 2.1.331), best effort: every entry
+#      for this clone's path and every user-level one is listed (scope, short
+#      commit) with a WARNING unless a scope "project" entry exists and all of
+#      them are at the pin; a note when there is no entry; never a failure.
 #   4. This checkout's scripts/ci/sync-brain.sh --check --root <clone>. A
 #      WARNING when this checkout is not at the clone's pin (the check then
 #      compares against another template). Drift (exit 1) or an error (2, 3,
@@ -83,6 +97,7 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 PLUGIN=$(cd "$HERE/.." && pwd -P)
 SYNC="$PLUGIN/scripts/ci/sync-brain.sh"
 BOOT="$PLUGIN/template/.github/scripts/bootstrap.sh"
+LIB="$HERE/lib/plugin-install.sh"
 TRIES=10
 SLEEP=${NEW_APP_RETRY_SLEEP:-3}
 
@@ -126,6 +141,10 @@ SLUG_RE='^[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9_][A-Za-z0-9._-]*$'
 [ -d "$PARENT" ] || usage "--dir $PARENT is not a directory"
 # 0c. the bootstrap is this checkout's own copy, never the clone's.
 [ -f "$BOOT" ] || { say "$BOOT is missing: this dev-brain checkout predates v0.1.6 (check out a release that has it)" >&2; exit 2; }
+# The pin, install and restore logic shared with update-plugin.sh.
+[ -f "$LIB" ] || { say "$LIB is missing: this dev-brain checkout is incomplete" >&2; exit 2; }
+# shellcheck source=lib/plugin-install.sh
+. "$LIB"
 PARENT=$(cd "$PARENT" && pwd -P)
 NAME=${REPO#*/}
 CLONE="$PARENT/$NAME"
@@ -136,10 +155,6 @@ trap 'rm -rf "$TMP"' EXIT
 # Known once step 1 reads the clone's settings.json; placeholders until then.
 PLUG="<plugin>@<marketplace>"; MKT="<marketplace>"; MREPO="<repo>"; REF="<ref>"
 CUR=0
-SLUG_STRICT_RE='^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*$'
-NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]*$'
-PLUG_RE='^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$'
-HEX_RE='^[0-9a-f]{40}$'
 RISK='UNVERIFIED: when a marketplace of this name is already known on this machine at another ref, the first install may come from that ref, not the pin'
 
 # q <word>: as typed in a shell; a <placeholder> stays readable.
@@ -177,7 +192,11 @@ recovery() {
     show_cmd bash "$BOOT" --repo "$REPO"
     show_cmd bash "$BOOT" --repo "$REPO" --check
   fi
-  if [ "$INSTALLED" = no ]; then
+  if [ "$INSTALLED" = no ] && [ "$PIN_REFUSED" = yes ]; then
+    printf '    fix .claude/settings.json first (its pin was refused: see the message above), then install the\n'
+    printf '    plugin it pins (claude plugin install <plugin>@<marketplace> --scope project; if the plugin is not\n'
+    printf '    found in the marketplace: claude plugin marketplace add <repo>#<ref> --scope project, then the install again)\n'
+  elif [ "$INSTALLED" = no ]; then
     show_cmd claude plugin install "$PLUG" --scope project
     printf '    if it says the plugin is not found in the marketplace:\n'
     show_cmd claude plugin marketplace add "$MREPO#$REF" --scope project
@@ -198,20 +217,6 @@ closing_lines() {
   printf '  variables (gh variable set <NAME> --body <value>) and secrets the template workflows read.\n'
   printf '  %s (see the install record line of step 3).\n' "$RISK"
 }
-# origin_slug <url>: owner/name of a GitHub https or ssh remote URL, lower case; empty otherwise.
-origin_slug() {
-  local u=$1
-  u=${u%/}; u=${u%.git}
-  case $u in
-    https://github.com/*) u=${u#https://github.com/} ;;
-    ssh://git@github.com/*) u=${u#ssh://git@github.com/} ;;
-    git@github.com:*) u=${u#git@github.com:} ;;
-    *) u="" ;;
-  esac
-  [[ $u =~ $SLUG_STRICT_RE ]] && printf '%s' "$u" | tr '[:upper:]' '[:lower:]'
-}
-# settings_field <jq path> [jq options]: one string field of the committed settings, or empty.
-settings_field() { local f=$1; shift; jq -r "$@" "$f | if type == \"string\" then . else \"\" end" <<< "$HEAD_S" 2>/dev/null; }
 # fail <message>: what is done, what is not, the commands for the rest (from the real state).
 fail() {
   say "FAILED at step $CUR: $1" >&2
@@ -220,6 +225,10 @@ fail() {
   recovery
   exit 1
 }
+# pin_fail <message>: a refusal of the committed pin (marketplace, ref, enabledPlugins, origin).
+# The recovery then names the manual plugin step without the refused values.
+PIN_REFUSED=no
+pin_fail() { PIN_REFUSED=yes; fail "$1"; }
 step() { CUR=$1; printf '\n[%s/5] %s\n' "$1" "$2"; }
 
 step 0 "Prerequisites: tools, arguments, target directory, repository, template flag"
@@ -299,36 +308,21 @@ say "cloned at $(git rev-parse --short HEAD) on $(git rev-parse --abbrev-ref HEA
 
 # The pin, from the COMMITTED settings, each field read on its own (never joined and re-split).
 S=.claude/settings.json
-HEAD_S=$(git show "HEAD:$S" 2>/dev/null) || fail "the clone has no committed $S"
-jq -e 'type == "object"' >/dev/null 2>&1 <<< "$HEAD_S" || fail "the committed $S is not a JSON object"
-MKTS=$(jq -r '.extraKnownMarketplaces | if type == "object" then keys[] else empty end' <<< "$HEAD_S")
-N=$(grep -c . <<< "$MKTS")
-[ "$N" -eq 1 ] || fail "the committed $S must declare exactly one marketplace under extraKnownMarketplaces; found $N: $(tr '\n' ' ' <<< "$MKTS")"
-[[ $MKTS =~ $NAME_RE ]] || fail "the marketplace name '$MKTS' in the committed $S is not a plain name"
-MKT=$MKTS
-# shellcheck disable=SC2016  # $k is a jq variable (--arg), not a shell one
-STYPE=$(settings_field '.extraKnownMarketplaces[$k].source.source' --arg k "$MKT")
-# shellcheck disable=SC2016
-SREPO=$(settings_field '.extraKnownMarketplaces[$k].source.repo' --arg k "$MKT")
-# shellcheck disable=SC2016
-SREF=$(settings_field '.extraKnownMarketplaces[$k].source.ref' --arg k "$MKT")
-[ "$STYPE" = github ] || fail "marketplace $MKT: source.source is '$STYPE', not github"
-[[ $SREPO =~ $SLUG_STRICT_RE ]] || fail "marketplace $MKT: source.repo '$SREPO' is not a plain <owner/name>"
-[[ $SREF =~ $HEX_RE ]] || fail "marketplace $MKT: source.ref '$SREF' is not exactly 40 lower-case hex characters (the pin must be a release commit SHA)"
-PLUGS=$(jq -r --arg m "@$MKT" '.enabledPlugins | if type == "object" then to_entries[] | select(.value == true) | .key | select(endswith($m)) else empty end' <<< "$HEAD_S")
-N=$(grep -c . <<< "$PLUGS")
-[ "$N" -eq 1 ] || fail "the committed $S must enable exactly one plugin from marketplace $MKT; found $N: $(tr '\n' ' ' <<< "$PLUGS")"
-if ! [[ $PLUGS =~ $PLUG_RE ]] || [ "${PLUGS#*@}" != "$MKT" ]; then
-  fail "the plugin id '$PLUGS' in the committed $S is not <name>@$MKT with plain names"
-fi
+HEAD_S=$(git show "HEAD:$S" 2>/dev/null) || pin_fail "the clone has no committed $S"
+pi_read_pin "$HEAD_S" "the committed $S" || pin_fail "$PIN_ERR"
+pi_warn_plugins
+MKT=$PIN_MKT; SREPO=$PIN_REPO; SREF=$PIN_REF; PLUGS=$PIN_PLUG
 PLUG=$PLUGS; MREPO=$SREPO; REF=$SREF
 say "the clone pins $MREPO at $REF; plugin $PLUG"
 # The marketplace must be the repository this checkout is a clone of.
+# The origin URL is never printed: it can carry a token in its userinfo, a query or a
+# fragment. Only the <owner/name> parsed from it is shown, or "unreadable".
 ORIGIN_URL=$(git -C "$PLUGIN" remote get-url origin 2>/dev/null) || ORIGIN_URL=""
 ORIGIN=$(origin_slug "$ORIGIN_URL")
+ORIGIN_SHOWN=$(pi_origin_shown "$ORIGIN_URL")
 if [ -z "$ORIGIN" ] || [ "$ORIGIN" != "$(tr '[:upper:]' '[:lower:]' <<< "$MREPO")" ]; then
-  say "WARNING: the clone's marketplace repo $MREPO is not this checkout's origin (${ORIGIN:-unreadable: ${ORIGIN_URL:-no origin remote}}): the plugin would be installed from a repository this script was not run from."
-  [ "$OTHER_MKT" = yes ] || fail "marketplace repo $MREPO is not this checkout's origin ${ORIGIN:-(unreadable)}; check the template's .claude/settings.json, or pass --allow-other-marketplace to go on"
+  say "WARNING: the clone's marketplace repo $MREPO is not this checkout's origin ($ORIGIN_SHOWN): the plugin would be installed from a repository this script was not run from."
+  [ "$OTHER_MKT" = yes ] || pin_fail "marketplace repo $MREPO is not this checkout's origin ${ORIGIN:-(unreadable)}; check the template's .claude/settings.json, or pass --allow-other-marketplace to go on"
   say "going on with $MREPO (--allow-other-marketplace)"
 fi
 
@@ -346,34 +340,29 @@ bash "$BOOT" --repo "$REPO" --check; RC=$?
 BOOTED=yes
 
 step 3 "Install the plugin for this clone (project scope)"
-# The ids passed below are checked by the regexes above; whether the claude CLI accepts '--'
-# before a positional argument is not verified, so none is passed.
-show_cmd claude plugin install "$PLUG" --scope project
-if ! claude plugin install "$PLUG" --scope project; then
-  say "the install failed (expected in a clone Claude Code has not trusted yet); adding the marketplace at the pin"
-  show_cmd claude plugin marketplace add "$MREPO#$REF" --scope project
-  claude plugin marketplace add "$MREPO#$REF" --scope project || fail "claude plugin marketplace add failed"
-  show_cmd claude plugin install "$PLUG" --scope project
-  claude plugin install "$PLUG" --scope project || fail "claude plugin install failed after the marketplace add"
-fi
+pi_install "$PLUG" "$MREPO" "$REF"
+case $? in
+  0) ;;
+  1) fail "claude plugin marketplace add failed" ;;
+  *) fail "claude plugin install failed after the marketplace add" ;;
+esac
 INSTALLED=yes
 # Settle settings.json against HEAD: the committed file is the reviewed, locked one.
 if git diff --quiet -- "$S" 2>/dev/null && [ -f "$S" ]; then
   say "$S is unchanged"
 else
-  STRIP='if (.extraKnownMarketplaces | type) == "object" then .extraKnownMarketplaces |= with_entries(if (.value | type) == "object" then .value |= del(.autoUpdate) else . end) else . end'
-  H1=$(jq -S . <<< "$HEAD_S"); W1=$(jq -S . "$S" 2>/dev/null) || W1=""
-  H2=$(jq -S "$STRIP" <<< "$HEAD_S"); W2=$(jq -S "$STRIP" "$S" 2>/dev/null) || W2=""
-  if [ -n "$W1" ] && [ "$W1" = "$H1" ]; then
-    git restore -- "$S" || fail "git restore $S failed"
-    say "claude reordered the keys of $S (same content); restored the committed file"
-  elif [ -n "$W2" ] && [ "$W2" = "$H2" ]; then
-    git restore -- "$S" || fail "git restore $S failed"
-    say "claude rewrote $S (key order and a dropped \"autoUpdate\": false, as Claude Code 2.1.331 does); restored the committed file"
-  else
-    git --no-pager diff -- "$S"
-    fail "$S differs from the committed file beyond key order and autoUpdate (diff above); nothing was restored. Check it, then 'git restore $S' if the change is not wanted"
-  fi
+  printf '%s\n' "$HEAD_S" > "$TMP/head-settings.json"
+  case $(pi_settings_class "$TMP/head-settings.json" "$S") in
+    same|reorder)
+      git restore -- "$S" || fail "git restore $S failed"
+      say "claude reordered the keys of $S (same content); restored the committed file" ;;
+    autoupdate)
+      git restore -- "$S" || fail "git restore $S failed"
+      say "claude rewrote $S (key order and a dropped \"autoUpdate\": false, as Claude Code 2.1.331 does); restored the committed file" ;;
+    *)
+      git --no-pager diff -- "$S"
+      fail "$S differs from the committed file beyond key order and autoUpdate (diff above); nothing was restored. Check it, then 'git restore $S' if the change is not wanted" ;;
+  esac
 fi
 SETTLED=yes
 ST=$(git status --porcelain)
@@ -395,20 +384,16 @@ fi
 # Claude Code 2.1.331: .plugins[<id>] = [{scope, version, gitCommitSha, projectPath}]).
 say "$RISK."
 REC="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json"
-FOUND=""
-if [ -f "$REC" ]; then
-  while IFS="$(printf '\t')" read -r pp sha; do
-    [ -n "$pp" ] && [ -d "$pp" ] || continue
-    [ "$(cd "$pp" && pwd -P)" = "$CLONE" ] && FOUND=$sha
-  done < <(jq -r --arg id "$PLUG" '.plugins[$id] | if type == "array" then .[] elif type == "object" then . else empty end
-    | select(type == "object") | [(.projectPath // "" | tostring), (.gitCommitSha // "" | tostring)] | @tsv' "$REC" 2>/dev/null)
-fi
-if [ -z "$FOUND" ]; then
+pi_verify_record "$PLUG" "$CLONE" "" "$REF"
+if [ "$PI_REC" = none ] || [ "$PI_REC" = unreadable ]; then
   say "the install record check could not be made: no entry for $CLONE under $PLUG in $REC"
-elif [ "$FOUND" = "$REF" ]; then
+  [ -z "$PI_REC_LINES" ] || printf '%s\n' "$PI_REC_LINES"
+elif [ "$PI_REC" = ok ] && [ "$PI_REC_USER" != off ]; then
   say "the install record shows $PLUG installed at the pin $REF"
 else
-  say "WARNING: $PLUG was installed for this clone at $FOUND, not at the pin $REF (a $MKT marketplace already known on this machine at another ref). Fix: claude plugin marketplace update $MKT, or claude plugin marketplace remove $MKT then claude plugin marketplace add $MREPO#$REF --scope project, then claude plugin update $PLUG --scope project (dev-brain README, \"Bumping the pin\")."
+  say "the install record of $PLUG ($REC):"
+  printf '%s\n' "$PI_REC_LINES"
+  say "WARNING: not every install of $PLUG for this clone (listed above, user level included: which one Claude Code loads is not verified) is a project-scope install at the pin $REF (a $MKT marketplace already known on this machine at another ref?). Fix: claude plugin marketplace update $MKT, or claude plugin marketplace remove $MKT then claude plugin marketplace add $MREPO#$REF --scope project, then claude plugin update $PLUG --scope project (dev-brain README, \"Bumping the pin\")."
 fi
 
 step 4 "Check the synced files against the dev-brain template (sync-brain --check)"

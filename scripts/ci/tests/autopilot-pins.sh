@@ -478,18 +478,37 @@ present 'the guard hook judges the branch checked out when a call starts' "$STAR
 # important 2, 1, 1, 0). ONE stop rule, stated once in the synced merge-gates.md and referenced by the
 # same sentence from save.md, autopilot.md and the CLAUDE.md core; the per-head gate around it is unchanged.
 MG=$PLUGIN/template/.claude/rules/merge-gates.md
-STOP='Once a review round has no `important` finding AND the merge-gate security review of the current head is PASS, the loop stops: the remaining nits are not fixed in another round.'
-STOP_REF='The review-loop stop rule in `.claude/rules/merge-gates.md` says when the review rounds end and where the remaining nits go.'
+# v0.1.7 (user ruling 2026-12-04): the REVIEWER marks each finding blocking or non-blocking; a band alone
+# no longer makes a P2 / medium a nit (the v0.1.6 release filed a P2 about a gate failing open with the
+# cosmetic notes). Stated once, in the same bullet as the stop rule; the three references name it.
+STOP='Once a review round has no blocking finding AND the merge-gate security review of the current head is PASS, the loop stops: the remaining nits are not fixed in another round.'
+STOP_REF='The review-loop stop rule in `.claude/rules/merge-gates.md` says which findings block, when the review rounds end and where the remaining nits go.'
 present "$STOP" "$MG"
 n=$(cd "$PLUGIN" && grep -rlF -- "$STOP" commands agents skills template | wc -l | tr -d ' ')
 if [ "$n" = 1 ]; then ok "stop rule: stated in exactly one file"; else bad "stop rule: stated in $n files (want 1: merge-gates.md, the others reference it)"; fi
+LABEL_RULE='Each finding is blocking or non-blocking, and the reviewer marks it, not the reader.'
+present "$LABEL_RULE" "$MG"
+n=$(cd "$PLUGIN" && grep -rlF -- "$LABEL_RULE" commands agents skills template | wc -l | tr -d ' ')
+if [ "$n" = 1 ]; then ok "blocking-label rule: stated in exactly one file"; else bad "blocking-label rule: stated in $n files (want 1: merge-gates.md)"; fi
+present 'P0 or P1 from the merge-gate security reviewer, `important` from `/code-review`, critical or high on the `/dev-brain:release-review` scale: always blocking.' "$MG"
+present 'P2 or medium: the reviewer marks each one `blocking` or `non-blocking` with a one-clause reason.' "$MG"
+present 'An unmarked P2 or medium finding is blocking.' "$MG"
+present 'P3, low, a `/code-review` `nit` or `pre_existing` note: non-blocking, unless the reviewer marks one blocking with a reason.' "$MG"
+BYDEF='(1) a gate or check that can fail open or be skipped into a pass; (2) data published or sent somewhere it should not go; (3) a destructive or privileged action on the wrong target; (4) an existing protection silently weakened.'
+present "A P2 or medium finding is blocking by definition when it is any of: $BYDEF Reviewers may not mark those non-blocking." "$MG"
+present '`/code-review` labels its own findings and takes no marking from dev-brain, so its `important` is blocking and its `nit` and `pre_existing` are non-blocking.' "$MG"
+present 'A nit is a non-blocking finding.' "$MG"
+present '`VERDICT: PASS` keeps its meaning (no P0 and no P1): a PASS with an open blocking P2 does not stop the loop; that P2 is fixed, or given `FALSE_POSITIVE` or `ALREADY_FIXED` by the one fresh verifier, first.' "$MG"
+present 'Re-labelling a reviewer'"'"'s `blocking` as non-blocking is the user'"'"'s call at "merge #N?", recorded on the PR; the merging session never does it on its own reading.' "$MG"
+present 'The open-nits record on the PR lists only non-blocking findings.' "$MG"
+absent_in 'every other finding (P2, P3, medium, low, a `/code-review` nit or pre-existing note) is a nit' "$MG"
+absent_in 'a finding is `important` when the merge-gate security reviewer labels it P0 or P1' "$MG"
+absent_in 'Once a review round has no `important` finding' "$MG"
 present 'They go to the user at "merge #N?", each with a proposed owner (fix in this PR now / follow-up story or bug / accept as is, with the reason), and are recorded as a comment on the PR.' "$MG"
 present 'A fix push made after that point for a nit the user chose to fix now needs the security review re-run on the new head (the gate is per head commit) but does not reopen the nit loop' "$MG"
-present 'a finding is `important` when the merge-gate security reviewer labels it P0 or P1' "$MG"
-present 'every other finding (P2, P3, medium, low, a `/code-review` nit or pre-existing note) is a nit' "$MG"
 # What the stop rule does NOT change, pinned beside it.
 present 'a head that was not security-reviewed is never merged, by Claude or on the user'"'"'s yes' "$MG"
-present 'any P0 or P1 or `important` finding, including one the re-run finds in the fix push, is fixed or given `FALSE_POSITIVE` or `ALREADY_FIXED`' "$MG"
+present 'any blocking finding, including one the re-run finds in the fix push, is fixed or given `FALSE_POSITIVE` or `ALREADY_FIXED`' "$MG"
 present 'a locked-path PR still needs the user'"'"'s `security-reviewed` label' "$MG"
 present 'open nits make the PR "merge #N?"' "$MG"
 present 'the autopilot allow-list is unchanged' "$MG"
@@ -498,7 +517,28 @@ present 'and on GREEN writes `.claude/.green-<pr>` with the PR head SHA' "$MG"
 present 'A push after the review means a new review.' "$SAVE"
 present 'The class check and the review are ONE unit tied to `$SHA`; both are redone whenever the SHA moves.'
 present 'Write `VERDICT: PASS` only when there is no P0 and no P1 finding'
-for f in "$SAVE" "$F" "$CORE"; do present "$STOP_REF" "$f"; done
+present 'Write `VERDICT: PASS` only when there is no P0 and no P1 finding; otherwise `VERDICT: FINDINGS`. List findings as plain lines, no table.'
+for f in "$SAVE" "$F" "$CORE"; do present "$STOP_REF" "$f"; absent_in 'says when the review rounds end and where the remaining nits go.' "$f"; done
+# The label exists where findings are written.
+SR=$PLUGIN/agents/security-reviewer.md
+present 'Every P2 finding carries `blocking: <reason>` or `non-blocking: <reason>`' "$SR"
+present "$BYDEF" "$SR"
+present 'You may not mark those non-blocking.' "$SR"
+present 'An unmarked P2 is blocking.' "$SR"
+present '| 2 | P2 | blocking: ' "$SR"
+present '| 3 | P2 | non-blocking: ' "$SR"
+present 'P2 <file:line> blocking: <reason>' "$SR"
+# R9 (v0.1.7 release review): the agent's own verdict line matches the merge gate (PASS = no P0 and no P1);
+# with "any P0 = FAIL", a /dev-brain:save Step 9 review in the agent's default format read PASS with an open P1.
+present '**Verdict:** PASS / FAIL (any P0 or P1 = FAIL)' "$SR"
+absent_in '(any P0 = FAIL)' "$SR"
+present 'a P2 or P3 line then carries `blocking: <reason>` or `non-blocking: <reason>`'
+RR=$PLUGIN/commands/release-review.md
+present 'for every medium finding, `blocking: <reason>` or `non-blocking: <reason>`' "$RR"
+present 'severity medium marked `blocking`, or a medium with no mark' "$RR"
+# save.md Step 9: both review tiers on a code PR, never one in place of the other.
+absent_in 'the security-reviewer agent this session spawned (Step 4b) or' "$SAVE"
+present 'on a code PR both are required and neither replaces the other' "$SAVE"
 
 # --- lesson promotion asks once before publishing (user ruling 2026-12-04) ---
 # The lesson PR is public and `shape` is a pattern filter: the user's yes, per
@@ -519,11 +559,203 @@ conf0=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -
 if [ -n "$commit" ] && [ -n "$conf0" ] && [ "$conf0" -lt "$commit" ]; then ok "the publish confirmation precedes the commit"; else bad "the publish confirmation precedes the commit (conf=$conf0 commit=$commit)"; fi
 present 'asks the user exactly once per lesson, right before' "$SAVE"
 absent_in 'It runs without asking' "$SAVE"
+# v0.1.7: gitleaks behind shape. Both checks run as `scan` (step 2 and one call over every file
+# in step 9), and the confirmation shows the scan's own last line, so the user knows when gitleaks
+# did not run.
+present 'lessons_check.py scan --text-file <S>/lesson.txt' "$PROMOTE"
+present 'lessons_check.py scan --text-file <S>/row.txt <S>/lesson.txt <S>/commit.txt <S>/body.md <S>/prevents.txt <S>/origin.txt <S>/branch.txt' "$PROMOTE"
+absent_in 'lessons_check.py shape --text-file' "$PROMOTE"
+present "and the scan call's last line, verbatim" "$PROMOTE"
+present '(`shape: OK; gitleaks: clean`, or `shape: OK; gitleaks: not available (shape only): <reason>`),' "$PROMOTE"
+present 'followed by "(a pattern filter, not a guarantee)"' "$PROMOTE"
+present 'never this repo'"'"'s allow-list' "$PROMOTE"
+# v0.1.7 user ruling: a lesson PR names a project nickname, not the private repository, when the
+# committed guard.conf sets one; the script builds the origin, and without a nickname the
+# confirmation says the repository is named.
+present 'lessons_check.py origin --repo <source repo> --date <date>' "$PROMOTE"
+present 'never the working tree, and is read by the script, never sourced' "$PROMOTE"
+present 'branch name carry the nickname: no `owner/name`, file path, line or PR number of this repo.' "$PROMOTE"
+present 'the `note` line of `<S>/origin.json`' "$PROMOTE"
+present 'Source: <origin>. Promoted by /dev-brain:promote-lesson.' "$PROMOTE"
+# The PR title is a scanned and shown file (review C11), not a string typed into the command.
+present 'docs(lessons): promote <id> from <short>' "$PROMOTE"
+present '--title "$(cat <S>/title.txt)" --body-file <S>/body.md' "$PROMOTE"
+absent_in '--title "docs(lessons): promote <id> from <short>"' "$PROMOTE"
+present 'git -C <D> branch --show-current > <S>/branch.txt && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan' "$PROMOTE"
+present '<S>/branch.txt <S>/title.txt' "$PROMOTE"
+present "--forbid '<source repo>' --forbid '<repo name>'" "$PROMOTE"
+present 'the staged row'"'"'s lesson cell (`<S>/row.txt`), which must be the same' "$PROMOTE"
+# the last scan call comes before the confirmation (review C11 d)
+scan9=$(grep -n 'lessons_check.py scan --text-file <S>/row.txt' "$PROMOTE" | head -1 | cut -d: -f1)
+conf9=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
+if [ -n "$scan9" ] && [ -n "$conf9" ] && [ "$scan9" -lt "$conf9" ]; then ok "the final scan call precedes the publish confirmation"; else bad "the final scan call precedes the publish confirmation (scan=$scan9 conf=$conf9)"; fi
+absent_in 'there is no setting for a nickname' "$PROMOTE"
+absent_in 'there is no nickname setting' "$PLUGIN/README.md"
+present 'GUARD_PROJECT_NICKNAME' "$PLUGIN/skills/lessons/SKILL.md"
 present "it never publishes unattended: the lesson PR needs the user's yes"
 # the confirmation text comes before the commit and the push in the file
 conf=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
 push=$(grep -n 'git -C <D> push -u origin HEAD' "$PROMOTE" | head -1 | cut -d: -f1)
 if [ -n "$conf" ] && [ -n "$push" ] && [ "$conf" -lt "$push" ]; then ok "the publish confirmation precedes the push"; else bad "the publish confirmation precedes the push (conf=$conf push=$push)"; fi
+
+# --- v0.1.7 per-PR review classes (user ruling 2026-12-04, IELTS #2007: one review round took about
+# 40 minutes). The review DEPTH follows what the PR touches: ONE rule, stated once in the synced
+# merge-gates.md (the table, the fail-closed lines, fix rounds), referenced by the same sentence
+# from save.md, autopilot.md and the CLAUDE.md core, decided by scripts/review_class.py. ---
+CLASS_HEAD='| Class | Paths (from guard.conf and the autopilot Phase 2e lists, never a new list) | Per-PR review |'
+CLASS_A='| A | Only routine allow-list paths that are docs: plan docs, plan.json, batch records | A fresh security reviewer on the head SHA (the merge gate, unchanged). No `/code-review`. |'
+# Gate review of v0.1.7 (F-2, F-3, F-5): dependency files are D outside an accepted Dependabot PR; B has a
+# 400-line ceiling too and C counts test lines; case variants of locked paths and non-ASCII code are D.
+CLASS_B='| B | Only tests, under 400 changed lines outside the class-A docs, or a Dependabot minor/patch PR (`dependabot_check.py` prints `AUTO-MERGE OK` for this PR and head) | The security reviewer, plus `/code-review low` on the hand-written part only (a Dependabot PR has none). The Dependabot check still applies. |'
+CLASS_C='| C | App code outside locked, security, guard and dependency paths, under 400 changed lines in all its paths (tests included) | The security reviewer and `/code-review medium`, started in parallel when the PR opens. |'
+CLASS_D='| D | Any locked path (`GUARD_LOCKED_PATHS_ERE`, `LOCKED_RE`) or a case variant of one, security-class words (`DENY_RE`), dependency manifests and lockfiles (`GUARD_STOP_<name>_DEPS_ERE`, outside an accepted Dependabot PR), workflows, hooks, scripts a gate runs, any CLAUDE.md, auth, payments, schema, a pin bump, a non-ASCII path outside docs and tests, or a class-B or class-C PR of 400 changed lines or more | The security reviewer and `/code-review high`, in parallel. |'
+present 'Dockerfiles and migrations are class D only when the project'"'"'s locked paths or `DENY_RE` cover them' "$MG"
+NO_CLASS='Any path that fits no class makes the PR class D.'
+FAILED_LIST='A failed listing also makes it class D (fail closed)'
+CLASS_REF='The review class (A to D) and the `/code-review` level it sets are stated once, in `.claude/rules/merge-gates.md` "Per-PR review classes".'
+for s in "$CLASS_HEAD" "$CLASS_A" "$CLASS_B" "$CLASS_C" "$CLASS_D" "$NO_CLASS" "$FAILED_LIST"; do
+  present "$s" "$MG"
+  n=$(cd "$PLUGIN" && grep -rlF -- "$s" commands agents skills template | wc -l | tr -d ' ')
+  if [ "$n" = 1 ]; then ok "review classes: stated in exactly one file: $s"; else bad "review classes: stated in $n files (want 1: merge-gates.md): $s"; fi
+done
+for f in "$SAVE" "$F" "$CORE"; do present "$CLASS_REF" "$f"; done
+present 'they never widen what Claude or `/dev-brain:autopilot` may merge unattended' "$MG"
+present 'they change which `/code-review` level runs, not which findings block' "$MG"
+present 'a non-zero exit of the script is class D' "$MG"
+present 'A sync-brain refresh touches `.github/` and `.claude/` files, which are locked, so it is class D like a pin bump' "$MG"
+# Fix rounds: the delta at the class level; the security reviewer on every head; a clean staging merge
+# needs no new /code-review (decided by the script's merge-only check); three rounds, then stop.
+present '`/code-review <level> <last-reviewed-sha>..<head>`' "$MG"
+present 'given the full PR diff plus the delta, so it can focus on the delta' "$MG"
+present 'A head that only merges `staging` in cleanly needs no new `/code-review`; it still needs the security reviewer and wait-green.' "$MG"
+present 'python3 <plugin root>/scripts/review_class.py merge-only --reviewed <last-reviewed-sha> --head <sha> --base origin/staging' "$MG"
+present 'git merge-tree --write-tree <first parent> <second parent>' "$MG"
+present 'any other answer, or any doubt, is a new review' "$MG"
+present 'After the third round, stop: split or rethink the PR' "$MG"
+present '| Third review round on one PR |'
+# The commands run the script with Phase 2e's own two variables (one definition: the script has no
+# list of its own) and treat a non-zero exit or a missing class as D.
+# F-6: the patterns come from the integration branch (`git show origin/staging:<file>`), never the
+# PR's checkout, so a PR never supplies the patterns that classify it.
+CLASSIFY='python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_class.py" classify --files "$S/files.txt" --numstat "$S/numstat.txt" --allow-re "$ALLOW_RE" --deny-re "$DENY_RE" --guard-conf "$S/guard.conf" --locked-core "$S/locked-core.yml"'
+RCLASS_LINE='[ -n "$RCLASS" ] || RCLASS=D'
+# F-1: every fix round's /code-review level and range come from `review_class.py round`.
+ROUND='python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_class.py" round --class "$RCLASS" --last-class "$LAST_CLASS" --reviewed "$LAST_REVIEWED" --head "$SHA" --base origin/staging'
+ROUND_REF='Each review round runs the `/code-review` level and range that `review_class.py round` prints (the fix-round rule in `.claude/rules/merge-gates.md` "Per-PR review classes"), and records the reviewed SHA, its review class and the `/code-review` level of the round'
+for f in "$F" "$SAVE"; do
+  present "$CLASSIFY" "$f"
+  present "$RCLASS_LINE" "$f"
+  present 'git -C {main-checkout} -c core.quotePath=false diff --numstat --no-renames "origin/staging...$SHA"' "$f"
+  present 'git -C {main-checkout} show origin/staging:.claude/guard.conf > "$S/guard.conf"' "$f"
+  present 'git -C {main-checkout} show origin/staging:.github/workflows/locked-core.yml > "$S/locked-core.yml"' "$f"
+  present "$ROUND" "$f"
+  present "$ROUND_REF" "$f"
+done
+WHOLE='When the new head'"'"'s class is higher than the class of the last `/code-review`, or the last reviewed head is not an ancestor of the new head (a rebase or force-push), that round reviews the whole PR (`origin/staging...<head>`) at the new level'
+present "$WHOLE" "$MG"
+n=$(cd "$PLUGIN" && grep -rlF -- "$WHOLE" commands agents skills template | wc -l | tr -d ' ')
+if [ "$n" = 1 ]; then ok "fix-round scope: stated in exactly one file"; else bad "fix-round scope: stated in $n files (want 1: merge-gates.md)"; fi
+present 'a lower class never lowers the level within one PR: the round runs at the highest class the PR has had' "$MG"
+present 'python3 <plugin root>/scripts/review_class.py round --class <class> --last-class <class of the last /code-review> --reviewed <last-reviewed-sha> --head <sha> --base origin/staging' "$MG"
+present '--dependabot-verdict "$S/dependabot.txt" --pr {pr-number} --sha "$SHA"' "$SAVE"
+if [ ! -f "$PLUGIN/scripts/review_class.py" ] || grep -nE "turnstile|coupon|presign" "$PLUGIN/scripts/review_class.py" >/dev/null; then bad "review_class.py carries a deny list of its own"; else ok "review_class.py carries no deny list of its own (Phase 2e passes DENY_RE)"; fi
+# Speed: both reviewers start in parallel when the PR opens; the session may start the next PR.
+present 'start the security reviewer and `/code-review` in parallel as soon as the PR is open, while CI runs' "$SAVE"
+present 'start the security reviewer and `/code-review` in parallel as soon as the PR is open, while CI runs' "$F"
+present 'the session may start the next independent PR in another worktree' "$SAVE"
+present 'the orchestrator may launch the next independent task in its own worktree' "$F"
+# Unchanged: the Who-merges sentence (core form too), the per-head gate, the batch review at high.
+present "$EXCEPTIONS_CORE" "$CORE"
+present 'the merge gate is a fresh `dev-brain:security-reviewer` agent spawned by the merging session on the exact head SHA (PASS, no P0 or P1), on every head whatever the class' "$MG"
+BATCH='The batch review runs at `/code-review high` and covers what classes A to C did not get at the PR'
+GUARDRAIL='If a batch review finds a bug that a class A to C PR introduced, the record says so, and the user decides whether to tighten that class.'
+present "$BATCH" "$MG"; present "$GUARDRAIL" "$MG"
+present "$BATCH" "$F"; present "$GUARDRAIL" "$F"
+present 'one row per merged PR with its review class' "$F"
+present 'runs at `/code-review high` and covers what classes A to C did not get at the PR' "$PLUGIN/CONTRIBUTING.md"
+# The stricter side wins while a consumer's merge-gates.md predates the classes.
+for f in "$F" "$SAVE"; do present 'the deeper review of the two wins' "$f"; done
+# The old wording is gone everywhere in the plugin and the template.
+for old in '`/code-review high` on any PR touching code' 'Per-PR review tiers' 'on any non-trivial PR' 'Every non-trivial PR before merging' \
+           'daily review = `/code-review` on every non-trivial PR' 'also gets `/code-review high <pr>` on the same `$SHA`' \
+           'a non-trivial docs or plan PR gets `/code-review <pr>`' 'a feature PR gets plain `/code-review <pr>`' '`/code-review` alone is sufficient' \
+           'both tiers of `.claude/rules/merge-gates.md`'; do
+  H=$(cd "$PLUGIN" && grep -rnF -- "$old" commands agents skills template hooks/guard.conf.example CONTRIBUTING.md README.md || true)
+  if [ -z "$H" ]; then ok "old review wording gone: $old"; else bad "old review wording still in: $(printf '%s' "$H" | cut -c1-120 | paste -sd'|' -)"; fi
+done
+# Live cases: the script with the live ALLOW_RE / DENY_RE of the fixture consumer and the hook tests'
+# fixture guard.conf (each seen red before the script existed).
+rclass() {  # rclass <file list text>: the CLASS line's value and the exit code
+  local out rc=0
+  printf '%s' "$1" > "$TMP/rc-files.txt"
+  out=$(python3 -I "$PLUGIN/scripts/review_class.py" classify --files "$TMP/rc-files.txt" --allow-re "$LIVE_ALLOW" --deny-re "$LIVE_DENY" \
+        --guard-conf "$PLUGIN/hooks/tests/fixtures/guard.conf" --locked-core "$PLUGIN/template/.github/workflows/locked-core.yml" 2>&1) || rc=$?
+  printf '%s %s' "$(sed -n 's/^CLASS: \([ABCD]\)$/\1/p' <<<"$out")" "$rc"
+}
+r=$(rclass $'backend/backend_plan/stories/story-1-1-x.md\nfrontend/frontend_plan/plan.json\nplan_sync/reviews/batch-2026-12-03.md\n')
+if [ "${r%% *}" = A ]; then ok "review class: a docs-only PR is class A"; else bad "review class: a docs-only PR is class A (got '$r')"; fi
+r=$(rclass $'backend/backend_plan/stories/story-1-1-x.md\nbackend/apps/python-api/app/models/item.py\n')
+if [ "${r%% *}" = D ]; then ok "review class: a PR with one locked path is class D"; else bad "review class: a PR with one locked path is class D (got '$r')"; fi
+r=$(rclass $'tools/unlisted.txt\n')
+if [ "${r%% *}" = D ]; then ok "review class: an unlisted path is class D"; else bad "review class: an unlisted path is class D (got '$r')"; fi
+if out=$(python3 -I "$PLUGIN/scripts/review_class.py" classify --files "$TMP/no-such-list.txt" --allow-re "$LIVE_ALLOW" --deny-re "$LIVE_DENY" \
+         --guard-conf "$PLUGIN/hooks/tests/fixtures/guard.conf" --locked-core "$PLUGIN/template/.github/workflows/locked-core.yml" 2>&1); then
+  bad "review class: a failed listing is class D with a non-zero exit (exit 0)"
+elif [ "$(sed -n 's/^CLASS: \([ABCD]\)$/\1/p' <<<"$out")" = D ]; then ok "review class: a failed listing is class D with a non-zero exit"
+else bad "review class: a failed listing is class D with a non-zero exit (no CLASS: D)"; fi
+
+# R4 (v0.1.7 release review): the core's Who-merges rule no longer offers `/code-review` in place of the
+# security reviewer; the reviewer is the gate in every class, /code-review is required on top for B to D.
+absent_in '(or `/code-review`)' "$CORE"
+present 'the security reviewer on the head is the merge gate for every review class, and `/code-review` at the class'"'"'s level is required on top of it for classes B, C and D' "$CORE"
+
+# R5 / D-1 (v0.1.7 gate review): the Phase 2e parse fails closed on P2 and P3. A PASS is accepted for an
+# unattended merge only when the report holds the exact line `OPEN FINDINGS: none` once and, with that line
+# removed, no P2 or P3 token at all (any case, as a whole token): a finding-line shape list missed nine
+# common shapes. A report that merely discusses "P2" in prose goes to the user: the safe direction.
+# The parse lines are taken from autopilot.md as written and run on sample reports.
+NONE_LINE='OPEN FINDINGS: none'
+present 'NONE=$(grep -cx '"'"'OPEN FINDINGS: none'"'"' <<<"$BODY" || true)'
+present 'OPEN=$(grep -vx '"'"'OPEN FINDINGS: none'"'"' <<<"$BODY" | grep -iE '"'"'(^|[^[:alnum:]])P[23]([^[:alnum:]]|$)'"'"' || true)'
+present 'when there is no P2 or P3 finding, write this exact line before the `VERDICT:` line: `OPEN FINDINGS: none`'
+present '`NONE` is exactly 1 and `OPEN` is empty'
+present 'a report that merely discusses P2 or P3 in prose goes to the user (the safe direction)'
+absent 'a non-empty `OPEN` (an open P2 or P3 finding line, blocking or not) is "merge #N?"'
+absent '\|[^|]*\|[[:space:]]*P[23][[:space:]]*\|'
+present "the exact line \`$NONE_LINE\`" "$SR"
+PARSE=$(grep -E '^   (LAST|BODY|HIGH|NONE|OPEN)=' "$F")
+accepts() {  # accepts <report text>: 0 when Phase 2e's parse would accept the report as PASS
+  printf '%s\n' "$1" > "$TMP/report.txt"
+  REPORT="$TMP/report.txt" bash -c 'eval "$1"; [ "$LAST" = "VERDICT: PASS" ] && [ -z "$HIGH" ] && [ "${NONE:-}" = 1 ] && [ -z "${OPEN:-}" ]' _ "$PARSE"
+}
+if [ "$(grep -cE '^   (LAST|BODY|HIGH|NONE|OPEN)=' "$F")" = 5 ]; then ok "verdict parse: LAST, BODY, HIGH, NONE and OPEN lines present"; else bad "verdict parse: LAST, BODY, HIGH, NONE and OPEN lines present"; fi
+R_CLEAN=$'REVIEWED: a.md\nOPEN FINDINGS: none\nVERDICT: PASS'
+R_CLEAN_NOLINE=$'REVIEWED: a.md\nNothing to report.\nVERDICT: PASS'
+R_PROSE=$'REVIEWED: a.md\nOPEN FINDINGS: none\nI looked for P2 issues and found none.\nVERDICT: PASS'
+R_TWICE=$'REVIEWED: a.md\nOPEN FINDINGS: none\nOPEN FINDINGS: none\nVERDICT: PASS'
+R_P1=$'REVIEWED: x.sh\nOPEN FINDINGS: none\nP1 x.sh:3 auth bypass\nVERDICT: PASS'
+if accepts "$R_CLEAN"; then ok "verdict parse: a clean PASS with the exact OPEN FINDINGS line is accepted"; else bad "verdict parse: a clean PASS with the exact OPEN FINDINGS line is accepted"; fi
+for r in "$R_CLEAN_NOLINE" "$R_PROSE" "$R_TWICE" "$R_P1"; do
+  if accepts "$r"; then bad "verdict parse: merge #N?: $(sed -n 2,3p <<<"$r" | paste -sd' ' - | cut -c1-60)"; else ok "verdict parse: merge #N?: $(sed -n 2,3p <<<"$r" | paste -sd' ' - | cut -c1-60)"; fi
+done
+# The nine shapes a line-shape parser missed, each in a report that also carries the clean line.
+while IFS= read -r shape; do
+  r=$'REVIEWED: x.sh\nOPEN FINDINGS: none\n'"$shape"$'\nVERDICT: PASS'
+  if accepts "$r"; then bad "verdict parse: an open P2/P3 is merge #N?: $shape"; else ok "verdict parse: an open P2/P3 is merge #N?: $shape"; fi
+done <<'SHAPES'
+**P2** x.sh:3 blocking: fails open
+1. P2 x.sh:3 blocking: fails open
+[P2] x.sh:3 blocking: fails open
++ P2 x.sh:3 blocking: fails open
+> P2 x.sh:3 blocking: fails open
+| P2 | x.sh:3 | blocking |
+| 1 | x.sh:3 | P2 | blocking |
+Findings: P2 x.sh:3 blocking: fails open
+p2 x.sh:3 blocking: fails open
+P2 x.sh:3 non-blocking: wording only
+- P3 x.sh:9 non-blocking: style
+| 2 | P2 | blocking: a check skipped into a pass | x.sh:3 | Risk | d | f |
+SHAPES
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
