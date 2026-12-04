@@ -1,0 +1,550 @@
+#!/usr/bin/env bash
+# Self-test for scripts/update-plugin.sh, against stubs only: no network, no
+# login, no real `claude plugin` command, no push.
+#
+# Fixtures, all in a temp dir:
+#   - a fake dev-brain checkout: a real git repository with plugin.json, a
+#     CHANGELOG whose entries carry their "Upgrading from" blocks, commits
+#     tagged v0.1.5 (lightweight), v0.1.6 (annotated) and v0.1.7
+#     (lightweight) on main, a bare `origin` reached through a
+#     url.<bare>.insteadOf rule (so the configured origin URL is the GitHub
+#     one and `git fetch` still works offline), a local-only side commit
+#     tagged v0.1.8 (not on origin/main) and an untagged branch `wip`. Its
+#     scripts/ci/sync-brain.sh and hooks/tests/check-conf.sh are stubs:
+#     SYNC_CHECK_RC is the --check exit (default 1, drift), SYNC_RC the write
+#     run's (default 0; it appends to .github/synced.txt), CHECKCONF_RC
+#     check-conf's;
+#   - a consumer: a bare origin with main and staging, cloned and on staging,
+#     with a committed .claude/settings.json in an unusual key order and
+#     layout (modelled on template/.claude/settings.example.json), a
+#     guard.conf (CONF_STYLE plain | quoted | absent for the
+#     DEV_BRAIN_VERSION line) and stub consumer checks (.github/scripts/
+#     lint-shell.sh exits LINT_RC; test-brain-guard.sh; plan-lint-ci.sh);
+#   - a stub `claude` that logs every call and, by knob, reproduces what was
+#     observed or feared:
+#       plugin marketplace update <m>   CLAUDE_MKT_UPDATE_FAIL=1: exit 1
+#       plugin update <id> --scope project
+#                                       CLAUDE_UPDATE_MODE=reorder (keys
+#                                       reordered), dropauto (also autoUpdate
+#                                       dropped), extra (also a new
+#                                       permission); CLAUDE_NOT_INSTALLED=1:
+#                                       exit 1 ("not installed")
+#       plugin install <id> --scope project
+#                                       CLAUDE_INSTALL_NEEDS_ADD=1: fails until
+#                                       `marketplace add` ran
+#       plugin marketplace add <r>#<ref> --scope project
+#                                       reorders and drops autoUpdate
+#     A successful update or install records the project in
+#     $CLAUDE_CONFIG_DIR/plugins/installed_plugins.json at the working
+#     settings' ref and guard.conf's DEV_BRAIN_VERSION, or at
+#     CLAUDE_INSTALLED_SHA / CLAUDE_INSTALLED_VERSION; CLAUDE_NO_RECORD=1
+#     records nothing.
+# Each case runs with HOME and CLAUDE_CONFIG_DIR in its own directory, so the
+# real ~/.claude is never read. REC_AT="<version> <sha>" writes an install
+# record for the consumer before the run; USER_SETTINGS writes a user-level
+# settings.json there. The default mode (no flag) is the "after the merge"
+# run; --prepare the bump preparation; --check the read-only report.
+# shellcheck disable=SC2016,SC2034  # check expressions are eval'd later and read the variables
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+PLUGIN=$(cd "$HERE/../../.." && pwd -P)
+SRC="$PLUGIN/scripts/update-plugin.sh"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/update-plugin-test.XXXXXX")
+TMP=$(cd "$TMP" && pwd -P)
+trap 'rm -rf "$TMP"' EXIT
+PASS=0; FAIL=0
+check() { if eval "$2"; then PASS=$((PASS + 1)); echo "PASS  $1"; else FAIL=$((FAIL + 1)); echo "FAIL  $1"; printf '%s\n' "$OUT" | tail -30 | sed 's/^/      | /'; fi; }
+
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+export GIT_CONFIG_NOSYSTEM=1
+unset DEV_BRAIN_ROOT GITHUB_ENV
+
+# ---- the fake dev-brain checkout
+FP="$TMP/devbrain"; BARE="$TMP/devbrain-origin.git"
+GHURL=https://github.com/grace188031/dev-brain.git
+mkdir -p "$FP/scripts/ci" "$FP/hooks/tests" "$FP/.claude-plugin"
+[ -f "$SRC" ] && cp "$SRC" "$FP/scripts/update-plugin.sh"
+mkdir -p "$FP/scripts/lib" && cp "$PLUGIN/scripts/lib/plugin-install.sh" "$FP/scripts/lib/"
+cat > "$FP/scripts/ci/sync-brain.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "sync-brain $*" >> "$UP_LOG"
+root=""; chk=no
+while [ $# -gt 0 ]; do case $1 in --root) root=$2; shift 2 ;; --check) chk=yes; shift ;; *) shift ;; esac; done
+if [ "$chk" = yes ]; then rc=${SYNC_CHECK_RC:-1}; else rc=${SYNC_RC:-0}; fi
+case $rc in
+  0) echo "sync-brain: no drift" ;;
+  1) echo "sync-brain: keep: .github/workflows/ci.yml: consumer has: build"; echo "sync-brain: drift: .github/workflows/ci.yml"; echo "sync-brain: 1 file(s) differ from the pinned dev-brain template" ;;
+  3) echo "sync-brain: CLAUDE.md has no dev-brain core markers" >&2 ;;
+  4) echo "sync-brain: keep: .github/workflows/ci.yml: no keep markers; template has: build" >&2 ;;
+esac
+if [ "$chk" = no ] && [ "$rc" = 0 ]; then mkdir -p "$root/.github"; echo synced >> "$root/.github/synced.txt"; fi
+exit "$rc"
+EOF
+cat > "$FP/hooks/tests/check-conf.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "check-conf $*" >> "$UP_LOG"
+echo "check-conf: ${1:-.}/.claude/guard.conf"
+exit "${CHECKCONF_RC:-0}"
+EOF
+CL5='## v0.1.5
+
+Upgrading from v0.1.4, in the pin-bump PR:
+
+1. UPG-015-A the old step.
+'
+CL6='## v0.1.6
+
+Tagged on something.
+
+Upgrading from v0.1.5, in the pin-bump PR:
+
+1. UPG-016-A set the ref.
+2. UPG-016-B run the sync.
+'
+CL7='## v0.1.7
+
+Notes for 0.1.7.
+
+Upgrading from v0.1.6, in the pin-bump PR:
+
+1. UPG-017-A set the ref.
+   UPG-017-A2 an indented continuation line.
+2. UPG-017-B hand edit the keep block.
+'
+fp_commit() { # <version> <changelog>
+  printf '{"name":"dev-brain","version":"%s"}\n' "$1" > "$FP/.claude-plugin/plugin.json"
+  printf '# Changelog\n\n%s' "$2" > "$FP/CHANGELOG.md"
+  git -C "$FP" add -A && git -C "$FP" commit -qm "v$1"
+}
+git -C "$FP" init -q -b main 2>/dev/null || { git -C "$FP" init -q && git -C "$FP" symbolic-ref HEAD refs/heads/main; }
+fp_commit 0.1.5 "$CL5"; git -C "$FP" tag v0.1.5
+fp_commit 0.1.6 "$CL6
+$CL5"; git -C "$FP" tag -a -m v0.1.6 v0.1.6
+fp_commit 0.1.7 "$CL7
+$CL6
+$CL5"; git -C "$FP" tag v0.1.7
+REF5=$(git -C "$FP" rev-parse 'v0.1.5^{commit}')
+REF6=$(git -C "$FP" rev-parse 'v0.1.6^{commit}')
+REF7=$(git -C "$FP" rev-parse 'v0.1.7^{commit}')
+git clone -q --bare "$FP" "$BARE"
+git -C "$FP" remote add origin "$GHURL"
+git -C "$FP" config "url.$BARE.insteadOf" "$GHURL"
+git -C "$FP" fetch -q origin
+# a release tag on a commit that is not on origin/main, and an untagged commit
+git -C "$FP" checkout -q -b side
+fp_commit 0.1.8 "## v0.1.8
+
+Upgrading from v0.1.7, in the pin-bump PR:
+
+1. UPG-018-A
+$CL7
+$CL6
+$CL5"; git -C "$FP" tag v0.1.8
+git -C "$FP" checkout -q -b wip v0.1.7
+echo "# wip" > "$FP/WIP.md"; git -C "$FP" add -A; git -C "$FP" commit -qm wip
+git -C "$FP" checkout -q v0.1.7
+OTHER_SHA=0123456789abcdef0123456789abcdef01234567
+
+# ---- the stub claude
+SB="$TMP/stubs"; mkdir -p "$SB"
+cat > "$SB/claude" <<'EOF'
+#!/usr/bin/env bash
+echo "claude $*" >> "$UP_LOG"
+S=.claude/settings.json
+record() {
+  local sha ver
+  [ "${CLAUDE_NO_RECORD:-0}" = 1 ] && return 0
+  sha=${CLAUDE_INSTALLED_SHA:-$(jq -r '.extraKnownMarketplaces[].source.ref' "$S")}
+  ver=${CLAUDE_INSTALLED_VERSION:-$(sed -nE "s/^DEV_BRAIN_VERSION=['\"]?([0-9.]+).*/\1/p" .claude/guard.conf | tail -1)}
+  mkdir -p "$CLAUDE_CONFIG_DIR/plugins"
+  jq -n --arg id "$1" --arg sha "$sha" --arg pp "$PWD" --arg v "$ver" \
+    '{version: 2, plugins: {($id): [{scope: "user", version: "0.1.4", gitCommitSha: "1111111111111111111111111111111111111111"}, {scope: "project", version: $v, gitCommitSha: $sha, projectPath: $pp}]}}' \
+    > "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
+}
+rewrite() { jq "$1" "$S" > "$S.t" && mv "$S.t" "$S"; }
+case "$1 $2 ${3:-}" in
+  "plugin marketplace update")
+    if [ "${CLAUDE_MKT_UPDATE_FAIL:-0}" = 1 ]; then echo "✘ Marketplace '$4' not found" >&2; exit 1; fi
+    echo "✔ Successfully updated marketplace: $4"; exit 0 ;;
+  "plugin marketplace add")
+    touch "$UP_STATE/mkt-added"
+    rewrite '{enabledPlugins} + (del(.enabledPlugins) | .extraKnownMarketplaces |= with_entries(.value |= del(.autoUpdate)))'
+    echo "✔ Successfully added marketplace: dev-brain"; exit 0 ;;
+esac
+case "$1 $2" in
+  "plugin update")
+    if [ "${CLAUDE_NOT_INSTALLED:-0}" = 1 ]; then echo "✘ Failed to update plugin \"$3\": plugin is not installed" >&2; exit 1; fi
+    case ${CLAUDE_UPDATE_MODE:-none} in
+      reorder) rewrite '{hooks} + del(.hooks)' ;;
+      dropauto) rewrite '{hooks} + del(.hooks) | .extraKnownMarketplaces |= with_entries(.value |= del(.autoUpdate))' ;;
+      extra) rewrite '{hooks} + del(.hooks) | .permissions = {"allow":["Bash(curl:*)"]}' ;;
+    esac
+    record "$3"; echo "✔ Plugin \"$3\" updated"; exit 0 ;;
+  "plugin install")
+    if [ "${CLAUDE_INSTALL_NEEDS_ADD:-0}" = 1 ] && [ ! -f "$UP_STATE/mkt-added" ]; then
+      echo "✘ Failed to install plugin \"$3\": Plugin \"${3%@*}\" not found in marketplace \"${3#*@}\"" >&2; exit 1
+    fi
+    record "$3"; echo "✔ Successfully installed plugin: $3 (scope: project)"; exit 0 ;;
+esac
+echo "stub claude: unexpected: $*" >&2; exit 99
+EOF
+chmod +x "$SB/claude"
+
+# ---- the consumer
+# settings_json <ref>: the committed settings, keys in an unusual order and layout.
+settings_json() {
+  cat <<EOF
+{
+  "enabledPlugins": { "dev-brain@dev-brain": true },
+  "permissions": {"allow": ["Bash(ls:*)"]},
+  "extraKnownMarketplaces": {
+      "dev-brain": {
+          "autoUpdate": false,
+          "source": {"ref" : "$1", "repo": "grace188031/dev-brain",
+                     "source": "github"}
+      }
+  },
+  "hooks": { "SessionStart": [ { "matcher": "", "hooks": [ { "type": "command", "command": "true" } ] } ] }
+}
+EOF
+}
+# guard_conf <version>: the committed guard.conf, its version line per CONF_STYLE.
+guard_conf() {
+  printf '# .claude/guard.conf (test fixture)\nGUARD_PROTECTED_BRANCHES='"'"'main staging'"'"'\nGUARD_DEFAULT_BRANCH=main\nGUARD_INTEGRATION_BRANCH=staging\n'
+  case $CONF_STYLE in
+    plain) printf 'DEV_BRAIN_VERSION=%s\n' "$1" ;;
+    quoted) printf "DEV_BRAIN_VERSION='%s'\n" "$1" ;;
+    absent) ;;
+  esac
+  printf 'GUARD_REVIEW_LABEL=security-reviewed\nGUARD_EXPECTED_ROW='"'"'CI|build'"'"'\n# a comment after the last GUARD_ line\n#GUARD_PROJECT_NICKNAME='"'"'x'"'"'\n'
+}
+# make_consumer <dir>: a bare origin with main and staging, cloned at <dir>/app on staging.
+make_consumer() {
+  local d=$1 w="$1/seed"
+  mkdir -p "$w/.claude/scripts/tests" "$w/.github/scripts"
+  git -C "$w" init -q
+  if [ -n "$CONS_JQ" ]; then settings_json "$CONS_REF" | jq "$CONS_JQ" > "$w/.claude/settings.json"
+  else settings_json "$CONS_REF" > "$w/.claude/settings.json"; fi
+  guard_conf "$CONS_VER" > "$w/.claude/guard.conf"
+  printf '#!/usr/bin/env bash\necho lint-shell >> "$UP_LOG"\nexit "${LINT_RC:-0}"\n' > "$w/.github/scripts/lint-shell.sh"
+  printf '#!/usr/bin/env bash\necho "plan-lint-ci $* root=${DEV_BRAIN_ROOT:-}" >> "$UP_LOG"\n' > "$w/.github/scripts/plan-lint-ci.sh"
+  printf '#!/usr/bin/env bash\necho test-brain-guard >> "$UP_LOG"\n' > "$w/.claude/scripts/tests/test-brain-guard.sh"
+  echo "# app" > "$w/README.md"
+  git -C "$w" add -A && git -C "$w" commit -qm app
+  git -C "$w" branch -M main
+  git -C "$w" branch staging
+  git clone -q --bare "$w" "$d/origin.git"
+  git clone -q "$d/origin.git" "$d/app" 2>/dev/null
+  git -C "$d/app" checkout -q staging
+  rm -rf "$w"
+}
+
+# run_case [VAR=value ...] -- <args>: a fresh consumer, then the script from it.
+# Sets OUT, RC, LOG, P (the case dir), C (the consumer clone), BASE (origin/staging's commit).
+CONS_REF=$REF6; CONS_VER=0.1.6; CONF_STYLE=plain; CONS_JQ=""; PLUG_AT=v0.1.7; PREP=""; REC_AT=""; USER_SETTINGS=""
+run_case() {
+  local envs=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+  shift
+  local n=$((PASS + FAIL)); P="$TMP/case$n"; rm -rf "$P"; mkdir -p "$P/state"
+  : > "$P/log"
+  make_consumer "$P"; C="$P/app"
+  BASE=$(git -C "$C" rev-parse HEAD)
+  git -C "$FP" checkout -q "$PLUG_AT"
+  [ -z "$PREP" ] || (cd "$C" && eval "$PREP")
+  mkdir -p "$P/config/plugins" "$P/home"
+  if [ -n "$REC_AT" ]; then
+    jq -n --arg pp "$C" --arg v "${REC_AT% *}" --arg sha "${REC_AT#* }" \
+      '{version: 2, plugins: {"dev-brain@dev-brain": [{scope: "project", version: $v, gitCommitSha: $sha, projectPath: $pp}]}}' > "$P/config/plugins/installed_plugins.json"
+  fi
+  [ -z "$USER_SETTINGS" ] || printf '%s\n' "$USER_SETTINGS" > "$P/config/settings.json"
+  OUT=$(cd "$C" && env PATH="$SB:$PATH" UP_LOG="$P/log" UP_STATE="$P/state" CLAUDE_CONFIG_DIR="$P/config" HOME="$P/home" \
+        ${envs[@]+"${envs[@]}"} "$BASH" "$FP/scripts/update-plugin.sh" "$@" 2>&1); RC=$?
+  LOG=$(cat "$P/log")
+}
+calls() { sed -E 's/[0-9a-f]{40}/<sha>/g' <<< "$LOG" | sed "s#$P/app#<c>#g; s#$FP#<plugin>#g"; }
+has() { grep -qF -- "$1" <<< "$OUT"; }
+logged() { grep -qF -- "$1" <<< "$LOG"; }
+notdone() { sed -n '/Not done/,$p' <<< "$OUT"; }
+done_line() { grep -F 'update-plugin: Done:' <<< "$OUT"; }
+branch() { git -C "$C" rev-parse --abbrev-ref HEAD; }
+BR=chore/root/dev-brain-v0.1.7
+# nothing_written: still on staging, no new branch, a clean tree, no commit.
+nothing_written() { [ "$(branch)" = staging ] && [ -z "$(git -C "$C" status --porcelain)" ] && ! git -C "$C" show-ref -q --verify "refs/heads/$BR" && [ "$(git -C "$C" rev-parse HEAD)" = "$BASE" ]; }
+# settings_is <ref>: the settings file is the committed one with only the ref string replaced.
+settings_is() { [ "$(git -C "$C" show "HEAD:.claude/settings.json" | sed "s/$CONS_REF/$1/")" = "$(cat "$C/.claude/settings.json")" ]; }
+# line_of <pattern> <file>: the first line number matching.
+line_of() { grep -n -- "$1" "$2" | head -1 | cut -d: -f1; }
+
+# 1. happy path 0.1.6 -> 0.1.7
+run_case -- --prepare
+WANT='claude plugin marketplace update dev-brain
+claude plugin update dev-brain@dev-brain --scope project
+sync-brain --root <c> --check
+sync-brain --root <c>
+lint-shell
+test-brain-guard
+check-conf <c>'
+check "happy path: exit 0" '[ "$RC" -eq 0 ]'
+check "happy path: the calls in order" '[ "$(calls)" = "$WANT" ]'
+check "happy path: on the new branch, from origin/staging, nothing committed" '[ "$(branch)" = "$BR" ] && [ "$(git -C "$C" rev-parse HEAD)" = "$BASE" ]'
+check "happy path: the branch tracks nothing (no accidental push target)" '! git -C "$C" rev-parse -q --verify "$BR@{upstream}" >/dev/null 2>&1'
+check "happy path: settings.json = the committed file with only the ref string replaced" 'settings_is "$REF7"'
+check "happy path: exactly one line of settings.json changed" '[ "$(git -C "$C" diff --numstat -- .claude/settings.json | cut -f1,2)" = "$(printf "1\t1")" ]'
+check "happy path: DEV_BRAIN_VERSION replaced in place, nothing else in guard.conf" '[ "$(git -C "$C" show HEAD:.claude/guard.conf | sed "s/^DEV_BRAIN_VERSION=0.1.6\$/DEV_BRAIN_VERSION=0.1.7/")" = "$(cat "$C/.claude/guard.conf")" ] && ! git -C "$C" diff --quiet -- .claude/guard.conf'
+check "happy path: the sync ran (its change is in the tree)" '[ -f "$C/.github/synced.txt" ]'
+check "happy path: the 0.1.7 upgrade block printed verbatim, not older ones" 'has "Upgrading from v0.1.6, in the pin-bump PR:" && has "   UPG-017-A2 an indented continuation line." && has "UPG-017-B" && ! has "UPG-016-A" && ! has "UPG-015-A"'
+check "happy path: the keep-block report is shown" 'has "sync-brain: keep: .github/workflows/ci.yml"'
+check "happy path: status, diff stat and closing lines; nothing committed or pushed" 'has "M .claude/settings.json" && has "files changed" && has "review label" && has "restart" && has "/dev-brain:save" && has "Nothing was committed or pushed"'
+check "happy path: the local plugin is verified, so the post-merge run is only a fallback" 'has "SessionStart must read \"dev-brain plugin 0.1.7 loaded\"" && has "only if a session does not read that"'
+check "happy path: numbered steps, PASS lines per check" 'has "[0/5]" && has "[3/5]" && has "[5/5]" && has "PASS  bash .github/scripts/lint-shell.sh" && has "PASS  bash .claude/scripts/tests/test-brain-guard.sh"'
+check "happy path: the install record matches the target" 'has "installed at the target $REF7" && ! has "WARNING"'
+
+# 2. a jump over two releases: both blocks, oldest first
+CONS_REF=$REF5; CONS_VER=0.1.5
+run_case -- --prepare
+check "jump 0.1.5 -> 0.1.7: exit 0, both upgrade blocks, oldest first, not 0.1.5's own" '[ "$RC" -eq 0 ] && has "UPG-016-A" && has "UPG-017-A" && ! has "UPG-015-A" && [ "$(grep -n UPG-016-A <<< "$OUT" | head -1 | cut -d: -f1)" -lt "$(grep -n UPG-017-A <<< "$OUT" | head -1 | cut -d: -f1)" ]'
+check "jump 0.1.5 -> 0.1.7: settings ref replaced" 'settings_is "$REF7"'
+run_case -- --check
+check "--check behind by two: exit 1, lists v0.1.6 and v0.1.7, writes nothing, no claude or sync call" '[ "$RC" -eq 1 ] && has "v0.1.6" && has "v0.1.7" && nothing_written && [ -z "$LOG" ]'
+CONS_REF=$REF6; CONS_VER=0.1.6
+
+# 3. already up to date
+CONS_REF=$REF7; CONS_VER=0.1.7
+run_case SYNC_CHECK_RC=0 -- --prepare
+check "up to date: exit 0, says so, no branch, no claude call, only the read-only sync check" '[ "$RC" -eq 0 ] && has "already" && nothing_written && ! logged claude && [ "$(calls)" = "sync-brain --root <c> --check" ]'
+run_case -- --prepare
+check "up to date with drifted synced files: exit 1 naming the drift, nothing written" '[ "$RC" -eq 1 ] && has "drifted" && nothing_written && ! logged claude'
+REC_AT="0.1.7 $REF7"
+run_case -- --check
+REC_AT=""
+check "--check up to date: exit 0, writes nothing, calls nothing" '[ "$RC" -eq 0 ] && has "up to date" && nothing_written && [ -z "$LOG" ]'
+# downgrade: a 0.1.6 checkout against a 0.1.7 pin
+PLUG_AT=v0.1.6
+run_case -- --prepare
+check "downgrade refused: exit 1, writes nothing, names --allow-downgrade" '[ "$RC" -eq 1 ] && has "--allow-downgrade" && nothing_written && [ -z "$LOG" ]'
+run_case -- --prepare --allow-downgrade
+check "downgrade allowed: exit 0, ref set to the 0.1.6 commit, DEV_BRAIN_VERSION=0.1.6" '[ "$RC" -eq 0 ] && settings_is "$REF6" && grep -qx "DEV_BRAIN_VERSION=0.1.6" "$C/.claude/guard.conf" && [ "$(branch)" = chore/root/dev-brain-v0.1.6 ]'
+PLUG_AT=v0.1.7; CONS_REF=$REF6; CONS_VER=0.1.6
+
+# 4. --check behind by one; --dry-run
+run_case -- --check
+check "--check behind: exit 1, names the newer release, writes nothing" '[ "$RC" -eq 1 ] && has "v0.1.7" && nothing_written && [ -z "$LOG" ]'
+run_case -- --prepare --dry-run
+check "--dry-run: exit 0, writes nothing, calls no claude and no sync" '[ "$RC" -eq 0 ] && nothing_written && [ -z "$LOG" ]'
+check "--dry-run: prints the branch, both edits and every command" 'has "chore/root/dev-brain-v0.1.7" && has "+DEV_BRAIN_VERSION=0.1.7" && has "$REF7" && has "claude plugin marketplace update dev-brain" && has "claude plugin update dev-brain@dev-brain --scope project" && has "sync-brain.sh --root" && has "lint-shell.sh"'
+
+# 5. a dirty consumer tree; the branch already exists
+PREP='echo changed >> README.md'
+run_case -- --prepare
+check "dirty consumer tree: exit 1, nothing called, no branch" '[ "$RC" -eq 1 ] && has "not clean" && [ -z "$LOG" ] && [ "$(branch)" = staging ]'
+PREP='git branch chore/root/dev-brain-v0.1.7'
+run_case -- --prepare
+check "branch already exists: exit 1, no claude call, still on staging, nothing edited" '[ "$RC" -eq 1 ] && has "already exists" && ! logged claude && [ "$(branch)" = staging ] && [ -z "$(git -C "$C" status --porcelain)" ]'
+PREP=""
+
+# 6. the dev-brain checkout: dirty, untagged, off origin/main, version argument
+touch "$FP/stray.txt"
+run_case -- --prepare
+check "dirty dev-brain checkout: exit 1, nothing called, prints the checkout commands" '[ "$RC" -eq 1 ] && has "not clean" && has "checkout v0.1.7" && nothing_written && [ -z "$LOG" ]'
+rm -f "$FP/stray.txt"
+PLUG_AT=wip
+run_case -- --prepare
+check "untagged dev-brain checkout: exit 1, names the tag, prints the checkout command" '[ "$RC" -eq 1 ] && has "v0.1.7" && has "checkout v0.1.7" && nothing_written && [ -z "$LOG" ]'
+PLUG_AT=v0.1.8
+run_case -- --prepare
+check "release not on origin/main: exit 1, says so, writes nothing" '[ "$RC" -eq 1 ] && has "origin/main" && nothing_written && [ -z "$LOG" ]'
+PLUG_AT=v0.1.7
+run_case -- --prepare 0.1.7
+check "version argument equal to the checkout: exit 0" '[ "$RC" -eq 0 ]'
+run_case -- --prepare 0.1.6
+check "version argument differs from the checkout: exit 1, writes nothing, prints the checkout command" '[ "$RC" -eq 1 ] && has "checkout v0.1.6" && nothing_written && [ -z "$LOG" ]'
+
+# 7. the pin in settings.json: refused shapes
+CONS_JQ='.extraKnownMarketplaces["dev-brain"].source.repo = "someone-else/dev-brain"'
+run_case -- --prepare
+check "marketplace is not this checkout's origin: WARNING naming both, exit 1, nothing called" '[ "$RC" -eq 1 ] && has "WARNING" && has "someone-else/dev-brain" && has "grace188031/dev-brain" && has "--allow-other-marketplace" && nothing_written && [ -z "$LOG" ]'
+run_case -- --prepare --allow-other-marketplace
+check "--allow-other-marketplace: WARNING, then the run goes on" '[ "$RC" -eq 0 ] && has "WARNING" && logged "claude plugin update"'
+CONS_JQ='.extraKnownMarketplaces.other = .extraKnownMarketplaces["dev-brain"]'
+run_case -- --prepare
+check "two marketplaces: exit 1, nothing called" '[ "$RC" -eq 1 ] && has "exactly one marketplace" && nothing_written && [ -z "$LOG" ]'
+CONS_JQ='.extraKnownMarketplaces["dev-brain"].source.ref = "v0.1.6"'
+run_case -- --prepare
+check "a ref that is not 40 hex: exit 1, nothing called" '[ "$RC" -eq 1 ] && has "40 lower-case hex" && nothing_written && [ -z "$LOG" ]'
+CONS_JQ='.enabledPlugins = {"--scope=user@dev-brain": true}'
+run_case -- --prepare
+check "a bad plugin id: exit 1 naming the key, nothing called" '[ "$RC" -eq 1 ] && has "--scope=user@dev-brain" && nothing_written && [ -z "$LOG" ]'
+CONS_JQ='.extraKnownMarketplaces["dev-brain"].source.source = "git"'
+run_case -- --prepare
+check "a source that is not github: exit 1, nothing called" '[ "$RC" -eq 1 ] && nothing_written && [ -z "$LOG" ]'
+# The shared helper's enabledPlugins rule (scripts/lib/plugin-install.sh, tested in
+# full by test-new-app.sh): other marketplaces warn, a built-in one is silent.
+CONS_JQ='.enabledPlugins += {"x@claude-plugins-official": true, "tool@other-market": true}'
+run_case -- --prepare
+check "a plugin of an undeclared marketplace: WARNING naming the key, the run goes on; a built-in one is silent" '[ "$RC" -eq 0 ] && has "WARNING: enabledPlugins \"tool@other-market\"" && ! has "\"x@claude-plugins-official\""'
+CONS_JQ=""
+
+# 8. claude's rewrites of settings.json, settled against the step-2 file
+run_case CLAUDE_UPDATE_MODE=reorder -- --prepare
+check "update reorders keys: exit 0, settings.json byte-identical to the step-2 file" '[ "$RC" -eq 0 ] && settings_is "$REF7" && has "reordered"'
+run_case CLAUDE_UPDATE_MODE=dropauto -- --prepare
+check "update reorders and drops autoUpdate: exit 0, byte-identical, says so" '[ "$RC" -eq 0 ] && settings_is "$REF7" && has "autoUpdate"'
+run_case CLAUDE_UPDATE_MODE=extra -- --prepare
+check "an unrelated rewrite: exit 1 with the diff, nothing restored, no sync" '[ "$RC" -eq 1 ] && has "Bash(curl:*)" && ! settings_is "$REF7" && ! logged sync-brain'
+check "an unrelated rewrite: Done names the branch, both edits and the plugin update; Not done names the sync" 'grep -qF "$BR" <<< "$(done_line)" && grep -qF "DEV_BRAIN_VERSION=0.1.7" <<< "$(done_line)" && grep -qF "plugin updated" <<< "$(done_line)" && grep -qF "sync-brain.sh --root" <<< "$(notdone)" && has "Nothing was committed or pushed"'
+run_case CLAUDE_NOT_INSTALLED=1 -- --prepare
+check "plugin not installed: falls back to the install, exit 0" '[ "$RC" -eq 0 ] && [ "$(calls | grep "^claude")" = "$(printf "claude plugin marketplace update dev-brain\nclaude plugin update dev-brain@dev-brain --scope project\nclaude plugin install dev-brain@dev-brain --scope project")" ]'
+run_case CLAUDE_NOT_INSTALLED=1 CLAUDE_INSTALL_NEEDS_ADD=1 CLAUDE_MKT_UPDATE_FAIL=1 -- --prepare
+check "marketplace unknown and plugin not installed: marketplace add at the target, update, one install; settled" '[ "$RC" -eq 0 ] && logged "claude plugin marketplace add grace188031/dev-brain#$REF7 --scope project" && [ "$(grep -c "plugin install" <<< "$LOG")" -eq 1 ] && settings_is "$REF7"'
+run_case CLAUDE_NOT_INSTALLED=1 CLAUDE_INSTALL_NEEDS_ADD=1 -- --prepare
+check "not installed, the install needs the marketplace: update, install, marketplace add at the target, install; settled" '[ "$RC" -eq 0 ] && [ "$(calls | grep "^claude" | sed -n 3,5p)" = "$(printf "claude plugin install dev-brain@dev-brain --scope project\nclaude plugin marketplace add grace188031/dev-brain#<sha> --scope project\nclaude plugin install dev-brain@dev-brain --scope project")" ] && settings_is "$REF7"'
+run_case CLAUDE_INSTALLED_SHA=$OTHER_SHA -- --prepare
+check "--prepare, install record at another commit: exit 1, a FAIL line with both SHAs, the bump kept, the post-merge run named" '[ "$RC" -eq 1 ] && has "FAIL  the local plugin" && has "$OTHER_SHA" && has "$REF7" && settings_is "$REF7" && has "after the PR merges, run bash"'
+
+# 9. sync-brain exit codes
+run_case SYNC_CHECK_RC=0 -- --prepare
+check "sync --check finds no drift: the sync still runs, exit 0" '[ "$RC" -eq 0 ] && logged "sync-brain --root $C"'
+run_case SYNC_CHECK_RC=3 -- --prepare
+check "sync --check exit 3: exit 1 with its message, no write sync, edits kept" '[ "$RC" -eq 1 ] && has "exit 3" && has "core markers" && [ "$(grep -c sync-brain <<< "$LOG")" -eq 1 ] && settings_is "$REF7"'
+check "sync --check exit 3: Done names the settled settings; Not done names the sync" 'grep -qF "equal to the edited file" <<< "$(done_line)" && grep -qF "sync-brain.sh --root" <<< "$(notdone)"'
+run_case SYNC_CHECK_RC=4 -- --prepare
+check "sync --check exit 4: exit 1 with its message" '[ "$RC" -eq 1 ] && has "exit 4" && has "no keep markers"'
+run_case SYNC_RC=1 -- --prepare
+check "the write sync fails (exit 1): exit 1 naming it, no consumer checks" '[ "$RC" -eq 1 ] && has "exit 1" && ! logged lint-shell'
+
+# 10. a failing consumer check is reported, the others still run, the edits stay
+run_case LINT_RC=1 -- --prepare
+check "a failing check: exit 1, FAIL line, the other checks ran, the report printed, edits kept" '[ "$RC" -eq 1 ] && has "FAIL  bash .github/scripts/lint-shell.sh" && logged test-brain-guard && logged check-conf && has "UPG-017-A" && settings_is "$REF7" && [ "$(branch)" = "$BR" ]'
+run_case CHECKCONF_RC=1 -- --prepare
+check "check-conf fails: exit 1, reported" '[ "$RC" -eq 1 ] && has "FAIL  bash $FP/hooks/tests/check-conf.sh"'
+run_case -- --prepare --full
+check "--full: plan-lint-ci.sh guards runs with DEV_BRAIN_ROOT=<this checkout>" '[ "$RC" -eq 0 ] && logged "plan-lint-ci guards root=$FP"'
+
+# 11. guard.conf styles
+CONF_STYLE=absent
+run_case -- --prepare
+check "no DEV_BRAIN_VERSION line: added right after the last GUARD_ line" '[ "$RC" -eq 0 ] && [ "$(line_of "^DEV_BRAIN_VERSION=0.1.7\$" "$C/.claude/guard.conf")" -eq $(( $(line_of "^GUARD_EXPECTED_ROW=" "$C/.claude/guard.conf") + 1 )) ]'
+CONF_STYLE=quoted
+run_case -- --prepare
+check "a quoted DEV_BRAIN_VERSION keeps its quotes, in place" '[ "$RC" -eq 0 ] && grep -qx "DEV_BRAIN_VERSION='"'"'0.1.7'"'"'" "$C/.claude/guard.conf" && [ "$(git -C "$C" diff --numstat -- .claude/guard.conf | cut -f1,2)" = "$(printf "1\t1")" ]'
+CONF_STYLE=plain
+
+# 12. a credential in the dev-brain origin URL is never printed
+TOKP=gh; TOK="${TOKP}p_$(printf '%036d' 7)"
+TOKURL="https://x-access-token:$TOK@github.com/grace188031/dev-brain.git"
+git -C "$FP" remote set-url origin "$TOKURL"; git -C "$FP" config "url.$BARE.insteadOf" "$TOKURL"
+run_case -- --prepare
+check "token in origin, same repository: exit 0, the token never printed" '[ "$RC" -eq 0 ] && ! has "$TOK" && ! has "x-access-token"'
+CONS_JQ='.extraKnownMarketplaces["dev-brain"].source.repo = "someone-else/dev-brain"'
+run_case -- --prepare
+check "token in origin, marketplace mismatch: WARNING, the origin named without the token" '[ "$RC" -eq 1 ] && has "WARNING" && has "grace188031/dev-brain" && ! has "$TOK" && ! has "x-access-token"'
+CONS_JQ=""
+git -C "$FP" config "url.$TMP/no-such-repo.git.insteadOf" "$TOKURL"; git -C "$FP" config --unset "url.$BARE.insteadOf"
+run_case -- --prepare
+check "token in origin, the fetch fails: exit 1, the token never printed" '[ "$RC" -eq 1 ] && has "fetch" && ! has "$TOK" && nothing_written && [ -z "$LOG" ]'
+git -C "$FP" config --unset "url.$TMP/no-such-repo.git.insteadOf"
+git -C "$FP" remote set-url origin "$GHURL"; git -C "$FP" config "url.$BARE.insteadOf" "$GHURL"
+# The shared helper (scripts/lib/plugin-install.sh, tested in full by test-new-app.sh): an
+# origin it cannot parse (here a token in the fragment) is "unreadable", never printed.
+FRAGURL="$GHURL#$TOK"
+git -C "$FP" config --add "url.$BARE.insteadOf" "$FRAGURL"
+git -C "$FP" remote set-url origin "$FRAGURL"
+run_case -- --prepare
+check "an origin it cannot parse (a token in the fragment): 'unreadable', exit 1, the URL never printed" '[ "$RC" -eq 1 ] && has "unreadable" && ! has "$TOK"'
+git -C "$FP" remote set-url origin "$GHURL"; git -C "$FP" config --unset-all "url.$BARE.insteadOf"; git -C "$FP" config "url.$BARE.insteadOf" "$GHURL"
+
+# 12b. the default mode: after the bump PR merged, make the local plugin match the pin
+CONS_REF=$REF7; CONS_VER=0.1.7
+run_case --
+check "default: exit 0, marketplace update then plugin update, nothing else" '[ "$RC" -eq 0 ] && [ "$(calls)" = "$(printf "claude plugin marketplace update dev-brain\nclaude plugin update dev-brain@dev-brain --scope project")" ]'
+check "default: verified, settings.json untouched, the restart line" 'has "installed at the target $REF7" && [ -z "$(git -C "$C" status --porcelain)" ] && has "SessionStart must read \"dev-brain plugin 0.1.7 loaded\""'
+run_case CLAUDE_INSTALLED_VERSION=0.1.6 --
+check "default: installed version differs from DEV_BRAIN_VERSION: exit 1 naming both" '[ "$RC" -eq 1 ] && has "0.1.6" && has "wanted 0.1.7" && has "never assume"'
+run_case CLAUDE_INSTALLED_SHA=$OTHER_SHA --
+check "default: installed commit differs from the pin: exit 1" '[ "$RC" -eq 1 ] && has "$OTHER_SHA"'
+run_case CLAUDE_NO_RECORD=1 --
+check "default: no install record: exit 1, never 'probably fine'" '[ "$RC" -eq 1 ] && has "missing or cannot be read"'
+PREP='mkdir -p "$P/config/plugins" && echo "not json {" > "$P/config/plugins/installed_plugins.json"'
+run_case CLAUDE_NO_RECORD=1 --
+PREP=""
+check "default: an unreadable install record: exit 1" '[ "$RC" -eq 1 ] && has "cannot be read"'
+run_case CLAUDE_UPDATE_MODE=dropauto --
+check "default: the known rewrite (reorder, autoUpdate dropped) is restored from HEAD, exit 0" '[ "$RC" -eq 0 ] && has "restored the committed file" && [ -z "$(git -C "$C" status --porcelain)" ]'
+run_case CLAUDE_UPDATE_MODE=reorder --
+check "default: a reorder is restored, exit 0" '[ "$RC" -eq 0 ] && [ -z "$(git -C "$C" status --porcelain)" ]'
+run_case CLAUDE_UPDATE_MODE=extra --
+check "default: any other diff stops with the diff printed, nothing restored" '[ "$RC" -eq 1 ] && has "Bash(curl:*)" && has "diff --git" && ! git -C "$C" diff --quiet -- .claude/settings.json'
+run_case CLAUDE_MKT_UPDATE_FAIL=1 --
+check "default: marketplace unknown: marketplace add <repo>#<pin> --scope project, then the update" '[ "$RC" -eq 0 ] && [ "$(calls)" = "$(printf "claude plugin marketplace update dev-brain\nclaude plugin marketplace add grace188031/dev-brain#<sha> --scope project\nclaude plugin update dev-brain@dev-brain --scope project")" ] && logged "#$REF7 " && [ -z "$(git -C "$C" status --porcelain)" ]'
+run_case CLAUDE_NOT_INSTALLED=1 --
+check "default: plugin not installed: the install path, exit 0" '[ "$RC" -eq 0 ] && logged "claude plugin install dev-brain@dev-brain --scope project"'
+USER_SETTINGS='{"env": {"SOME_SETTING": "VALUE-MUST-NOT-PRINT"}, "extraKnownMarketplaces": {"dev-brain": {"source": {"source": "github", "repo": "grace188031/dev-brain", "ref": "'"$REF6"'"}}}}'
+run_case --
+check "default: a user-level entry at another ref: WARNING naming it, nothing else of the file printed" '[ "$RC" -eq 0 ] && has "WARNING" && has "$REF6" && has "only pin" && ! has "VALUE-MUST-NOT-PRINT"'
+check "default: the user-level settings file is byte-identical afterwards" '[ "$(cat "$P/config/settings.json")" = "$USER_SETTINGS" ]'
+run_case -- --check
+check "--check: a user-level entry at another ref is out of step (exit 1), no claude call" '[ "$RC" -eq 1 ] && has "WARNING" && [ -z "$LOG" ]'
+USER_SETTINGS='{"extraKnownMarketplaces": {"dev-brain": {"source": {"source": "github", "repo": "grace188031/dev-brain", "ref": "'"$REF7"'"}}}}'
+run_case --
+check "default: a user-level entry at the pin still warns (remove it), exit 0" '[ "$RC" -eq 0 ] && has "WARNING" && has "Remove it by hand"'
+USER_SETTINGS=""
+REC_AT="0.1.7 $REF7"
+run_case -- --check
+check "--check in step: exit 0, no claude call, nothing written" '[ "$RC" -eq 0 ] && [ -z "$LOG" ] && has "in step" && [ -z "$(git -C "$C" status --porcelain)" ]'
+REC_AT="0.1.6 $REF6"
+run_case -- --check
+check "--check, installed at the old release: exit 1, out of step, no claude call" '[ "$RC" -eq 1 ] && has "OUT OF STEP" && [ -z "$LOG" ]'
+REC_AT=""
+PREP='printf "{}\n" > .claude/settings.json'
+run_case --
+check "default: local changes in settings.json: exit 1 before any claude call" '[ "$RC" -eq 1 ] && has "local changes" && [ -z "$LOG" ]'
+PREP=""
+CONF_STYLE=absent
+run_case --
+check "default: no DEV_BRAIN_VERSION: exit 1 before any claude call" '[ "$RC" -eq 1 ] && has "DEV_BRAIN_VERSION" && [ -z "$LOG" ]'
+CONF_STYLE=plain
+CONS_JQ='.extraKnownMarketplaces["dev-brain"].autoUpdate = true'
+run_case --
+check "default: autoUpdate true: exit 1 before any claude call" '[ "$RC" -eq 1 ] && has "autoUpdate must be false" && [ -z "$LOG" ]'
+CONS_JQ='.extraKnownMarketplaces["dev-brain"].source.ref = "main"'
+run_case --
+check "default: a ref that is not 40 hex: exit 1 before any claude call" '[ "$RC" -eq 1 ] && [ -z "$LOG" ]'
+CONS_JQ=""
+run_case -- --dry-run
+check "default --dry-run: prints the commands, calls nothing" '[ "$RC" -eq 0 ] && [ -z "$LOG" ] && has "claude plugin update dev-brain@dev-brain --scope project" && has "marketplace add grace188031/dev-brain#$REF7"'
+PLUG_AT=wip
+run_case --
+check "default: runs from a dev-brain checkout that is not on a release tag" '[ "$RC" -eq 0 ]'
+PLUG_AT=v0.1.7
+# from an installed plugin root: no .git at all
+IR="$TMP/installed-root"; mkdir -p "$IR/scripts/lib"; cp "$FP/scripts/update-plugin.sh" "$IR/scripts/"; cp "$FP/scripts/lib/plugin-install.sh" "$IR/scripts/lib/"
+run_case --
+OUT=$(cd "$C" && env PATH="$SB:$PATH" UP_LOG="$P/log2" UP_STATE="$P/state" CLAUDE_CONFIG_DIR="$P/config" HOME="$P/home" "$BASH" "$IR/scripts/update-plugin.sh" 2>&1); RC=$?
+check "default: runs from an installed plugin root without git metadata (marketplace not compared, said so)" '[ "$RC" -eq 0 ] && has "no origin remote"'
+CONS_REF=$REF6; CONS_VER=0.1.6
+
+# 13. usage and prerequisites
+for args in "--bogus" "0.1" "--prepare 0.1.7 0.1.8" "0.1.7" "--full" "--allow-downgrade" "--check --prepare" "--check --dry-run"; do
+  # shellcheck disable=SC2086  # word splitting on purpose: each string is an argument list
+  run_case -- $args
+  check "bad arguments '$args': exit 2, nothing called" '[ "$RC" -eq 2 ] && [ -z "$LOG" ] && nothing_written'
+done
+run_case -- --help
+check "--help prints the header, exit 0" '[ "$RC" -eq 0 ] && has "--dry-run" && has "--check" && [ -z "$LOG" ]'
+mkdir -p "$TMP/not-a-repo"; : > "$TMP/nlog"
+OUT=$(cd "$TMP/not-a-repo" && env PATH="$SB:$PATH" UP_LOG="$TMP/nlog" GIT_CEILING_DIRECTORIES="$TMP" "$BASH" "$FP/scripts/update-plugin.sh" 2>&1); RC=$?
+check "outside a git checkout: exit 2" '[ "$RC" -eq 2 ] && [ ! -s "$TMP/nlog" ]'
+UTILS="bash env cat dirname basename mkdir rm mv cp sed awk grep tr mktemp cmp diff head tail sort uniq wc date ls chmod touch cut"
+for missing in git jq claude; do
+  B="$TMP/path-$missing"; rm -rf "$B"; mkdir -p "$B"
+  for u in $UTILS git jq; do [ "$u" = "$missing" ] && continue; p=$(command -v "$u") && ln -s "$p" "$B/$u"; done
+  [ "$missing" = claude ] || ln -s "$SB/claude" "$B/claude"
+  run_case PATH="$B" -- --prepare
+  check "missing $missing: exit 2 naming it, nothing called" '[ "$RC" -eq 2 ] && grep -qE "(^|[^a-z])$missing([^a-z]|$)" <<< "$OUT" && [ -z "$LOG" ] && nothing_written'
+done
+run_case PATH="$TMP/path-claude" -- --check
+check "--check without claude on PATH: runs (exit 1: a newer release), writes nothing" '[ "$RC" -eq 1 ] && has "v0.1.7" && nothing_written'
+
+echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
+[ "$FAIL" -eq 0 ]

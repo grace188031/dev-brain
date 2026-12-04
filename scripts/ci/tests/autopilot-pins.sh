@@ -528,7 +528,10 @@ present 'An unmarked P2 is blocking.' "$SR"
 present '| 2 | P2 | blocking: ' "$SR"
 present '| 3 | P2 | non-blocking: ' "$SR"
 present 'P2 <file:line> blocking: <reason>' "$SR"
-present '**Verdict:** PASS / FAIL (any P0 = FAIL)' "$SR"
+# R9 (v0.1.7 release review): the agent's own verdict line matches the merge gate (PASS = no P0 and no P1);
+# with "any P0 = FAIL", a /dev-brain:save Step 9 review in the agent's default format read PASS with an open P1.
+present '**Verdict:** PASS / FAIL (any P0 or P1 = FAIL)' "$SR"
+absent_in '(any P0 = FAIL)' "$SR"
 present 'a P2 or P3 line then carries `blocking: <reason>` or `non-blocking: <reason>`'
 RR=$PLUGIN/commands/release-review.md
 present 'for every medium finding, `blocking: <reason>` or `non-blocking: <reason>`' "$RR"
@@ -574,7 +577,18 @@ present 'never the working tree, and is read by the script, never sourced' "$PRO
 present 'branch name carry the nickname: no `owner/name`, file path, line or PR number of this repo.' "$PROMOTE"
 present 'the `note` line of `<S>/origin.json`' "$PROMOTE"
 present 'Source: <origin>. Promoted by /dev-brain:promote-lesson.' "$PROMOTE"
-present '--title "docs(lessons): promote <id> from <short>"' "$PROMOTE"
+# The PR title is a scanned and shown file (review C11), not a string typed into the command.
+present 'docs(lessons): promote <id> from <short>' "$PROMOTE"
+present '--title "$(cat <S>/title.txt)" --body-file <S>/body.md' "$PROMOTE"
+absent_in '--title "docs(lessons): promote <id> from <short>"' "$PROMOTE"
+present 'git -C <D> branch --show-current > <S>/branch.txt && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan' "$PROMOTE"
+present '<S>/branch.txt <S>/title.txt' "$PROMOTE"
+present "--forbid '<source repo>' --forbid '<repo name>'" "$PROMOTE"
+present 'the staged row'"'"'s lesson cell (`<S>/row.txt`), which must be the same' "$PROMOTE"
+# the last scan call comes before the confirmation (review C11 d)
+scan9=$(grep -n 'lessons_check.py scan --text-file <S>/row.txt' "$PROMOTE" | head -1 | cut -d: -f1)
+conf9=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
+if [ -n "$scan9" ] && [ -n "$conf9" ] && [ "$scan9" -lt "$conf9" ]; then ok "the final scan call precedes the publish confirmation"; else bad "the final scan call precedes the publish confirmation (scan=$scan9 conf=$conf9)"; fi
 absent_in 'there is no setting for a nickname' "$PROMOTE"
 absent_in 'there is no nickname setting' "$PLUGIN/README.md"
 present 'GUARD_PROJECT_NICKNAME' "$PLUGIN/skills/lessons/SKILL.md"
@@ -583,6 +597,123 @@ present "it never publishes unattended: the lesson PR needs the user's yes"
 conf=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
 push=$(grep -n 'git -C <D> push -u origin HEAD' "$PROMOTE" | head -1 | cut -d: -f1)
 if [ -n "$conf" ] && [ -n "$push" ] && [ "$conf" -lt "$push" ]; then ok "the publish confirmation precedes the push"; else bad "the publish confirmation precedes the push (conf=$conf push=$push)"; fi
+
+# --- v0.1.7 per-PR review classes (user ruling 2026-12-04, IELTS #2007: one review round took about
+# 40 minutes). The review DEPTH follows what the PR touches: ONE rule, stated once in the synced
+# merge-gates.md (the table, the fail-closed lines, fix rounds), referenced by the same sentence
+# from save.md, autopilot.md and the CLAUDE.md core, decided by scripts/review_class.py. ---
+CLASS_HEAD='| Class | Paths (from guard.conf and the autopilot Phase 2e lists, never a new list) | Per-PR review |'
+CLASS_A='| A | Only routine allow-list paths that are docs: plan docs, plan.json, batch records | A fresh security reviewer on the head SHA (the merge gate, unchanged). No `/code-review`. |'
+CLASS_B='| B | Only tests, or a Dependabot minor/patch PR (`dependabot_check.py` prints `AUTO-MERGE OK` for this PR and head) | The security reviewer, plus `/code-review low` on the hand-written part only (a Dependabot PR has none). The Dependabot check still applies. |'
+CLASS_C='| C | App code outside locked, security and guard paths, under 400 changed lines outside tests | The security reviewer and `/code-review medium`, started in parallel when the PR opens. |'
+CLASS_D='| D | Any locked path (`GUARD_LOCKED_PATHS_ERE`, `LOCKED_RE`), security-class words (`DENY_RE`), workflows, hooks, scripts a gate runs, any CLAUDE.md, auth, payments, schema, a pin bump, or a class-C PR of 400 changed lines or more | The security reviewer and `/code-review high`, in parallel. |'
+NO_CLASS='Any path that fits no class makes the PR class D.'
+FAILED_LIST='A failed listing also makes it class D (fail closed)'
+CLASS_REF='The review class (A to D) and the `/code-review` level it sets are stated once, in `.claude/rules/merge-gates.md` "Per-PR review classes".'
+for s in "$CLASS_HEAD" "$CLASS_A" "$CLASS_B" "$CLASS_C" "$CLASS_D" "$NO_CLASS" "$FAILED_LIST"; do
+  present "$s" "$MG"
+  n=$(cd "$PLUGIN" && grep -rlF -- "$s" commands agents skills template | wc -l | tr -d ' ')
+  if [ "$n" = 1 ]; then ok "review classes: stated in exactly one file: $s"; else bad "review classes: stated in $n files (want 1: merge-gates.md): $s"; fi
+done
+for f in "$SAVE" "$F" "$CORE"; do present "$CLASS_REF" "$f"; done
+present 'they never widen what Claude or `/dev-brain:autopilot` may merge unattended' "$MG"
+present 'they change which `/code-review` level runs, not which findings block' "$MG"
+present 'a non-zero exit of the script is class D' "$MG"
+present 'A sync-brain refresh touches `.github/` and `.claude/` files, which are locked, so it is class D like a pin bump' "$MG"
+# Fix rounds: the delta at the class level; the security reviewer on every head; a clean staging merge
+# needs no new /code-review (decided by the script's merge-only check); three rounds, then stop.
+present '`/code-review <level> <last-reviewed-sha>..<head>`' "$MG"
+present 'given the full PR diff plus the delta, so it can focus on the delta' "$MG"
+present 'A head that only merges `staging` in cleanly needs no new `/code-review`; it still needs the security reviewer and wait-green.' "$MG"
+present 'python3 <plugin root>/scripts/review_class.py merge-only --reviewed <last-reviewed-sha> --head <sha> --base origin/staging' "$MG"
+present 'git merge-tree --write-tree <first parent> <second parent>' "$MG"
+present 'any other answer, or any doubt, is a new review' "$MG"
+present 'After the third round, stop: split or rethink the PR' "$MG"
+present '| Third review round on one PR |'
+# The commands run the script with Phase 2e's own two variables (one definition: the script has no
+# list of its own) and treat a non-zero exit or a missing class as D.
+CLASSIFY='python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_class.py" classify --files "$S/files.txt" --numstat "$S/numstat.txt" --allow-re "$ALLOW_RE" --deny-re "$DENY_RE"'
+RCLASS_LINE='[ -n "$RCLASS" ] || RCLASS=D'
+for f in "$F" "$SAVE"; do
+  present "$CLASSIFY" "$f"
+  present "$RCLASS_LINE" "$f"
+  present 'git -C {main-checkout} -c core.quotePath=false diff --numstat --no-renames "origin/staging...$SHA"' "$f"
+  present 'review_class.py merge-only' "$f"
+done
+present '--dependabot-verdict "$S/dependabot.txt" --pr {pr-number} --sha "$SHA"' "$SAVE"
+if [ ! -f "$PLUGIN/scripts/review_class.py" ] || grep -nE "turnstile|coupon|presign" "$PLUGIN/scripts/review_class.py" >/dev/null; then bad "review_class.py carries a deny list of its own"; else ok "review_class.py carries no deny list of its own (Phase 2e passes DENY_RE)"; fi
+# Speed: both reviewers start in parallel when the PR opens; the session may start the next PR.
+present 'start the security reviewer and `/code-review` in parallel as soon as the PR is open, while CI runs' "$SAVE"
+present 'start the security reviewer and `/code-review` in parallel as soon as the PR is open, while CI runs' "$F"
+present 'the session may start the next independent PR in another worktree' "$SAVE"
+present 'the orchestrator may launch the next independent task in its own worktree' "$F"
+# Unchanged: the Who-merges sentence (core form too), the per-head gate, the batch review at high.
+present "$EXCEPTIONS_CORE" "$CORE"
+present 'the merge gate is a fresh `dev-brain:security-reviewer` agent spawned by the merging session on the exact head SHA (PASS, no P0 or P1), on every head whatever the class' "$MG"
+BATCH='The batch review runs at `/code-review high` and covers what classes A to C did not get at the PR'
+GUARDRAIL='If a batch review finds a bug that a class A to C PR introduced, the record says so, and the user decides whether to tighten that class.'
+present "$BATCH" "$MG"; present "$GUARDRAIL" "$MG"
+present "$BATCH" "$F"; present "$GUARDRAIL" "$F"
+present 'one row per merged PR with its review class' "$F"
+present 'runs at `/code-review high` and covers what classes A to C did not get at the PR' "$PLUGIN/CONTRIBUTING.md"
+# The stricter side wins while a consumer's merge-gates.md predates the classes.
+for f in "$F" "$SAVE"; do present 'the deeper review of the two wins' "$f"; done
+# The old wording is gone everywhere in the plugin and the template.
+for old in '`/code-review high` on any PR touching code' 'Per-PR review tiers' 'on any non-trivial PR' 'Every non-trivial PR before merging' \
+           'daily review = `/code-review` on every non-trivial PR' 'also gets `/code-review high <pr>` on the same `$SHA`' \
+           'a non-trivial docs or plan PR gets `/code-review <pr>`' 'a feature PR gets plain `/code-review <pr>`' '`/code-review` alone is sufficient' \
+           'both tiers of `.claude/rules/merge-gates.md`'; do
+  H=$(cd "$PLUGIN" && grep -rnF -- "$old" commands agents skills template hooks/guard.conf.example CONTRIBUTING.md README.md || true)
+  if [ -z "$H" ]; then ok "old review wording gone: $old"; else bad "old review wording still in: $(printf '%s' "$H" | cut -c1-120 | paste -sd'|' -)"; fi
+done
+# Live cases: the script with the live ALLOW_RE / DENY_RE of the fixture consumer and the hook tests'
+# fixture guard.conf (each seen red before the script existed).
+rclass() {  # rclass <file list text>: the CLASS line's value and the exit code
+  local out rc=0
+  printf '%s' "$1" > "$TMP/rc-files.txt"
+  out=$(python3 -I "$PLUGIN/scripts/review_class.py" classify --files "$TMP/rc-files.txt" --allow-re "$LIVE_ALLOW" --deny-re "$LIVE_DENY" \
+        --guard-conf "$PLUGIN/hooks/tests/fixtures/guard.conf" --locked-core "$PLUGIN/template/.github/workflows/locked-core.yml" 2>&1) || rc=$?
+  printf '%s %s' "$(sed -n 's/^CLASS: \([ABCD]\)$/\1/p' <<<"$out")" "$rc"
+}
+r=$(rclass $'backend/backend_plan/stories/story-1-1-x.md\nfrontend/frontend_plan/plan.json\nplan_sync/reviews/batch-2026-12-03.md\n')
+if [ "${r%% *}" = A ]; then ok "review class: a docs-only PR is class A"; else bad "review class: a docs-only PR is class A (got '$r')"; fi
+r=$(rclass $'backend/backend_plan/stories/story-1-1-x.md\nbackend/apps/python-api/app/models/item.py\n')
+if [ "${r%% *}" = D ]; then ok "review class: a PR with one locked path is class D"; else bad "review class: a PR with one locked path is class D (got '$r')"; fi
+r=$(rclass $'tools/unlisted.txt\n')
+if [ "${r%% *}" = D ]; then ok "review class: an unlisted path is class D"; else bad "review class: an unlisted path is class D (got '$r')"; fi
+if out=$(python3 -I "$PLUGIN/scripts/review_class.py" classify --files "$TMP/no-such-list.txt" --allow-re "$LIVE_ALLOW" --deny-re "$LIVE_DENY" \
+         --guard-conf "$PLUGIN/hooks/tests/fixtures/guard.conf" --locked-core "$PLUGIN/template/.github/workflows/locked-core.yml" 2>&1); then
+  bad "review class: a failed listing is class D with a non-zero exit (exit 0)"
+elif [ "$(sed -n 's/^CLASS: \([ABCD]\)$/\1/p' <<<"$out")" = D ]; then ok "review class: a failed listing is class D with a non-zero exit"
+else bad "review class: a failed listing is class D with a non-zero exit (no CLASS: D)"; fi
+
+# R4 (v0.1.7 release review): the core's Who-merges rule no longer offers `/code-review` in place of the
+# security reviewer; the reviewer is the gate in every class, /code-review is required on top for B to D.
+absent_in '(or `/code-review`)' "$CORE"
+present 'the security reviewer on the head is the merge gate for every review class, and `/code-review` at the class'"'"'s level is required on top of it for classes B, C and D' "$CORE"
+
+# R5 (v0.1.7 release review, security review A1): an open P2 or P3 finding line in the Phase 2e report is
+# "merge #N?", whatever the verdict line says (merge-gates.md: an open blocking P2 keeps the loop open, and
+# any open finding goes to the user). The parse lines are taken from autopilot.md as written and run on
+# sample reports: the plain-line form the prompt asks for, the agent's table form, and a clean report.
+present 'OPEN=$(grep -E '"'"'^[[:space:]]*(([-*][[:space:]]+)?P[23]([^[:alnum:]]|$)|\|[^|]*\|[[:space:]]*P[23][[:space:]]*\|)'"'"' <<<"$BODY" || true)'
+present 'a non-empty `OPEN` (an open P2 or P3 finding line, blocking or not) is "merge #N?"'
+PARSE=$(grep -E '^   (LAST|BODY|HIGH|OPEN)=' "$F")
+accepts() {  # accepts <report text>: 0 when Phase 2e's parse would accept the report as PASS
+  printf '%s\n' "$1" > "$TMP/report.txt"
+  REPORT="$TMP/report.txt" bash -c 'eval "$1"; [ "$LAST" = "VERDICT: PASS" ] && [ -z "$HIGH" ] && [ -z "${OPEN:-}" ]' _ "$PARSE"
+}
+if [ "$(grep -cE '^   (LAST|BODY|HIGH|OPEN)=' "$F")" = 4 ]; then ok "verdict parse: LAST, BODY, HIGH and OPEN lines present"; else bad "verdict parse: LAST, BODY, HIGH and OPEN lines present"; fi
+R_CLEAN=$'REVIEWED: a.md\nNo P2 or P3 findings; nothing else to report.\nVERDICT: PASS'
+R_BLOCK=$'REVIEWED: x.sh\nP2 x.sh:3 blocking: gate fails open - exits 0 when the scanner is missing\nVERDICT: PASS'
+R_NONBLOCK=$'REVIEWED: x.sh\nP2 x.sh:3 non-blocking: wording only - comment typo\nVERDICT: PASS'
+R_P3=$'REVIEWED: x.sh\n- P3 x.sh:9 non-blocking: style\nVERDICT: PASS'
+R_TABLE=$'REVIEWED: x.sh\n| 2 | P2 | blocking: a check skipped into a pass | x.sh:3 | Risk | d | f |\nVERDICT: PASS'
+R_P1=$'REVIEWED: x.sh\nP1 x.sh:3 auth bypass\nVERDICT: PASS'
+if accepts "$R_CLEAN"; then ok "verdict parse: a clean PASS (that names no P2 or P3) is accepted"; else bad "verdict parse: a clean PASS (that names no P2 or P3) is accepted"; fi
+for r in "$R_BLOCK" "$R_NONBLOCK" "$R_P3" "$R_TABLE" "$R_P1"; do
+  if accepts "$r"; then bad "verdict parse: an open finding is merge #N?: $(sed -n 2p <<<"$r" | cut -c1-50)"; else ok "verdict parse: an open finding is merge #N?: $(sed -n 2p <<<"$r" | cut -c1-50)"; fi
+done
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

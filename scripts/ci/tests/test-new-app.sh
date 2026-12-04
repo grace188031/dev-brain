@@ -57,6 +57,7 @@ make_plugin() {
 local FP=$1
 mkdir -p "$FP/scripts/ci" "$FP/.claude-plugin"
 [ -f "$SRC" ] && cp "$SRC" "$FP/scripts/new-app.sh"
+mkdir -p "$FP/scripts/lib" && cp "$PLUGIN/scripts/lib/plugin-install.sh" "$FP/scripts/lib/"
 printf '{"name":"dev-brain","version":"0.1.5"}\n' > "$FP/.claude-plugin/plugin.json"
 if [ "$2" = yes ]; then
   mkdir -p "$FP/template/.github/scripts"

@@ -517,9 +517,22 @@ Claude merges a PR into `staging` itself only when every changed path (old and n
   is derived from the configured plans and component directories), never from
   memory; a failed call or an empty list means "merge #N?". What the list admits since story-58-13
   is written once, in the note under the Phase 2e regexes.
-- Review: both tiers of `.claude/rules/merge-gates.md` "Per-PR review tiers", on the PR's
-  head SHA: the merge-gate security-reviewer agent this session spawned on that SHA, and on top
-  of it the `/code-review` level that bullet sets for the PR
+- Review: the merge gate and the PR's review class, on the PR's head SHA. The review class (A to D) and the `/code-review` level it sets are stated once, in `.claude/rules/merge-gates.md` "Per-PR review classes".
+  The class comes from the script, run with the same `FILES`, `ALLOW_RE` and `DENY_RE` that
+  `/dev-brain:autopilot` Phase 2e step 2 builds (`S` is a fresh scratch directory; `SHA` the head
+  fetched as below; on a Dependabot PR, `dependabot.txt` is the stdout of the Dependabot check
+  below run with `--expect-sha "$SHA"`, and the class call gets the extra arguments
+  `--dependabot-verdict "$S/dependabot.txt" --pr {pr-number} --sha "$SHA"`):
+  ```bash
+  printf '%s\n' "$FILES" > "$S/files.txt"
+  git -C {main-checkout} -c core.quotePath=false diff --numstat --no-renames "origin/staging...$SHA" > "$S/numstat.txt"
+  OUT=$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/review_class.py" classify --files "$S/files.txt" --numstat "$S/numstat.txt" --allow-re "$ALLOW_RE" --deny-re "$DENY_RE") || OUT='CLASS: D'
+  RCLASS=$(sed -n 's/^CLASS: \([ABCD]\)$/\1/p' <<<"$OUT" | tail -n 1)
+  [ -n "$RCLASS" ] || RCLASS=D
+  ```
+  A non-zero exit or no `CLASS:` line is class D. Speed: start the security reviewer and `/code-review` in parallel as soon as the PR is open, while CI runs (the reviewer as a background agent; two `/code-review` passes still run one at a time); while reviews run, the session may start the next independent PR in another worktree. On a fix push, `/code-review` covers only `<last-reviewed-sha>..<head>` at the class level, and a head for which `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/review_class.py merge-only --reviewed <last-reviewed-sha> --head "$SHA" --base origin/staging` exits 0 needs no new `/code-review` (the security reviewer and wait-green still run). While the project's `.claude/rules/merge-gates.md` has no "Per-PR review classes" bullet (sync-brain has not run since the pin bump), its older "tiers" bullet sets `/code-review high` for every PR that touches code: the deeper review of the two wins.
+  Both are on that SHA: the merge-gate security-reviewer agent this session spawned on that SHA, and on top
+  of it the `/code-review` level the class sets
   (on a code PR both are required and neither replaces the other); the security review PASS with
   no P0 or P1 and every
   finding applied, or given `FALSE_POSITIVE` or `ALREADY_FIXED` by ONE fresh
@@ -582,19 +595,20 @@ Please review the PR on GitHub, then choose:
 
 Ask the user what to do next using these options:
 1. **Merge** — "merge #N?": on an explicit yes, wait-green, then `gh pr merge {pr-number} --merge --match-head-commit {sha}`
-2. **Run /code-review first** — routine local multi-agent review (Tier 3); posts a comment back to the PR
+2. **Run /code-review first** — local multi-agent review at the level of the PR's review class; posts a comment back to the PR
 3. **Open PR** — leave the PR open for further review (do not merge)
 4. **Close PR** — close without merging via `gh pr close`
 
 **Decision rule for the user**: `/code-review` is the review tier for this
 account, for both daily and release PRs. It runs in-session on normal API
-budget, at a level from `low` to `max` written FIRST (`/code-review high 1734`). Reach for
-it on any non-trivial PR, and always on one touching auth, payments, schema
-migrations, Locked Core files, or code that deletes data.
+budget, at a level from `low` to `max` written FIRST (`/code-review high 1734`). The level
+is the one the PR's review class sets (the Review bullet above): none for class A, `low` for
+B, `medium` for C, `high` for D (auth, payments, schema, Locked Core files and the rest of
+that row). The user may always ask for a deeper level; never a lighter one than the class.
 
 **Do not offer `/ultrareview`.** This account does not have it, so suggesting
 it sends the user to a dead end. Release review is `/code-review` on the
-release PR. See root `CLAUDE.md` "Review Tiers" for the full table.
+release PR. See root `CLAUDE.md` "Review Tiers" and `.claude/rules/merge-gates.md` "Per-PR review classes".
 
 ### If user chooses "Run /code-review first":
 
@@ -609,7 +623,7 @@ Branch: {branch-name}
 Status: Open — awaiting /code-review
 
 Run this in your prompt:
-  /code-review {pr-number}
+  /code-review {level of the review class: low | medium | high} {pr-number}
 
 After /code-review posts its comment on the PR, return to merge with either:
   - Re-run /dev-brain:save and pick option 1 (Merge)
@@ -796,7 +810,7 @@ the lesson reaches this repo only through a later pin bump.
    dev-brain's current `main` and its open lesson PRs, append, optional draft check, the publish
    confirmation (the user's yes for that one line), PR. Keep its result line. With no user to
    ask, nothing is published: the result is `not promoted: awaiting the user's confirmation`.
-5. **A failure here never fails or undoes the save.** No network, a shape refusal, a `gh` error,
+5. **A failure here never fails or undoes the save.** No network, a scan refusal (shape or gitleaks), a `gh` error,
    a denied command, a dirty clone: print one line, `lessons: <path:line> not promoted: <reason>`,
    clean up the throwaway clone, and go on with the next line, then Step 11.
 6. **Record** each result in the SAVE COMPLETE summary under `Lessons -> dev-brain`: the

@@ -106,9 +106,12 @@ the batch review; user ruling 2026-12-04), on `main`:
   fresh `dev-brain:security-reviewer` over the combined diff since `<C>`, then one verifier that
   re-runs every reproduced input. Blocking findings are fixed (or verified false) in a PR of
   their own before merging resumes; the rest go to the user with a proposed owner each, as in
-  the review-loop stop rule.
+  the review-loop stop rule. The batch review
+  runs at `/code-review high` and covers what classes A to C did not get at the PR: the per-PR review classes (`merge-gates.md` "Per-PR
+  review classes", decided by `scripts/review_class.py`) give routine docs, tests and small app
+  changes a lighter review or none, so cross-PR problems are caught here.
 - The record is `reviews/batch-<YYYY-MM-DD>.md`: the range reviewed (`<C>..<head>`), the merges
-  it covers, each finding with its disposition, and the suite counts on the reviewed head. It is
+  it covers with each one's review class, each finding with its disposition, and the suite counts on the reviewed head. It is
   committed in the PR that closes the review.
 - A release review counts: when a release PR's security review, correctness review and verifier
   ran on the combined tree of everything since `<C>`, the release PR adds the record and the
