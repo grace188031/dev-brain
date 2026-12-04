@@ -8,10 +8,16 @@ could get wrong, so none of them depends on the model noticing:
 
   shape   --text T | --text-file F
           Refuse a line that is not template-grade by shape: a hostname, a
-          private URL or an IP address, an account or org id, a connection
-          string, an email address, or a secret-looking token. Exit 0 clean,
-          1 refused (one line per finding naming its class; a secret, an
-          email, an id or a connection string is never echoed in full), 2 usage.
+          private URL or an IP address, an account or org id or cloud ARN, a
+          connection string, an email address, a secret-looking token, a
+          private path (/Users/<name>/, /home/<name>/, C:\\, \\\\server), an issue
+          reference (owner/repo#n), a public side effect (a closing keyword,
+          an @mention) or the skip marker. Exit 0 clean, 1 refused (one line per
+          finding naming its class; a secret, an email, an id or a connection
+          string is never echoed in full), 2 usage. It is a best-effort pattern
+          filter, not a guarantee: another organisation's repository inside a
+          public URL, a phone or card number, a name, or a private fact in plain
+          words passes, and is left to the model's read and the user's review.
   dedupe  --lessons LESSONS.md [--also F ...] [--open-prs-json F] --text T | --text-file F
           Compare one lesson with every row of the files given (table rows of
           every section, and bullet lines) and with the open lesson PRs
@@ -182,6 +188,29 @@ def read_text(path: Path) -> str:
 
 
 def parse_lessons(path: Path) -> list[Entry]:
+    return parse_file(path)[0]
+
+
+# A line that looks like a table row (two or more " | " separators, or an indented
+# or pipe-less row) or a list bullet that is not read as a lesson, header,
+# separator or skip-marked line is "unparsed": the sweep never calls a file clean
+# while it has one (verifier N6).
+LOOKS_LIKE_ROW = re.compile(r"\S.*\s\|\s.*\s\|\s|^\s+\|")
+LOOKS_LIKE_BULLET = re.compile(r"^\s*[-*+]\s+\S")
+
+
+def parse_file(path: Path) -> tuple[list[Entry], list[Entry], int]:
+    """(lessons, unparsed lines, skip-marked lessons) of a Markdown file."""
+    entries, unparsed, skipped = [], [], [0]
+
+    def note_unparsed(n: int, line: str) -> None:
+        unparsed.append(Entry(f"{Path(path).name}:{n}", line.strip(), str(path), n))
+
+    got = _parse(path, entries, note_unparsed, skipped)
+    return got, unparsed, skipped[0]
+
+
+def _parse(path: Path, entries: list, note_unparsed, skipped: list) -> list[Entry]:
     """Every lesson in a Markdown file: the rows of every table (the lesson is the
     column its header names Lesson or Rule, the id the `#` column), and top-level
     `-`/`*` bullets with their indented continuation lines. Fenced code, numbered
@@ -190,7 +219,6 @@ def parse_lessons(path: Path) -> list[Entry]:
     an unclosed code fence is a ParseError: never a silently empty result."""
     text = read_text(Path(path))
     name = Path(path).name
-    entries: list[Entry] = []
     fence = 0
     bullet: Entry | None = None
     lines = [raw.rstrip() for raw in text.splitlines()]
@@ -198,7 +226,9 @@ def parse_lessons(path: Path) -> list[Entry]:
 
     def flush() -> None:
         nonlocal bullet
-        if bullet is not None and not SKIP_MARK.search(bullet.text):
+        if bullet is not None and SKIP_MARK.search(bullet.text):
+            skipped[0] += 1
+        elif bullet is not None:
             bullet.text = re.sub(r"\s+", " ", bullet.text).strip()
             if bullet.text:
                 entries.append(bullet)
@@ -234,12 +264,21 @@ def parse_lessons(path: Path) -> list[Entry]:
                 raise ParseError(f"{path}:{n}: a table row with no header row above it")
             id_col, les = cols
             if les < 0:
+                skipped[0] += 1
                 continue
             lesson = cells[les] if les < len(cells) else ""
             rid = cells[id_col] if id_col is not None and id_col < len(cells) and ID_RE.match(cells[id_col]) else None
-            if SKIP_MARK.search(line) or not lesson.strip():
+            if SKIP_MARK.search(line):
+                skipped[0] += 1
+                continue
+            if not lesson.strip():
+                note_unparsed(n, line)
                 continue
             entries.append(Entry(rid or f"{name}:{n}", lesson, str(path), n))
+            continue
+        if cols is not None and "|" in line and not SKIP_MARK.search(line):
+            note_unparsed(n, line)             # a row of the table above that lost its leading pipe
+            cols = None
             continue
         cols = None
         m = re.match(r"^[-*] +(.*)$", line)
@@ -247,10 +286,12 @@ def parse_lessons(path: Path) -> list[Entry]:
             flush()
             bullet = Entry(f"{name}:{n}", m.group(1), str(path), n)
             continue
-        if bullet is not None and line.startswith((" ", "\t")) and line.strip():
+        if bullet is not None and line.startswith((" ", "\t")) and line.strip() and not LOOKS_LIKE_ROW.search(line):
             bullet.text += " " + line.strip()
             continue
         flush()
+        if (LOOKS_LIKE_ROW.search(line) or LOOKS_LIKE_BULLET.match(line)) and not SKIP_MARK.search(line):
+            note_unparsed(n, line)
     flush()
     if fence:
         raise ParseError(f"{path}:{fence}: a code fence that is never closed")
@@ -383,6 +424,12 @@ def corpus(lessons: Path, also: list[Path]) -> list[Entry]:
 # The only mechanical barrier before a line goes to a PUBLIC PR without anyone
 # asking, so it refuses too much rather than too little: a refusal costs one
 # manual promotion, a miss publishes private data (security review P1-2).
+# It is a best-effort pattern filter, NOT a guarantee. Known passes, left to the
+# model's own read in promote-lesson step 2 and to the user, who reviews and
+# merges every lesson PR: another organisation's repository named inside a public
+# URL (`https://github.com/<org>/<private repo>/issues/12`), a phone or card
+# number, a person's or customer's name, and any private fact written as plain
+# words.
 PUBLIC_HOSTS = {
     "github.com", "docs.github.com", "code.claude.com", "docs.claude.com", "docs.anthropic.com",
     "docs.python.org", "developer.mozilla.org", "owasp.org", "www.rfc-editor.org", "datatracker.ietf.org",
@@ -394,27 +441,32 @@ FILE_EXT = set("""
 md mdx txt json jsonc yml yaml toml ini cfg conf lock py pyi pyc sh bash zsh ts tsx js jsx mjs cjs css scss html htm
 sql prisma rb go rs java kt swift xml csv tsv log svg png jpg jpeg gif webp ico pdf zip gz tgz tar whl env example
 template sample bak orig tmp d c h cc cpp hpp cs php pl pm lua r ipynb vue svelte map snap gitignore gitkeep
-semgrepignore secretlintrc secretlintignore gitleaks dockerignore dockerfile mypy pytest cfg spec test config
+semgrepignore secretlintrc secretlintignore gitleaks dockerignore dockerfile mypy pytest cfg spec test config mov
 """.split())
-# Hostname TLDs. A two-label name (`acme.com`) is a host only with a "strong" TLD or
-# a two-letter country code that is not also a common code word; a name of three or
-# more labels (`billing.acme.ph`, `db01.prod.acme.systems`) is a host with any TLD
-# below. Everything else is code (`logger.info`, `request.app`, `os.path.join`,
-# `core.quotepath`, `user.name`) or a file name.
-STRONG_TLDS = set("""
-com net org edu gov mil int corp internal local lan priv private intra intranet cloud systems svc cluster
-prod staging home arpa
-""".split())
-WEAK_TLDS = set("""
-io ai app dev sh me tech site online info biz xyz co name page link live zone tools software digital solutions
-works company world today services network host hosting store shop blog news email aws azure team club pro tv cc
-global group center agency consulting systems cloud
-""".split())
-# Two-letter labels that are code words, file types or used as generic TLDs by
-# library names (`socket.io`): two-label names ending in one are not hosts.
-CODE_WORD_CC = set("id is in it to do at as by no me us so py sh js ts md rb go rs cs pl pm mk el gz db re os "
-                   "io ai co tv cc ly fm gg".split())
-SECRET_WORD = r"(?:password|passwd|pwd|secret|client[_-]?secret|token|access[_-]?token|api[_-]?key|apikey|access[_-]?key|private[_-]?key)"
+# File extensions that are also top-level domains: with three or more labels
+# (`billing.acme.pl`, `portal.acme.sh`, `x.acme.zip`) such a name is a host unless
+# it sits in a path or carries a code-file label (`vite.config.ts`, `index.d.ts`).
+EXT_TLDS = {"pl", "rs", "cc", "sh", "md", "zip", "py", "mov", "cs", "pm", "rb", "go", "ts", "js", "re", "so", "do", "mk"}
+CODE_FILE_LABELS = {"test", "spec", "config", "example", "sample", "template", "min", "d", "module", "stories",
+                    "setup", "local", "dev", "prod", "lock", "schema", "types", "conf", "service", "controller"}
+# Hosts always: the private-network suffixes.
+INTERNAL_TLDS = {"internal", "local", "corp", "priv", "private", "lan", "intranet", "intra", "home", "svc", "cluster", "arpa"}
+TLDS = set("""
+com net org edu gov mil int cloud systems prod staging io ai app dev sh me tech site online info biz xyz co name page
+link live zone tools software digital solutions works company world today services network host hosting store shop
+blog news email aws azure team club pro tv cc global group center agency consulting zip mov
+""".split()) | INTERNAL_TLDS
+# Two-letter labels that are code words or file types: a two-label name ending in
+# one (`CLAUDE.md`, `x.py`, `user.id`) is not a host.
+CODE_WORD_CC = set("id is in it to do at as by no me us so py sh js ts md rb go rs cs pl pm mk el gz db re os".split())
+# Two-label names that read as hosts but are well-known library or code names.
+CODE_NAMES = {"socket.io", "request.app", "logger.info", "user.name", "logger.warn", "console.info", "app.info",
+              "flask.app", "fastapi.app", "express.app", "next.app"}
+SECRET_NAME = (r"(?<![A-Za-z0-9])[A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|"
+               r"private[_-]?key|bearer|credentials?)[A-Za-z0-9_-]*\s*[=:]\s*")
+PLACEHOLDER = re.compile(
+    r"(<[^>]*>|\$\{\{.*|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|x{3,}|\*{3,}|\.{3}|…|true|false|yes|no|required|optional|"
+    r"none|null|empty|redacted|changeme|placeholder|example|read|write|unset|\S{0,3})$", re.I)
 
 
 def _redact(v: str) -> str:
@@ -427,19 +479,28 @@ def _transitions(w: str) -> int:
     return sum(cls(a) != cls(b) for a, b in zip(w, w[1:]))
 
 
-def _is_host(name: str) -> bool:
-    labels = name.lower().strip(".").split(".")
-    last = labels[-1]
-    if last in FILE_EXT or not _private_host(name):
-        return False
-    if len(labels) == 2:
-        return last in STRONG_TLDS or (len(last) == 2 and last not in CODE_WORD_CC)
-    return last in STRONG_TLDS or last in WEAK_TLDS or len(last) == 2
-
-
 def _private_host(host: str) -> bool:
     host = host.lower().strip(".")
     return host not in PUBLIC_HOSTS and not EXAMPLE_DOMAIN.search(host)
+
+
+def _is_host(name: str, in_path: bool) -> bool:
+    low = name.lower().strip("._-")
+    labels = low.split(".")
+    last = labels[-1]
+    if len(labels) < 2 or not _private_host(low):
+        return False
+    if last in INTERNAL_TLDS:
+        return True
+    if len(labels) == 2:
+        if low in CODE_NAMES or last in FILE_EXT and last not in {"zip", "mov"} or last in CODE_WORD_CC:
+            return False
+        return last in TLDS or len(last) == 2
+    if last in FILE_EXT:
+        if last not in EXT_TLDS:
+            return False
+        return not in_path and not any(lab in CODE_FILE_LABELS for lab in labels[1:-1])
+    return last in TLDS or len(last) == 2
 
 
 def shape_findings(text: str) -> list[tuple[str, str]]:
@@ -453,40 +514,59 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
 
     if SKIP_MARK.search(rest) or "dev-brain:skip" in rest:
         take("skip marker", "<!-- dev-brain:skip ... -->: a promoted line would be invisible to dedupe", "dev-brain:skip")
+    # a secret word anywhere in an assigned name (DB_PASSWORD=..., api_key: ...), unless the value is a placeholder
+    for m in list(re.finditer(SECRET_NAME, rest, re.I)):
+        after = rest[m.end():]
+        if after.startswith("${{"):
+            continue
+        val = re.match(r"['\"]?([^\s`'\",;)]*)", after).group(1)
+        if PLACEHOLDER.fullmatch(val):
+            continue
+        take("secret-looking token", _redact(m.group(0) + val), m.group(0) + val)
     # private key blocks and known token shapes
     for r, fl in [(r"-----BEGIN [A-Z ]*PRIVATE KEY[^\n]*", 0),
-              (r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{8,}", 0),
-              (r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{12,}", 0),
-              (r"\b(?:sk|rk|pk)[-_](?:live|test|proj|ant)[-_][A-Za-z0-9_-]{8,}", 0),
-              (r"\bsk-[A-Za-z0-9_-]{20,}", 0),
-              (r"\bxox[abprs]-[A-Za-z0-9-]{10,}", 0),
-              (r"\bAIza[0-9A-Za-z_-]{20,}", 0),
-              (r"\bkey-[a-z0-9]{20,}", 0),
-              (r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", 0),
-              (r"\bBearer\s+[^\s`'\"]{8,}", re.I),
-              (rf"\b{SECRET_WORD}\s*[=:]\s*['\"]?[^\s`'\"]{{6,}}", re.I)]:
+                  (r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{8,}", 0),
+                  (r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{12,}", 0),
+                  (r"\b(?:sk|rk|pk)[-_](?:live|test|proj|ant)[-_][A-Za-z0-9_-]{8,}", 0),
+                  (r"\bsk-[A-Za-z0-9_-]{20,}", 0),
+                  (r"\bxox[abprs]-[A-Za-z0-9-]{10,}", 0),
+                  (r"\bxapp-[A-Za-z0-9-]{10,}", 0),
+                  (r"\bAIza[0-9A-Za-z_-]{20,}", 0),
+                  (r"\bya29\.[0-9A-Za-z_-]{16,}", 0),
+                  (r"\bSG\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", 0),
+                  (r"\bhf_[A-Za-z0-9]{16,}", 0),
+                  (r"\bglpat-[A-Za-z0-9_-]{16,}", 0),
+                  (r"\bnpm_[A-Za-z0-9]{16,}", 0),
+                  (r"\bkey-[a-z0-9]{20,}", 0),
+                  (r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", 0),
+                  (r"\b(?:Bearer|Basic)\s+[^\s`'\"]{8,}", re.I)]:
         for m in list(re.finditer(r, rest, fl)):
             take("secret-looking token", _redact(m.group(0)), m.group(0))
+    # cloud resource names and private paths
+    for m in list(re.finditer(r"\barn:aws[a-z-]*:[^\s`'\"]*", rest)):
+        take("account or org id", _redact(m.group(0)), m.group(0))
+    for m in list(re.finditer(r"(?<![\w\\])[A-Za-z]:\\[^\s`'\"]*|\\\\[A-Za-z0-9._$-]+\\[^\s`'\"]*|"
+                              r"/(?:Users|home)/[A-Za-z0-9._-]+(?:/[^\s`'\"]*)?", rest)):
+        take("private path", _redact(m.group(0)), m.group(0))
     # connection strings: credentials before an @, a jdbc URL, a database scheme
     for m in list(re.finditer(r"\b[a-z][a-z0-9+.-]*:(?://)?[^\s/:@`'\"]+:[^\s@`'\"]+@[^\s`'\"]+|\bjdbc:[^\s`'\"]+|"
                               r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver)://[^\s`'\"]+",
                               rest, re.I)):
         take("connection string", m.group(0).split(":")[0] + ":...", m.group(0))
-    # every scheme://... is a URL; only an http(s) URL on a public documentation host
-    # with no other host in its path or query passes
+    # every scheme://... is a URL; an http(s) URL on a public documentation host passes,
+    # but only its scheme and host are set aside: its path and query go through every check below
     for m in list(re.finditer(r"\b([a-z][a-z0-9+.-]*)://([^/\s`'\")>\]?#]*)([^\s`'\")>\]]*)", rest, re.I)):
         scheme, host, tail = m.group(1).lower(), m.group(2).lower().rsplit("@", 1)[-1].split(":")[0], m.group(3)
-        embedded = re.search(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+\.[a-z]{2,}", tail, re.I)
-        if (scheme in ("http", "https") and not _private_host(host) or not host) and not embedded:
-            rest = rest.replace(m.group(0), " ")
+        if (scheme in ("http", "https") and not _private_host(host)) or not host:
+            rest = rest.replace(m.group(0), " " + tail, 1)
             continue
         take("url", f"{scheme}://{host or '...'}", m.group(0))
-    for m in list(re.finditer(r"(?<![:\w])//([a-z0-9-]+(?:\.[a-z0-9-]+)+)", rest, re.I)):
+    for m in list(re.finditer(r"(?<![:\w])//([a-z0-9_-]+(?:\.[a-z0-9_-]+)+)", rest, re.I)):
         if _private_host(m.group(1)):
             take("url", "//" + m.group(1).lower(), m.group(0))
     # email addresses (a quoted local part, any script, no dot in the domain); an example domain is fine,
     # a package or action version (`checkout@v4`, `x@1.2.3`, `x@<sha>`) is not an address
-    for m in list(re.finditer(r"(?:\"[^\"\n]+\"|[^\s@<>()\[\]`'\",;:]+)@([^\s@<>()\[\]`'\",;]+)", rest)):
+    for m in list(re.finditer(r"(?:\"[^\"\n]+\"|[^\s@<>()\[\]`'\",;:=?&]+)@([^\s@<>()\[\]`'\",;]+)", rest)):
         dom = m.group(1).rstrip(".").lower()
         if re.match(r"^(v?\d[\w.]*|<[^>]*>|[0-9a-f]{7,40}|latest|main|head|next|stable|beta|canary)$", dom):
             continue
@@ -494,11 +574,23 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
             take("email address", _redact(m.group(0)), m.group(0))
         else:
             rest = rest.replace(m.group(0), " ")
-    # public side effects in a PR body: closing keywords with an issue ref, @mentions
+    # public side effects in a PR body: closing keywords with an issue ref, @mentions, issue refs
     for m in list(re.finditer(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s+(?:[\w.-]+/[\w.-]+)?#\d+", rest, re.I)):
         take("public side effect", m.group(0), m.group(0))
-    for m in list(re.finditer(r"(?<![\w.@/`>-])@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?![\w/.@-])", rest)):
+    for m in list(re.finditer(r"(?<![\w.@/`>-])@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?![\w/@-]|\.\w)", rest)):
         take("public side effect", m.group(0) + " (a mention notifies that account)", m.group(0))
+    for m in list(re.finditer(r"(?<![\w/.-])[\w.-]+/[\w.-]+#\d+", rest)):
+        take("issue reference", m.group(0), m.group(0))
+    # hyphen-separated forms are checked without their hyphens (1234-5678-9012, AKIA-..., a UUID)
+    for m in list(re.finditer(r"(?<![\w-])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+(?![\w-])", rest)):
+        v = m.group(0)
+        joined = v.replace("-", "")
+        if re.fullmatch(r"\d{12}", joined) or re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", v):
+            take("account or org id", _redact(v), v)
+        elif re.fullmatch(r"(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[0-9A-Z]{12,}", joined):
+            take("secret-looking token", _redact(v), v)
+        elif len(joined) >= 32 and re.fullmatch(r"[0-9a-fA-F]+", joined):
+            take("secret-looking token", _redact(v), v)
     # hex runs of 32+ (a 40-hex commit SHA right after "commit", "sha" or "pin" is provenance)
     for m in list(re.finditer(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32,}(?![0-9a-fA-F])", rest)):
         before = re.findall(r"[A-Za-z]+", rest[max(0, m.start() - 24):m.start()])
@@ -527,30 +619,32 @@ def shape_findings(text: str) -> list[tuple[str, str]]:
     # account or org ids
     for r in [r"\borg-[a-z]+-[a-z]+-[0-9]{6,}\b",
               r"\b(?:acct|cus|sub|pi|price|prod|prj|team|proj|org)_[A-Za-z0-9]{8,}\b",
-              r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
               r"(?<![\w.])\d{12}(?!\w|\.\d)"]:
         for m in list(re.finditer(r, rest, re.I)):
             take("account or org id", _redact(m.group(0)), m.group(0))
-    # IP addresses (a sentence-final period is not part of the number)
+    # IPv4: always refused, except a version-like number (every octet under 100) right
+    # after "version ", "v" or "@"; a sentence-final period is not part of the number
     for m in list(re.finditer(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\w|\.\d)", rest)):
-        before = re.findall(r"[A-Za-z]+", rest[max(0, m.start() - 16):m.start()])
-        if before and before[-1].lower() in ("version", "release", "v", "ver"):
-            continue                       # "version 10.0.0.1" is a version string
-        if all(0 <= int(g) <= 255 for g in m.groups()):
-            take("ip address", m.group(0), m.group(0))
-    for m in list(re.finditer(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){2,7}(?::|[0-9A-Fa-f]{1,4})(?::[0-9A-Fa-f]{0,4})*(?![\w:])|(?<![\w:])::(?:[0-9A-Fa-f]{1,4}:?)+\b", rest)):
-        v = m.group(0)
-        if "::" in v or v.count(":") >= 5:
-            take("ip address", v, v)
-    # hostnames: any dotted name whose last label is alphabetic and is not a file
-    # extension; a wildcard (*.vendor.app) names a platform, not a host
-    for m in list(re.finditer(r"(?<![\w*.@-])((?:[^\W_](?:[\w-]*[^\W_])?\.)+([^\W\d_]{2,}))(?![\w-]|\.[^\W\d_])", rest)):
-        host = m.group(1)
-        if not _is_host(host):
+        octets = [int(g) for g in m.groups()]
+        pre = rest[:m.start()]
+        if all(o < 100 for o in octets) and re.search(r"(?:\bversion |(?<![A-Za-z])v|@)$", pre, re.I):
             continue
-        if re.search(r"[A-Z_]", host) or m.end() < len(rest) and rest[m.end()] == "(":
-            continue                       # code: CamelCase, snake_case or a call, not a host
-        take("hostname", host.lower(), host)
+        if all(o <= 255 for o in octets):
+            take("ip address", m.group(0), m.group(0))
+    # IPv6: any form with "::", or five or more colon-separated hex groups
+    for m in list(re.finditer(r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:)*[0-9A-Fa-f]{0,4}::(?:[0-9A-Fa-f]{1,4})?(?::[0-9A-Fa-f]{1,4})*(?![\w:])|"
+                              r"(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){5,7}[0-9A-Fa-f]{1,4}(?![\w:])", rest)):
+        v = m.group(0)
+        if re.search(r"[0-9A-Fa-f]", v):
+            take("ip address", v, v)
+    # hostnames, matched without regard to case, with underscores, after a dot or before a suffix
+    for m in list(re.finditer(r"(?<![A-Za-z0-9])((?:[A-Za-z0-9_-]+\.)+[A-Za-z]{2,})(?![A-Za-z0-9])", rest)):
+        name = m.group(1)
+        if name.startswith("*.") or rest[max(0, m.start() - 2):m.start()] == "*.":
+            continue                       # a wildcard (*.vendor.app) names a platform, not a host
+        word = re.search(r"\S*$", rest[:m.start()]).group(0) + re.match(r"\S*", rest[m.end():]).group(0)
+        if _is_host(name, "/" in word):
+            take("hostname", name.lower(), name)
     return found
 
 
@@ -636,10 +730,11 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         p = Path(f)
         if not p.exists():
             result["missing_files"].append(str(p))
-            result["files"].append({"path": str(p), "exists": False, "lessons": 0})
+            result["files"].append({"path": str(p), "exists": False, "lessons": 0, "skipped": 0})
             continue
-        found = parse_lessons(p)
-        result["files"].append({"path": str(p), "exists": True, "lessons": len(found)})
+        found, bad, skipped = parse_file(p)
+        result["files"].append({"path": str(p), "exists": True, "lessons": len(found), "skipped": skipped})
+        result["unparsed"] += [{"path": e.path, "line": e.line, "id": e.id, "text": e.text} for e in bad]
         for e in found:
             item = {"path": e.path, "line": e.line, "id": e.id, "text": e.text}
             if not tokens(e.text):       # never a duplicate: reported, and the issue is not closed
@@ -666,7 +761,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                f"{len(result['in_open_pr'])}; not yet in dev-brain: {len(result['missed'])}; "
                f"lines with no words to compare: {len(result['unparsed'])}")
     for u in result["unparsed"]:
-        out.append(f"  - `{u['path']}:{u['line']}` has no words left to compare; fix the line or its table header")
+        out.append(f"  - `{u['path']}:{u['line']}` looks like a lesson but could not be read; fix the line or its table")
     if result["missed"]:
         out += ["", "### Not yet in dev-brain", "",
                 "Promote each with the command shown (one lesson per run), or mark a project-only line with "
@@ -718,6 +813,7 @@ def added_lines(diff: str, only: str | None, merged: Path | None = None) -> list
             out.append(cur)
         cur = None
 
+    removed = {r[1:].strip() for r in diff.splitlines() if r.startswith("-") and not r.startswith("--- ")}
     for raw in diff.splitlines():
         if raw.startswith("+++ "):
             flush()
@@ -741,6 +837,9 @@ def added_lines(diff: str, only: str | None, merged: Path | None = None) -> list
             line = raw[1:]
             no = new_no
             new_no += 1
+            if line.strip() in removed:   # moved or re-flowed (old last line gaining its newline), not new
+                flush()
+                continue
             if line.startswith("|"):
                 flush()
                 got = row_lesson(line)

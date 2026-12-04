@@ -141,7 +141,7 @@ if rc == "1" and missed:
     print("missed")
 elif rc == "0" and not missed:
     gaps = [f"{f['path']} is missing" for f in files if not f["exists"]]
-    gaps += [f"{f['path']} has no lesson lines" for f in files if f["exists"] and not f["lessons"]]
+    gaps += [f"{f['path']} has no lesson lines" for f in files if f["exists"] and not f["lessons"] and not f.get("skipped")]
     gaps += [f"{len(unparsed)} line(s) could not be read"] if unparsed else []
     absent_only = gaps and all(not f["exists"] for f in files) and not unparsed
     print(("clean-absent:" if absent_only else "clean-incomplete:" if gaps else "clean") + "; ".join(gaps))

@@ -128,6 +128,24 @@ class ParseTests(Tmp):
                 "| # | Lesson |\n|---|---|\n| P1 | Quote globs. |\n")
         self.assertEqual([e.text for e in lc.parse_lessons(self.write("T.md", text))], ["Quote globs."])
 
+    def test_lines_that_look_like_lessons_but_do_not_parse_are_unparsed(self) -> None:
+        """Verifier N6: tables without leading pipes, indented tables, a row with no leading pipe."""
+        cases = {
+            "nopipe.md": "Lesson | Source | Prevents\n--- | --- | ---\nQuote every glob. | app | x\n",
+            "indented.md": "  | # | Lesson |\n  |---|---|\n  | P1 | Quote every glob. |\n",
+            "row.md": "| # | Lesson | Source |\n|---|---|---|\nP2 | Quote every glob. | app\n",
+            "plus.md": "+ Quote every glob in zsh.\n",
+        }
+        for name, text in cases.items():
+            entries, unparsed, _ = lc.parse_file(self.write(name, text))
+            self.assertEqual(entries, [], name)
+            self.assertGreater(len(unparsed), 0, name)
+
+    def test_all_rows_skip_marked_counts_skipped(self) -> None:
+        text = "| # | Lesson |\n|---|---|\n| P1 | Ours only. <!-- dev-brain:skip project-only --> |\n"
+        entries, unparsed, skipped = lc.parse_file(self.write("S.md", text))
+        self.assertEqual((entries, unparsed, skipped), ([], [], 1))
+
     def test_skip_marker(self) -> None:
         text = "- Keep me.\n- Project only. <!-- dev-brain:skip project-only -->\n"
         self.assertEqual([e.text for e in lc.parse_lessons(self.write("S.md", text))], ["Keep me."])
@@ -418,6 +436,63 @@ class ShapeTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.refused(text, cls)
 
+    def test_verifier_round_inputs_are_refused(self) -> None:
+        """Every must-refuse input of the verifier round (N1 to N5, the version-word bypass, the cheap ones)."""
+        pw = "Tr0ub" + "4dor&3"
+        cases = [
+            # N1: a secret word inside an identifier
+            f"Set DB_PASSWORD={pw} in staging.", f"Use db_password: {pw} there.", "Set API_TOKEN=abc123def456 once.",
+            "Set GITHUB_TOKEN=abc123def456 once.", "Set STRIPE_API_KEY=abc123def456 once.",
+            "Never set DB_PASSWORD=hunter2 in the workflow env",
+            # N2: a public URL hides nothing in its path or query
+            "See https://github.com/x?u=10.2.3.4 first.", "See https://github.com/x/123456789012 first.",
+            "See https://docs.github.com/?h=" + "9f8e7d6c5b4a3928" + "1706f5e4d3c2b1a0 first.",
+            "See https://github.com/x?mail=jsmith" + "@acme.com first.", "See https://github.com/redirect?to=acme.com/secret first.",
+            # N3: hostnames
+            "Grafana.acme.com is down.", "ACME.COM is the domain.", "db_01.acme.com answers.", "acme_corp.internal answers.",
+            "The zone .acme.internal answers.", "Check _dmarc.acme.com records.", "Use grafana.acme.com-prod now.",
+            "Call db01.acme.internal() first.", "billing.acme.pl answers.", "db.acme.rs answers.", "api.acme.cc answers.",
+            "portal.acme.sh answers.", "www.acme.md answers.", "x.acme.zip answers.", "acme.io is ours.", "acme.ai is ours.",
+            "acme.dev is ours.", "acme.co is ours.", "acme.app is ours.", "acme.xyz is ours.", "the host build.local is ours.",
+            # N4: a mention before a period
+            "cc @torvalds.", "ping @jsmith. Thanks",
+            # N5: separators, vendor prefixes, IPv6
+            "The account is 1234-5678-9012.", "Key AK" + "IA-Y34F-ZKBO-KMUT-VV7A leaked.",
+            "Key 9f8e7d6c-5b4a3928-1706f5e4-d3c2b1a0 leaked.", "Token xa" + "pp-1-A0123456789-1234567890-abcdef leaked.",
+            "Key S" + "G.abcdefghijklmnop.qrstuvwxyz0123456789ABCDEFG leaked.", "Token h" + "f_AbCdEfGhIjKlMnOpQrStUvWxYz leaked.",
+            "Token gl" + "pat-AbCdEfGhIjKlMnOpQrSt leaked.", "Token np" + "m_AbCdEfGhIjKlMnOpQrStUvWx leaked.",
+            "Token ya" + "29.AbCdEfGhIjKlMnOpQrStUvWx leaked.", "DNS at fd00::53 only.", "Bind fe80::1 only.",
+            # version-word bypass
+            "release 34.117.59.81 is the bastion", "version: 10.20.30.40", "v1.2.3.4 or version 34.117.59.81",
+            # cheap refusals
+            "The role arn:aws:iam::123:role/deploy runs it.", "Logs are in C:\\Users\\jdoe\\AppData today.",
+            "The share \\\\fileserver\\drop holds it.", "Run it from /Users/jdoe/src/app daily.",
+            "Run it from /home/jdoe/src/app daily.", "See acme-corp/billing#42 for it.",
+            "Send Authorization: Basic " + "dXNlcjpwYXNzd29yZA== with it.",
+        ]
+        for text in cases:
+            with self.subTest(text=text):
+                self.refused(text)
+
+    def test_every_class_is_reported(self) -> None:
+        rc, out = self.shape("Fixes #3 and cc @torvalds.")
+        self.assertEqual(rc, 1)
+        self.assertEqual(out.count("REFUSED public side effect"), 2, out)
+
+    def test_verifier_round_must_accept(self) -> None:
+        for text in ["Set `GH_TOKEN: ${{ github.token }}` in the step env.", "Write `token: <redacted>` in the doc.",
+                     "Pass `password: $DB_PASSWORD` from the secret store.", "A fixture `api_key = xxx` is fine.",
+                     "Mask it as `secret: ***` in logs.", "Write `token: ...` in examples.", "The input `token: required` stays.",
+                     "Set `persist-credentials: false` on checkout.", "Bump to version 10.0.0.1 after the release.",
+                     "Pin `uv@0.5.1` and `actions/checkout@v4`.", "Call `logger.info` and `request.app`; socket.io is a library.",
+                     "Read `os.path.join`, `html.escape`, `user.name`, `core.quotepath`, `next.config.ts`, `index.d.ts`.",
+                     "Run `wait-green.sh`, `plan-lint-ci.sh` and `vite.config.ts` in CI.",
+                     "See https://docs.github.com/en/actions/security-guides for the rule.",
+                     "Read https://github.com/grace188031/dev-brain/blob/main/README.md first."]:
+            with self.subTest(text=text):
+                rc, out = self.shape(text)
+                self.assertEqual(rc, 0, f"{text}: {out}")
+
     def test_hex_next_to_commit_sha_or_pin_stays_allowed(self) -> None:
         for text in ["Pin commit 0123456789abcdef0123456789abcdef01234567 and nothing else.",
                      "The pin 0123456789abcdef0123456789abcdef01234567 is a release."]:
@@ -507,8 +582,8 @@ class SweepTests(Tmp):
     def test_counts_per_file(self) -> None:
         proj = self.write("plan_sync/LESSONS.md", "- Document before implementing: the story doc lands before any code.\n")
         rc, out, data = self.sweep("--project-lessons", str(proj), str(self.dir / "typo.md"))
-        self.assertEqual(data["files"], [{"path": str(proj), "exists": True, "lessons": 1},
-                                         {"path": str(self.dir / "typo.md"), "exists": False, "lessons": 0}])
+        self.assertEqual(data["files"], [{"path": str(proj), "exists": True, "lessons": 1, "skipped": 0},
+                                         {"path": str(self.dir / "typo.md"), "exists": False, "lessons": 0, "skipped": 0}])
 
     def test_date_first_column_is_read_as_the_lesson_column(self) -> None:
         proj = self.write("plan_sync/LESSONS.md", "| Date | Lesson | Source |\n|---|---|---|\n"
@@ -527,6 +602,14 @@ class SweepTests(Tmp):
         self.assertEqual(data["missed"][0]["refused"], ["hostname"])
         self.assertIn("not promotable as written: hostname", out)
         self.assertNotIn("/dev-brain:promote-lesson " + str(proj), out)
+
+    def test_unparsed_and_skipped_are_reported(self) -> None:
+        proj = self.write("plan_sync/LESSONS.md", "| # | Lesson |\n|---|---|\nP2 | Quote every glob. \n")
+        rc, out, data = self.sweep("--project-lessons", str(proj))
+        self.assertEqual((rc, len(data["unparsed"]), data["files"][0]["lessons"]), (0, 1, 0), out)
+        skip = self.write("plan_sync/SKIP.md", "- Ours only. <!-- dev-brain:skip project-only -->\n")
+        rc, out, data = self.sweep("--project-lessons", str(skip))
+        self.assertEqual(data["files"], [{"path": str(skip), "exists": True, "lessons": 0, "skipped": 1}])
 
     def test_unclosed_fence_is_a_parse_error(self) -> None:
         proj = self.write("plan_sync/LESSONS.md", "```\nexample\n| P1 | A lesson. | a | b |\n")
@@ -637,11 +720,32 @@ class AddedLinesTests(Tmp):
         diff = ("--- a/plan_sync/LESSONS.md\n+++ b/plan_sync/LESSONS.md\n@@ -5 +5,2 @@\n"
                 "-| P2 | Old row. | a | b |\n\\ No newline at end of file\n+| P2 | Old row. | a | b |\n+| P3 | New row. | a | b |\n")
         got = json.loads(run("added-lines", "--diff-file", str(self.write("pr.diff", diff))).stdout)
-        self.assertEqual([(g["line"], g["text"]) for g in got], [(5, "Old row."), (6, "New row.")])
+        self.assertEqual([(g["line"], g["text"]) for g in got], [(6, "New row.")])   # verifier A3
         diff2 = ("--- a/plan_sync/LESSONS.md\n+++ b/plan_sync/LESSONS.md\n@@ -5 +5 @@\n"
                  " | P2 | Old row. | a | b |\n\\ No newline at end of file\n+| P3 | New row. | a | b |\n")
         got = json.loads(run("added-lines", "--diff-file", str(self.write("p2.diff", diff2))).stdout)
         self.assertEqual([(g["line"], g["text"]) for g in got], [(6, "New row.")])
+
+    def test_real_git_diff_with_no_trailing_newline(self) -> None:
+        """Verifier A3: git emits -old / \\ No newline / +old / +new; only the new row is added."""
+        head = "| # | Lesson | Source | What prevents it now |\n|---|---|---|---|\n| P1 | First row. | a | b |\n"
+        old = self.write("old/LESSONS.md", head + "| P2 | Old last row without trailing newline | a | b |")
+        new = self.write("new/LESSONS.md", head + "| P2 | Old last row without trailing newline | a | b |\n"
+                         "| P3 | A new row appended by the PR. | a | b |\n")
+        r = subprocess.run(["git", "diff", "--no-index", "-U0", "--no-color", str(old), str(new)],
+                           capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("No newline at end of file", r.stdout)
+        d = self.write("real.diff", r.stdout)
+        for extra in ([], ["--file", str(new)]):
+            got = json.loads(run("added-lines", "--diff-file", str(d), *extra).stdout)
+            self.assertEqual([(g["line"], g["text"]) for g in got], [(5, "A new row appended by the PR.")], extra)
+
+    def test_a_moved_line_is_not_added(self) -> None:
+        diff = ("--- a/L.md\n+++ b/L.md\n@@ -3 +2,0 @@\n-- Quote every glob.\n@@ -8,0 +8,2 @@\n"
+                "+- Quote every glob.\n+- A genuinely new lesson.\n")
+        got = json.loads(run("added-lines", "--diff-file", str(self.write("mv.diff", diff))).stdout)
+        self.assertEqual([g["text"] for g in got], ["A genuinely new lesson."])
 
     def test_lesson_text_comes_from_the_merged_file(self) -> None:
         merged = self.write("LESSONS.md", "| Date | Lesson |\n|---|---|\n| 2026-12-01 | Quote every glob. |\n")
