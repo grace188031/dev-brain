@@ -19,6 +19,7 @@ Knobs:
                           written yet (a branch not in the state's `put_branches`)
                           lists <name> in `required_status_checks.contexts` only,
                           not in `checks`
+  STUB_EMPTY_PROTECTION=<branch>  a GET of that branch's protection exits 0 with an empty body
 The stored protection is returned as stored, so a test can seed stricter settings
 (review counts, code owners, restrictions, signatures, ...) for a GET to read.
 Like the real API, a GET carries both `required_status_checks.checks` and
@@ -177,6 +178,8 @@ if parts[0] == "branches":
         sys.exit(0)
     if b not in st["protection"]:
         http_error(404, "Branch not protected")
+    if os.environ.get("STUB_EMPTY_PROTECTION") == b:
+        sys.exit(0)  # exit 0 with an empty body
     p = json.loads(json.dumps(st["protection"][b]))
     rsc = p.get("required_status_checks")
     if isinstance(rsc, dict):
