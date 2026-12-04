@@ -789,7 +789,7 @@ the lesson reaches this repo only through a later pin bump.
    sends one by hand.
 4. **For each line**, run the `/dev-brain:promote-lesson` flow
    (`${CLAUDE_PLUGIN_ROOT}/commands/promote-lesson.md`) in its automatic form,
-   `--from-pr {pr-number} plan_sync/LESSONS.md:<line>`: shape check, duplicate check against
+   `--from-pr {pr-number} plan_sync/LESSONS.md:<line>`: shape and secret scan, duplicate check against
    dev-brain's current `main` and its open lesson PRs, append, optional draft check, the publish
    confirmation (the user's yes for that one line), PR. Keep its result line. With no user to
    ask, nothing is published: the result is `not promoted: awaiting the user's confirmation`.

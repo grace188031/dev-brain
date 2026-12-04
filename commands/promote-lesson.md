@@ -15,9 +15,13 @@ file is `plan_sync/LESSONS.md` (`/dev-brain:save` Step 4d). The mechanical decis
 `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py` (its docstring is the contract); never
 redo one of them by eye.
 
-**Shape is a filter, not a guarantee.** `lessons_check.py shape` is a best-effort pattern filter
-that refuses too much rather than too little. Known passes rely on your read in step 2 and on the
-user, who reviews and merges every lesson PR: another organisation's repository named inside a
+**Shape is a filter, not a guarantee.** `lessons_check.py scan` runs `shape`, a best-effort pattern
+filter that refuses too much rather than too little, and, when gitleaks 8.19.0 or later is
+installed, gitleaks' default rules over the same text (on stdin, with the plugin's own config,
+never this repo's allow-list). Without gitleaks the scan is shape alone, and its last line says
+so: `gitleaks: not available (shape only)`. Neither is a guarantee. Known passes rely on your
+read in step 2 and on the user, who confirms everything that leaves (step 9): another
+organisation's repository named inside a
 public URL, a single-label or `name:port` host (`db-prod-01`, `postgres-primary:5432`), a
 two-label internal name on no known TLD (`payments.billing`), a bucket or project name, a phone or
 card number, a person's or customer's name, and any private fact written as plain words.
@@ -61,15 +65,15 @@ Never leave one empty: with an empty path, `cd ""` and `git -C ""` act on THIS c
    the Write tool to `<S>/lesson.txt`: the lesson travels in files from here on, because the guard
    hooks read a command's text and a lesson that mentions a command (`.env`, `gh pr merge`) can
    trip them.
-2. **Shape: refuse what is not template-grade by shape, not by merit.**
+2. **Shape and secret scan: refuse what is not template-grade by shape, not by merit.**
    ```bash
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py shape --text-file <S>/lesson.txt
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/lesson.txt
    ```
-   Exit 1 is a refusal: stop and print its `REFUSED <class>` lines (a hostname, URL or IP
+   Exit 1 is a refusal: stop and print its `REFUSED <file>: <class>` lines (a hostname, URL or IP
    address, an account or org id or cloud ARN, a connection string, an email address, a
    secret-looking token, a private path, an `owner/repo#n` issue reference, a public side effect
-   such as `Fixes #3` or an `@mention`, the skip marker; the script never
-   echoes a secret in full, and neither do you). Exit 2 is a stop too. Then read the line
+   such as `Fixes #3` or an `@mention`, the skip marker, or `gitleaks: <rule id>`; the script
+   never echoes a secret in full, and neither do you). Exit 2 is a stop too. Then read the line
    yourself for what a pattern cannot see (the known passes above): user or learner data, a
    private resource named without a URL or inside a public one, a phone or card number, a name;
    refuse the same way. A project file path is fine (it becomes provenance).
@@ -199,8 +203,8 @@ Never leave one empty: with an empty path, `cd ""` and `git -C ""` act on THIS c
    ```bash
    <CHECK> && git -C <D> add skills/lessons/LESSONS.md checks/drafts/      # checks/drafts/ only when step 7 wrote a file
    ```
-   Then everything that leaves passes `shape` at this last moment, or the call exits 1 and the
-   flow stops here (nothing is committed; report `not promoted: shape refused <file>: <class>`
+   Then everything that leaves passes the scan at this last moment, or the call exits 1 and the
+   flow stops here (nothing is committed; report `not promoted: scan refused <file>: <class>`
    and clean up). That includes the row as staged: the lesson cell of every line the staged diff
    adds to `skills/lessons/LESSONS.md` (exactly one row is expected), read back with `added-lines`:
    ```bash
@@ -209,23 +213,23 @@ Never leave one empty: with an empty path, `cd ""` and `git -C ""` act on THIS c
           --path skills/lessons/LESSONS.md --file <D>/skills/lessons/LESSONS.md > <S>/rows.json \
      && python3 -c "import json, sys; r = json.load(open(sys.argv[1])); assert len(r) == 1, r; open(sys.argv[2], 'w').write(r[0]['text'])" <S>/rows.json <S>/row.txt
    ```
+   One call over every file (shape on each, and gitleaks on each when it is installed):
    ```bash
-   rc=0; for f in <S>/row.txt <S>/lesson.txt <S>/commit.txt <S>/body.md <S>/prevents.txt <S>/origin.txt <S>/branch.txt $(git -C <D> diff --cached --name-only -- checks/drafts/ | sed 's#^#<D>/#'); do
-     python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py shape --text-file "$f" || { echo "REFUSED in $f"; rc=1; }
-   done; [ "$rc" -eq 0 ]
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/row.txt <S>/lesson.txt <S>/commit.txt <S>/body.md <S>/prevents.txt <S>/origin.txt <S>/branch.txt $(git -C <D> diff --cached --name-only -- checks/drafts/ | sed 's#^#<D>/#')
    ```
    **Publish confirmation (every form): nothing is committed or pushed before the user says yes to this one lesson.**
    The lesson PR is public the moment it opens, and `shape` is a pattern filter, not a
-   guarantee, so a person reads what leaves first. Only after the shape call exited 0, show the
+   guarantee, so a person reads what leaves first. Only after the scan call exited 0, show the
    user everything that leaves, verbatim and in this order: the target (`<owner>/<repo>`,
    public) and the branch name (`<S>/branch.txt`); the lesson line (`<S>/lesson.txt`); the origin
    string (`<S>/origin.txt`); the preventing rule (`<S>/prevents.txt`); the commit message
    (`<S>/commit.txt`); the whole PR body (`<S>/body.md`); the full content of every staged file
-   under `checks/drafts/`, each under its path; and `shape: OK (a pattern filter, not a
-   guarantee)`. Print the files themselves (one Bash call that prints each with its name), never
-   a summary of them: what the user reads is exactly what the shape call checked and what the
-   commit and the PR will carry. If any of those files changes after the yes, the yes is void:
-   run the shape call and ask again. Then ask once:
+   under `checks/drafts/`, each under its path; and the scan call's last line, verbatim
+   (`shape: OK; gitleaks: clean`, or `shape: OK; gitleaks: not available (shape only): <reason>`),
+   followed by "(a pattern filter, not a guarantee)". Print the files themselves (one Bash call
+   that prints each with its name), never a summary of them: what the user reads is exactly what
+   the scan call checked and what the commit and the PR will carry. If any of those files changes
+   after the yes, the yes is void: run the scan call and ask again. Then ask once:
    "Publish this lesson to <owner>/<repo> (public) as a PR?" and wait.
    - Go on only when the user answers yes in this session, for this lesson. A yes covers this
      one line: it is never carried to the next line, the next save or another session, and
@@ -236,7 +240,7 @@ Never leave one empty: with an empty path, `cd ""` and `git -C ""` act on THIS c
    - No user to ask (`/dev-brain:autopilot`, a headless or scheduled run): do not publish;
      stop with `not promoted: awaiting the user's confirmation` and clean up. The weekly sweep
      lists the line, and `/dev-brain:promote-lesson <path:line>` sends it with a person present.
-   A duplicate, a shape refusal or any earlier stop asks nothing: there is nothing to publish.
+   A duplicate, a scan refusal or any earlier stop asks nothing: there is nothing to publish.
    Only after that yes:
    ```bash
    <CHECK> && git -C <D> commit -q -F <S>/commit.txt

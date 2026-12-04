@@ -519,6 +519,16 @@ conf0=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -
 if [ -n "$commit" ] && [ -n "$conf0" ] && [ "$conf0" -lt "$commit" ]; then ok "the publish confirmation precedes the commit"; else bad "the publish confirmation precedes the commit (conf=$conf0 commit=$commit)"; fi
 present 'asks the user exactly once per lesson, right before' "$SAVE"
 absent_in 'It runs without asking' "$SAVE"
+# v0.1.7: gitleaks behind shape. Both checks run as `scan` (step 2 and one call over every file
+# in step 9), and the confirmation shows the scan's own last line, so the user knows when gitleaks
+# did not run.
+present 'lessons_check.py scan --text-file <S>/lesson.txt' "$PROMOTE"
+present 'lessons_check.py scan --text-file <S>/row.txt <S>/lesson.txt <S>/commit.txt <S>/body.md <S>/prevents.txt <S>/origin.txt <S>/branch.txt' "$PROMOTE"
+absent_in 'lessons_check.py shape --text-file' "$PROMOTE"
+present "and the scan call's last line, verbatim" "$PROMOTE"
+present '(`shape: OK; gitleaks: clean`, or `shape: OK; gitleaks: not available (shape only): <reason>`),' "$PROMOTE"
+present 'followed by "(a pattern filter, not a guarantee)"' "$PROMOTE"
+present 'never this repo'"'"'s allow-list' "$PROMOTE"
 present "it never publishes unattended: the lesson PR needs the user's yes"
 # the confirmation text comes before the commit and the push in the file
 conf=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)

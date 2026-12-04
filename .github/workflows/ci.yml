@@ -4,7 +4,8 @@ name: CI
 # tools' and release scripts' tests plus plan_lint on the fixture consumer, the sync-brain, new-app and
 # template CI-script self-tests, the command pins, the generalisation
 # contract, shellcheck and the manifest checks. No secret and no token: every
-# job reads only its own checkout.
+# job reads only its own checkout (the Python tools job also downloads the
+# pinned, sha256-verified gitleaks release, with no credential).
 on:
   pull_request:
   push:
@@ -39,6 +40,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The real-scanner case of lessons_check.py `scan` (RealGitleaksTests) runs only with
+      # gitleaks on PATH; without it the test skips. The pin is the consumers' Secrets Scan one
+      # (template/.github/workflows/secrets-scan.yml): the version and this digest move together,
+      # never one without the other, and a failed download or digest check stops the job.
+      - name: Install gitleaks (pinned, sha256-verified)
+        env:
+          GITLEAKS_VERSION: 8.24.3
+          GITLEAKS_SHA256: 9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c
+        run: |
+          set -euo pipefail
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks-bin"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+          echo "$RUNNER_TEMP/gitleaks-bin" >> "$GITHUB_PATH"
       - name: Unit tests (stdlib)
         run: |
           set -uo pipefail
