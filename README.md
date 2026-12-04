@@ -354,6 +354,12 @@ commands for the rest from that state:
    create --template` fails, so the script stops and prints the fix: the template's Settings ->
    General -> tick "Template repository", or `gh repo edit <template> --template`. It never
    changes the flag itself.
+   Later, on the new clone's committed `.claude/settings.json`, it (like `update-plugin.sh`)
+   checks every `enabledPlugins` entry: each key must be a plain `<plugin>@<marketplace>` and
+   each value the JSON boolean `true` or `false` (a string such as `"true"` stops the run), and
+   exactly one plugin must be enabled from the pinned dev-brain marketplace; a plugin of another
+   marketplace that is neither declared under `extraKnownMarketplaces` nor built into Claude
+   Code only prints a warning naming its key.
 1. `gh repo create <owner>/<new-app> --private --template <template> --clone`. A repository made
    from a template can be empty for a few seconds; the script fetches again (10 tries, 3 seconds
    apart) and stops if the clone still has no commit (the recovery is `git -C <clone> pull`).
@@ -600,7 +606,7 @@ python3 -m unittest discover -s scripts/release/tests
 python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer      # TOTAL 0
 for t in scripts/ci/tests/*.sh template/.github/scripts/test-*.sh template/.github/scripts/tests/*.sh; do bash "$t"; done
 BRAIN_GUARD_SETTINGS=template/.claude/settings.example.json bash template/.claude/scripts/tests/test-brain-guard.sh
-shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
+shellcheck -x -P SCRIPTDIR hooks/*.sh hooks/lib/*.sh hooks/tests/*.sh scripts/*.sh scripts/lib/*.sh scripts/ci/*.sh scripts/ci/tests/*.sh template/.github/scripts/*.sh template/.github/scripts/tests/*.sh template/.claude/scripts/*.sh template/.claude/scripts/tests/*.sh
 bash template/.github/scripts/lint-shell.sh      # no pipe into a quiet grep under pipefail, no gh api || true
 python3 -m venv /tmp/zz && /tmp/zz/bin/pip install --require-hashes --only-binary :all: -r .github/requirements-ci.txt
 /tmp/zz/bin/zizmor --offline .github/workflows template/.github/workflows        # no findings, exit 0

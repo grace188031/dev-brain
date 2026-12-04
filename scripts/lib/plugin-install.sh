@@ -35,7 +35,10 @@ PI_NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]*$'
 PI_PLUG_RE='^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*$'
 PI_HEX_RE='^[0-9a-f]{40}$'
 # Marketplaces built into Claude Code: their plugins need no extraKnownMarketplaces entry.
-PI_BUILTIN_MKTS='["claude-plugins-official"]'
+# `anthropic-plugin-directory` is the built-in entry `claude plugin marketplace list` showed
+# with a clean config on Claude Code 2.1.331; `claude-plugins-official` is kept as the
+# other name in use for Anthropic's own marketplace.
+PI_BUILTIN_MKTS='["anthropic-plugin-directory","claude-plugins-official"]'
 # pi_warn_plugins: one WARNING line per PIN_WARN key (after pi_read_pin); never a value.
 pi_warn_plugins() {
   local w
