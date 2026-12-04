@@ -22,7 +22,7 @@ ROOT=$(cd "$ROOT" && pwd -P)
 guard_load_conf "$ROOT"
 PROBLEMS=0
 problem() { echo "check-conf: $1"; PROBLEMS=$((PROBLEMS + 1)); }
-ere_ok() { printf '' | grep -qE -- "$1" 2>/dev/null; [ $? -ne 2 ]; }
+ere_ok() { grep -qE -- "$1" </dev/null 2>/dev/null; [ $? -ne 2 ]; }
 
 if [ -z "${GUARD_CONF:-}" ]; then
   problem "no .claude/guard.conf in $ROOT (copy the plugin's hooks/guard.conf.example)"
@@ -30,7 +30,7 @@ else
   echo "check-conf: $GUARD_CONF"
   [ -n "$(guard_expected_rows)" ] || problem "GUARD_EXPECTED_ROW is unset: wait-green.sh can never certify a PR"
   dbv=$(guard_conf_get DEV_BRAIN_VERSION '')
-  [ -z "$dbv" ] || printf '%s' "$dbv" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || problem "DEV_BRAIN_VERSION must be x.y.z, the pinned plugin.json version (got '$dbv')"
+  [ -z "$dbv" ] || grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<< "$dbv" || problem "DEV_BRAIN_VERSION must be x.y.z, the pinned plugin.json version (got '$dbv')"
   for v in GUARD_LOCKED_PATHS_ERE GUARD_LOCKED_BASENAMES_ERE GUARD_EXTRA_APPROVAL_PATHS_ERE GUARD_RELEASE_TAG_ERE GUARD_THEIRS_FILES_ERE GUARD_TEST_PATH_ERE GUARD_TEST_FILE_TEXT_ERE GUARD_SCOPE_ALWAYS_ERE; do
     val=${!v}
     [ -z "$val" ] || ere_ok "$val" || problem "$v is not a valid ERE: $val"
@@ -44,7 +44,7 @@ else
     set -f
     for d in ${!v}; do
       n=$(guard_norm_dir "$d")
-      if ! printf '%s' "$n" | grep -qE '^[A-Za-z0-9_.@+-]+(/[A-Za-z0-9_.@+-]+)*$' || printf '/%s/' "$n" | grep -qE '/\.\.?/'; then
+      if ! grep -qE '^[A-Za-z0-9_.@+-]+(/[A-Za-z0-9_.@+-]+)*$' <<< "$n" || grep -qE '/\.\.?/' <<< "/$n/"; then
         problem "$v entry '$d' is not a repo-relative directory (names of letters, digits and _ . - @ +, joined by /; no leading /, no . or .. part, no ERE)"
       fi
     done

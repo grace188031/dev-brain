@@ -33,7 +33,7 @@ check() { # name expected actual
 old_detect() {
   local CHANGED="$1" RE="$2"
   set -o pipefail
-  if printf '%s\n' "$CHANGED" | grep -qE "$RE"; then echo true; else echo false; fi
+  if printf '%s\n' "$CHANGED" | grep -qE "$RE"; then echo true; else echo false; fi # lint-shell: ok the seen-red replay of the SIGPIPE defect; the pipe is the thing under test
 }
 
 # ---- 1. SIGPIPE: >100 KB list, the only match on line 1 -------------------

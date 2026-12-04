@@ -193,7 +193,8 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
   # The consumer-side fail-closed check and its self-test are synced files (user ruling
   # 2026-12-03): created byte-identical, and a differing consumer copy is drift.
   for f in .claude/scripts/brain-guard.sh .claude/scripts/tests/test-brain-guard.sh \
-           .github/scripts/bootstrap.sh .github/scripts/tests/test-bootstrap.sh .github/scripts/tests/stub-gh/gh; do
+           .github/scripts/bootstrap.sh .github/scripts/tests/test-bootstrap.sh .github/scripts/tests/stub-gh/gh \
+           .github/scripts/lint-shell.sh .github/scripts/tests/test-lint-shell.sh; do
     check "the sync creates $f byte-identical to the template" 'cmp -s "$PLUGIN/template/$f" "$R/$f"'
   done
   # The stub gh is executed by test-bootstrap.sh from a temp copy, but the synced file keeps
@@ -219,6 +220,15 @@ if [ -f "$PLUGIN/template/sync-brain.manifest" ]; then
     'grep -q "# mine" "$R/$LCY" && outside_keep "$R/$LCY" | grep -qE "^          bash \.github/scripts/tests/test-bootstrap\.sh \|\| rc=1$"'
   OUT=$(cd "$R" && bash .github/scripts/tests/test-bootstrap.sh 2>&1); RC=$?
   check "the synced test-bootstrap.sh passes from the consumer path" '[ "$RC" -eq 0 ]' "rc=$RC $(printf '%s\n' "$OUT" | tail -1)"
+  for l in "bash \\.github/scripts/tests/test-lint-shell\\.sh \\|\\| rc=1" "bash \\.github/scripts/lint-shell\\.sh \\|\\| rc=1"; do
+    check "locked-core.yml runs '$l' outside any keep block" 'outside_keep "$R/$LCY" | grep -qE "^          $l$"'
+  done
+  OUT=$(cd "$R" && bash .github/scripts/tests/test-lint-shell.sh 2>&1); RC=$?
+  check "the synced test-lint-shell.sh passes from the consumer path" '[ "$RC" -eq 0 ]' "rc=$RC $(printf '%s\n' "$OUT" | tail -1)"
+  # The lint over a consumer whose tracked files are exactly the synced template: no finding.
+  RL="$TMP/real-lint"; cp -R "$R" "$RL" && git -C "$RL" add -A
+  OUT=$(cd "$RL" && bash .github/scripts/lint-shell.sh 2>&1); RC=$?
+  check "the synced lint-shell.sh finds nothing in the synced template's own scripts" '[ "$RC" -eq 0 ]' "rc=$RC $(printf '%s\n' "$OUT" | head -3)"
   T0=$(date +%s)
   (cd "$R" && bash "$SB" >/dev/null 2>&1)
   check "... in under 10 seconds" '[ $(( $(date +%s) - T0 )) -lt 10 ]'
