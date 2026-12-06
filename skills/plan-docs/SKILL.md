@@ -1,9 +1,10 @@
 ---
 name: plan-docs
-description: Rules for editing plan docs, plan.json indexes, the plan templates and the plan tools (plan_lint, plan_migrate, plan_board): schema validation in CI, the generated board, bulk doc migrations, linter and reader pitfalls.
+description: Rules for editing plan docs, plan.json indexes, the plan templates and the plan tools (plan_lint, plan_migrate, plan_board): schema validation in CI, the generated board, bulk doc migrations, linter and reader pitfalls; and Architecture Decision Records under docs/adr/.
 paths:
   - "**/*_plan/**"
   - "plan_sync/**"
+  - "docs/adr/**"
 ---
 When editing plan docs, plan.json, the templates or the plan scripts:
 - `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/plan_lint.py` reads its status vocabularies from the
@@ -53,3 +54,22 @@ When editing plan docs, plan.json, the templates or the plan scripts:
   padded ids; `plan_board.py`'s tag read accepts the legacy vocabulary (`TAG_DONE_BUG`,
   `_unpad`). Any tool comparing a tag to the live plan normalises both sides, and its test builds
   the tag from an old-shape plan.
+
+## Architecture Decision Records
+
+- ADRs live in `docs/adr/`, one file per decision, numbered `NNNN-short-title.md`;
+  `docs/adr/README.md` holds the format and the index (one line per ADR with its status).
+- Header lines: **Status** (Accepted, or Superseded by NNNN), **Date**, **Decided** (who), and
+  **Replaces** (the ADR it supersedes, or none). Then three sections: **Context** (the forces and
+  the options considered), **Decision** (what was chosen, stated as a rule), **Consequences**
+  (what gets easier, what gets harder, what is now ruled out).
+- **An ADR records a decision already in force, never a proposal or a plan.** Open questions
+  and designs under discussion belong in a story or an epic; the ADR is written once the choice
+  is made, in the PR that puts it in force or right after.
+- **An accepted ADR's Decision is never rewritten.** A changed decision gets a new ADR that
+  names the one it replaces in **Replaces**; the old one's Status becomes `Superseded by NNNN`
+  and its body stays as it was, so the history of why still reads. Typos and broken links may
+  be fixed in place.
+- Write one for a choice that is expensive to reverse or that a later reader would otherwise
+  question: a stack or provider choice, an auth scheme, a data-ownership rule. Routine
+  story-level choices stay in the story's Change Log.

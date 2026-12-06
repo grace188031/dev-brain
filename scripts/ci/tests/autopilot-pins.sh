@@ -770,5 +770,28 @@ P2 x.sh:3 non-blocking: wording only
 | 2 | P2 | blocking: a check skipped into a pass | x.sh:3 | Risk | d | f |
 SHAPES
 
+# Architecture Decision Records (plan-docs skill): an ADR records a decision in force, its
+# Decision is never rewritten, and a changed decision gets a new ADR that supersedes the old one.
+PLAN_DOCS=$PLUGIN/skills/plan-docs/SKILL.md
+present '## Architecture Decision Records' "$PLAN_DOCS"
+present '"docs/adr/**"' "$PLAN_DOCS"
+present 'An ADR records a decision already in force, never a proposal or a plan' "$PLAN_DOCS"
+present 'An accepted ADR'"'"'s Decision is never rewritten' "$PLAN_DOCS"
+present 'Superseded by NNNN' "$PLAN_DOCS"
+# The parallel-worktree workflow: a reference file beside the ci skill, linked from it in one line.
+WORKTREES=$PLUGIN/skills/ci/WORKTREES.md
+CI_SKILL=$PLUGIN/skills/ci/SKILL.md
+present '${CLAUDE_PLUGIN_ROOT}/skills/ci/WORKTREES.md' "$CI_SKILL"
+if [ -f "$WORKTREES" ]; then
+  present '# Parallel stories in git worktrees' "$WORKTREES"
+  present 'never stash in a worktree' "$WORKTREES"
+  present 'never `--theirs`' "$WORKTREES"
+  present 'a refused `git worktree remove` means work is still in the tree' "$WORKTREES"
+  n=$(grep -nE '(^|[^:[:alnum:]])/(start|save|autoloop|find-next|screenshot)([^[:alnum:]_-]|$)' "$WORKTREES" || true)
+  if [ -z "$n" ]; then ok "WORKTREES.md names every command with its dev-brain: prefix"; else bad "WORKTREES.md bare command: $n"; fi
+else
+  bad "missing skills/ci/WORKTREES.md"
+fi
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
