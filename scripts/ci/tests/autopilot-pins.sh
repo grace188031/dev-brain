@@ -793,5 +793,32 @@ else
   bad "missing skills/ci/WORKTREES.md"
 fi
 
+# Architecture doc starters (arch-docs skill): one starter per plan_sync doc, copied by a project
+# before its first feature story. The generated-block markers are read from the generators
+# themselves, so a renamed marker in a generator fails here until the starter follows it.
+ARCH=$PLUGIN/skills/arch-docs
+for d in ARCHITECTURE FLOWCHART DATABASE API_CONTRACT SECURITY LOGGING_CONTRACT; do
+  if [ -f "$ARCH/${d}_TEMPLATE.md" ]; then ok "arch-docs starter ${d}_TEMPLATE.md exists"; else bad "missing skills/arch-docs/${d}_TEMPLATE.md"; fi
+done
+for pair in "prisma_to_mermaid.py:DATABASE" "openapi_to_table.py:API_CONTRACT"; do
+  gen=$PLUGIN/scripts/docs/${pair%%:*}; starter=$ARCH/${pair#*:}_TEMPLATE.md
+  markers=$(grep -oE '<!-- generated:[a-z]+:(start|end) -->' "$gen" | sort -u)
+  if [ -z "$markers" ]; then bad "no generated-block marker found in ${pair%%:*}"; continue; fi
+  while IFS= read -r m; do
+    if [ -f "$starter" ] && [ "$(grep -cF -- "$m" "$starter")" -eq 1 ]; then ok "$(basename "$starter") has $m once"
+    else bad "$(basename "$starter") lacks $m (or has it twice; from ${pair%%:*})"; fi
+  done <<< "$markers"
+done
+present 'Written by the generator, never by hand.' "$ARCH/DATABASE_TEMPLATE.md"
+present 'Written by the generator, never by hand.' "$ARCH/API_CONTRACT_TEMPLATE.md"
+ARCH_SKILL=$ARCH/SKILL.md
+present 'name: arch-docs' "$ARCH_SKILL"
+present 'exists before the first feature story' "$ARCH_SKILL"
+present 'Generated blocks are never hand-edited' "$ARCH_SKILL"
+present 'no second copy in a component plan folder, and no separate API types doc' "$ARCH_SKILL"
+present '"plan_sync/ARCHITECTURE.md"' "$ARCH_SKILL"
+# start.md's missing-doc warning names the starter to copy.
+present 'Create plan_sync/<DOC>.md before the first feature story, from ${CLAUDE_PLUGIN_ROOT}/skills/arch-docs/<DOC>_TEMPLATE.md.`' "$START"
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

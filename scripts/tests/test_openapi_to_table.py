@@ -113,6 +113,25 @@ class GenerateTests(unittest.TestCase):
         self.assertNotIn("scripts/docs/", block)
 
 
+class StarterTests(unittest.TestCase):
+    """The arch-docs skill's API_CONTRACT starter carries markers this generator accepts."""
+
+    STARTER = PLUGIN / "skills" / "arch-docs" / "API_CONTRACT_TEMPLATE.md"
+
+    def test_generator_fills_the_starter_and_keeps_the_rest(self):
+        starter = self.STARTER.read_text(encoding="utf-8")
+        new = gen.generate(starter, ROWS)
+        start, end = gen._span(new)
+        self.assertIn("| `GET` | `/health` |", new[start:end])
+        self.assertEqual(new[: new.index(gen.START)], starter[: starter.index(gen.START)])
+        self.assertEqual(new[new.index(gen.END):], starter[starter.index(gen.END):])
+
+    def test_empty_starter_block_fails_the_offline_check_until_generated(self):
+        # Why the skill says to run the generator before setting generators.apiDir: CI's
+        # --offline-check needs the block's digest, which only the generator writes.
+        self.assertTrue(gen.offline_problems(self.STARTER.read_text(encoding="utf-8")))
+
+
 class OfflineCheckTests(unittest.TestCase):
     def write(self, text):
         path = Path(tempfile.mkdtemp()) / "API.md"
