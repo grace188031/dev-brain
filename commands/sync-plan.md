@@ -28,7 +28,6 @@ Read the following files in parallel (all are needed for every check):
 - `plan_sync/ARCHITECTURE.md` — System architecture (the data-model and API sections; for example sections 5, 6, 10, 11)
 
 **Frontend type files:**
-- `<frontend plan dir>/API_TYPES.md` (the directory of the frontend plan.json listed in `plan_sync/board.config.json` `plans`) — TypeScript interface documentation
 - Glob under the frontend component's directory (`GUARD_STOP_<name>_DIR`) for the actual TypeScript type files (for example `**/api.types.ts`, `types/enums.ts` or `lib/api.types.ts`)
 
 **Backend API files:**
@@ -115,11 +114,10 @@ Report as:
 Launch an **Explore subagent** for this check (can run in parallel with Steps 2-4).
 
 **Prompt:**
-"Compare the frontend TypeScript type definitions against the API contract.
+"Compare the API response schemas in the API contract directly against the actual frontend TypeScript type files.
 
 Sources:
-- `<frontend plan dir>/API_TYPES.md` — Documented TypeScript interfaces
-- The frontend component's runtime type file (for example `lib/api.types.ts`, or the equivalent actual .ts file) — Runtime type definitions
+- The actual TypeScript type files found in Step 1 (pass their paths in this prompt; for example `lib/api.types.ts`, or the equivalent actual .ts files) — Runtime type definitions
 - `plan_sync/API_CONTRACT.md` (the endpoint, error and response-schema sections) — API response schemas
 
 For each API response type documented in API_CONTRACT.md:
@@ -287,7 +285,7 @@ Priority 2: WARNING Issues (Documentation & Consistency)
 RECOMMENDED WORKFLOW
 ────────────────────
   1. Fix all CRITICAL issues first (schema mismatches, missing fields)
-  2. Update documentation (DATABASE.md, API_CONTRACT.md, API_TYPES.md)
+  2. Update documentation (DATABASE.md, API_CONTRACT.md)
   3. Update frontend types to match backend
   4. Run `/dev-brain:audit` to verify no broken references
   5. Run `/dev-brain:save` to commit fixes

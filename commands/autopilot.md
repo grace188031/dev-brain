@@ -433,7 +433,7 @@ Read these docs for implementation context:
 - Root CLAUDE.md
 - {component}/CLAUDE.md (if exists)
 - the plugin's path-scoped skills (`${CLAUDE_PLUGIN_ROOT}/skills/*/SKILL.md`, each with a `paths:` frontmatter) and the project's `.claude/rules/*.md` whose `paths:` globs match a file this task will touch (path rules do not load by themselves in a worktree; story-58-15c), plus the always-loaded `merge-gates.md` and `consoles.md`
-- The component's own docs as the project provides them (for example a `docs/tech_stack.md`, a design-token guide, an `API_TYPES.md` in the plan dir, a component `README.md`, a domain doc)
+- The component's own docs as the project provides them (for example a `docs/tech_stack.md`, a design-token guide, a component `README.md`, a domain doc)
 - plan_sync/ARCHITECTURE.md, plan_sync/API_CONTRACT.md (relevant sections)
 
 ### Step 3: Check for related bugs

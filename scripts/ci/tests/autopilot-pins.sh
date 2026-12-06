@@ -473,6 +473,19 @@ else bad "branch switch and push in one block (the guard denies the whole call o
 START=$PLUGIN/commands/start.md
 present 'Push in a separate Bash call' "$START"
 present 'the guard hook judges the branch checked out when a call starts' "$START"
+# A new app may have no architecture docs yet: start.md checks which selected docs are tracked,
+# warns per missing doc (a WARNING, never a CONFLICT), and skips the Explore subagent when none exists.
+present 'git ls-files --error-unmatch -- <path>' "$START"
+present '[WARNING]  plan_sync/<DOC>.md is missing — this story'"'"'s <routes|models|flows|architecture> cannot be checked against it' "$START"
+present 'Architecture pre-check skipped: no architecture doc exists yet' "$START"
+present 'never infer the content of a doc you were not given' "$START"
+# API_TYPES.md is retired (it duplicated the real type file and went stale in the origin project):
+# no command, skill or agent names it, and sync-plan.md reads the actual type files instead.
+n=$(cd "$PLUGIN" && grep -rlF -- 'API_TYPES' commands skills agents | paste -sd' ' -)
+if [ -z "$n" ]; then ok "API_TYPES.md named by no command, skill or agent"; else bad "API_TYPES.md still named in: $n"; fi
+SYNC_PLAN=$PLUGIN/commands/sync-plan.md
+present 'for the actual TypeScript type files' "$SYNC_PLAN"
+present 'The actual TypeScript type files found in Step 1' "$SYNC_PLAN"
 
 # app-template PR #2 (v0.1.6 F3): the review loop did not converge (4 rounds: 10, 6, 10, 9 findings,
 # important 2, 1, 1, 0). ONE stop rule, stated once in the synced merge-gates.md and referenced by the

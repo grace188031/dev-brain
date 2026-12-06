@@ -89,7 +89,7 @@ echo "{component}" > .claude/.autoloop-scope
 
 **Component docs (per component, as the project provides them):**
 - root `CLAUDE.md` (always loaded) — non-negotiables and security rules (one policy lineage since story-53-2d)
-- the component's own docs, for example a `docs/tech_stack.md` (stack configuration), a design-token guide (if UI work), an `API_TYPES.md` in the plan dir (typed interfaces for API calls), a component `README.md` (API docs, endpoints) or a domain doc (known gaps of the domain logic)
+- the component's own docs, for example a `docs/tech_stack.md` (stack configuration), a design-token guide (if UI work), a component `README.md` (API docs, endpoints) or a domain doc (known gaps of the domain logic)
 
 **All components (always):**
 - Root `CLAUDE.md` — monorepo overview, shared rules
