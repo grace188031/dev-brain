@@ -953,6 +953,10 @@ dependency, script or code line in a version file counts as a change; else rerun
 `/dev-brain:release-review <N>`);
 and `release_bump.py --check` passes on exactly that head, in a throwaway worktree. Keep the
 `RELEASE_SHA=<sha>` it prints. Then tick the checklist and ask "merge #<N>?".
+In a template repository (`template` in `scripts/release/release.config.json`) it runs no `release_bump.py --check`
+(its components' version files and `CHANGELOG.md` are content its apps inherit): the head may differ from `HEAD_SHA`
+only in the template version file, the template changelog and review records, and the template version must be above
+the newest `<series>-v*` tag on origin with a closed section in the template changelog (`## X.Y.Z (...)`, not Unreleased).
 
 **12f. Promote (user's word, Claude's hands).** On the user's "merge #<N>":
 `bash ${CLAUDE_PLUGIN_ROOT}/scripts/ci/wait-green.sh <N>`; stop and go back to 12e unless the SHA it prints equals
@@ -975,6 +979,11 @@ to that commit on origin. Never move or delete a tag; a wrong tag is answered by
 patch release. A GitHub Release is optional: `gh release create <tag> --verify-tag
 --notes-file <the CHANGELOG section>`, never without `--verify-tag` (gh would create the tag
 itself from the default branch).
+In a template repository it tags only `<series>-vX.Y.Z` from the template version file, never a component, behind a
+ruleset on `refs/tags/<series>-v*`, and refuses unless the API reads the repository as a GitHub template repository.
+`--tag --past` tags a release that was not tagged when it merged: its merge commit must be on `origin/main`'s first-parent history
+(not merely reachable through a side branch), every other gate reads the files at that commit, and a lower version goes
+only between the commits of its neighbouring tags, so tags rise along history; an existing tag is never moved.
 
 **12h. Verify the deploy.**
 - Claude: the post-deploy readiness job (for example `Backend readiness (after deploy)`) on the merge commit is green and the

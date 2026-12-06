@@ -556,6 +556,11 @@ present 'a P2 or P3 line then carries `blocking: <reason>` or `non-blocking: <re
 RR=$PLUGIN/commands/release-review.md
 present 'for every medium finding, `blocking: <reason>` or `non-blocking: <reason>`' "$RR"
 present 'severity medium marked `blocking`, or a medium with no mark' "$RR"
+# release_tag.py template mode and --past (save.md Steps 12e and 12g, release-review.md Step 6).
+present 'In a template repository (`template` in `scripts/release/release.config.json`) it runs no `release_bump.py --check`' "$SAVE"
+present 'tags only `<series>-vX.Y.Z` from the template version file, never a component' "$SAVE"
+present '`--tag --past` tags a release that was not tagged when it merged: its merge commit must be on `origin/main`'"'"'s first-parent history' "$SAVE"
+present 'In a template repository the prep PR bumps the template version file and changelog, not the components' "$RR"
 # save.md Step 9: both review tiers on a code PR, never one in place of the other.
 absent_in 'the security-reviewer agent this session spawned (Step 4b) or' "$SAVE"
 present 'on a code PR both are required and neither replaces the other' "$SAVE"

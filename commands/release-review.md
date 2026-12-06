@@ -209,6 +209,8 @@ Next (you):
 1. Read the record. Rule on any UNVERIFIED row.
 2. The record rides in the release-prep PR (`/dev-brain:save` Step 12d, with the version bump), so it is on staging
    before promotion; `/dev-brain:save` Step 12e checks the release head differs from its HEAD_SHA only in release files.
+   In a template repository the prep PR bumps the template version file and changelog, not the components (their
+   version files and `CHANGELOG.md` are ordinary content there), and those two files are its release files.
 3. HOLD: open the fix PR(s) for the `hold` rows, then rerun /dev-brain:release-review <pr>.
    PROMOTE-OK: continue with `/dev-brain:save` Step 12 (prep PR, pre-merge gate, your "merge #<pr>", tags), then open the
    follow-up PR(s) for the `follow-up` rows; each PR body cites `plan_sync/reviews/release-<pr>.md F<id>` (the record

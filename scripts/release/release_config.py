@@ -30,6 +30,25 @@ scripts/release/release.config.example.json; keys starting with `_` are comments
                     `version =` of [project]), "dunder" (`__version__ = "..."`), "uvlock" (the
                     project's own [[package]] entry in uv.lock; needs `package`).
     package         the package name of a "uvlock" file's own entry.
+  template          OPTIONAL; only in a GitHub template repository (an app created from it removes
+                    it, and release_tag.py refuses it in a repository whose is_template is not
+                    true). An object; with it, release_tag.py is in TEMPLATE MODE: it never tags a
+                    component (the template's components and CHANGELOG are content its apps
+                    inherit; `components` stays required and is validated as above) and never runs
+                    release_bump.py; it tags only the template's own `<series>-vX.Y.Z`. Keys:
+    series          the tag series, matching SAFE_NAME; not a component name, and neither tag
+                    prefix `<series>-v` / `<component>-v` may start the other. Add it to
+                    GUARD_RELEASE_TAG_ERE (for example `(frontend|backend|template)`) and its
+                    `<series>-v*` to `releaseTagPatterns` in plan_sync/board.config.json (the tag
+                    ruleset bootstrap.sh writes).
+    version_file    the template's version file, kind "plain": the whole file is `X.Y.Z` and at
+                    most one trailing newline (anything else is no version). Tracked by git; not
+                    a component version file.
+    changelog       the template's own changelog, for example "TEMPLATE_CHANGELOG.md"; may not
+                    exist yet; not the `changelog` above. A release's section is a `## ` heading
+                    that starts `## X.Y.Z` (then a space, `(` or the line end) or names
+                    `<series>-vX.Y.Z`; one that says Unreleased does not count. No `release #N`
+                    is needed: the release PR's merge commit binds the tag to the release.
   dependabot_files  REQUIRED for dependabot_check. The repo-relative manifests and lockfiles a
                     Dependabot PR may change and still be merged by Claude, for example
                     ["apps/web/package.json", "apps/web/pnpm-lock.yaml"]. Any other path is a
@@ -65,6 +84,9 @@ KINDS = ("json", "pyproject", "dunder", "uvlock")
 EXAMPLE = "the dev-brain plugin's scripts/release/release.config.example.json"
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SAFE_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+
+
+TEMPLATE_KEYS = ("series", "version_file", "changelog")
 
 
 class ConfigError(ValueError):
@@ -146,6 +168,8 @@ def load(root: Path, path: Optional[str] = None, need: Iterable[str] = ("release
                 if f["kind"] == "uvlock" and not (isinstance(f.get("package"), str) and f["package"]):
                     raise ConfigError(f"{where}: `components.{name}.files[{i}].package` is required for kind uvlock "
                                       "(the project's own package name in uv.lock)")
+        if "template" in raw:
+            _template(where, raw)
     if "dependabot" in need:
         files = raw.get("dependabot_files")
         if not isinstance(files, list) or not files or not all(isinstance(p, str) and p for p in files):
@@ -155,12 +179,43 @@ def load(root: Path, path: Optional[str] = None, need: Iterable[str] = ("release
     return raw
 
 
+def _template(where: Path, raw: dict) -> None:
+    """The optional `template` object (a template repository's own tag series)."""
+    tpl = raw["template"]
+    if not isinstance(tpl, dict):
+        raise ConfigError(f"{where}: `template` must be an object with {', '.join(TEMPLATE_KEYS)}")
+    unknown = [k for k in tpl if k not in TEMPLATE_KEYS and not str(k).startswith("_")]
+    if unknown:
+        raise ConfigError(f"{where}: `template` has unknown key(s) {unknown!r}; it takes {', '.join(TEMPLATE_KEYS)}")
+    series = tpl.get("series")
+    if not isinstance(series, str) or not SAFE_NAME.fullmatch(series):
+        raise ConfigError(f"{where}: `template.series` {series!r} must match {SAFE_NAME.pattern} (it names the tag)")
+    for name in raw["components"]:
+        if series == name or f"{series}-v".startswith(f"{name}-v") or f"{name}-v".startswith(f"{series}-v"):
+            raise ConfigError(f"{where}: `template.series` {series!r} collides with component {name!r} "
+                              "(the same name or one tag prefix starts the other)")
+    _relative(where, "template.version_file", tpl.get("version_file"))
+    _relative(where, "template.changelog", tpl.get("changelog"))
+    if tpl["changelog"] == raw["changelog"]:
+        raise ConfigError(f"{where}: `template.changelog` must not be `changelog` ({raw['changelog']}): "
+                          "the components' changelog is content the template's apps inherit")
+    own = {f.get("path") for c in raw["components"].values() for f in c["files"]}
+    if tpl["version_file"] in own or tpl["version_file"] in (raw["changelog"], tpl["changelog"]):
+        raise ConfigError(f"{where}: `template.version_file` {tpl['version_file']!r} must be a file of its own, "
+                          "not a component version file or a changelog")
+
+
 def unsafe_paths(root: Path, config: dict) -> list:
     """The changelog and version-file paths that escape the root, sit under .git, are symlinks,
     or (version files only) are not tracked by git. The config is data: a path in it never
-    reaches outside the consumer's checkout."""
+    reaches outside the consumer's checkout. With `template`, its version file and changelog
+    are checked the same way (the version file tracked, the changelog may be new)."""
     root = Path(root).resolve()
     paths = [config["changelog"]] + [f["path"] for c in config["components"].values() for f in c["files"]]
+    may_be_new = {0}  # the changelog
+    if isinstance(config.get("template"), dict):
+        paths += [config["template"]["version_file"], config["template"]["changelog"]]
+        may_be_new.add(len(paths) - 1)
     out = []
     for p in paths:
         target = root / p
@@ -178,7 +233,7 @@ def unsafe_paths(root: Path, config: dict) -> list:
     if tracked.returncode:
         raise ConfigError(f"git ls-files failed in {root}: {tracked.stderr.strip()}")
     known = set(tracked.stdout.split("\0"))
-    out += [p for p in paths[1:] if p not in known and p not in out]  # the changelog may be new
+    out += [p for i, p in enumerate(paths) if i not in may_be_new and p not in known and p not in out]  # a changelog may be new
     return out
 
 
@@ -241,8 +296,10 @@ def main(argv: Optional[list] = None) -> int:
     except ConfigError as err:
         print(f"release_config: {err}", file=sys.stderr)
         return 2
+    tpl = config.get("template")
     print(f"CONFIG OK: {len(config['components'])} component(s) ({', '.join(config['components'])}), "
-          f"{len(config['dependabot_files'])} Dependabot file(s), release PRs {integration} -> {default}")
+          f"{len(config['dependabot_files'])} Dependabot file(s), release PRs {integration} -> {default}"
+          + (f", template series {tpl['series']}-v* ({tpl['version_file']}, {tpl['changelog']})" if tpl else ""))
     return 0
 
 

@@ -51,7 +51,10 @@ GUARD_DEFAULT_BRANCH=main
 GUARD_INTEGRATION_BRANCH=staging
 # Release tags: the one push allowed from a protected branch; never moved or
 # deleted. ERE on the tag name or refs/tags/<name>. Empty: no tag is a
-# release tag, so nothing is pushed from a protected branch. [empty]
+# release tag, so nothing is pushed from a protected branch. A template
+# repository (release.config.json `template`) adds its own series, for
+# example (frontend|backend|template), and `template-v*` to
+# releaseTagPatterns in plan_sync/board.config.json (the tag ruleset). [empty]
 GUARD_RELEASE_TAG_ERE='^(refs/tags/)?(frontend|backend)-v[0-9A-Za-z._-]*$'
 
 # ── Locked core files ──

@@ -1,5 +1,6 @@
 {
   "_comment": "Copy to <consumer>/scripts/release/release.config.json and edit. Every key is documented in the dev-brain plugin's scripts/release/release_config.py; paths are relative to the consumer's repository root. Branch names come from .claude/guard.conf (GUARD_INTEGRATION_BRANCH, GUARD_DEFAULT_BRANCH).",
+  "_template": "Only in a GitHub template repository, never in an app: a key `template` with {\"series\": \"template\", \"version_file\": \"TEMPLATE_VERSION\", \"changelog\": \"TEMPLATE_CHANGELOG.md\"} makes release_tag.py tag only <series>-vX.Y.Z and no component (release_config.py documents it). An app created from the template removes it.",
   "changelog": "CHANGELOG.md",
   "review_record": "plan_sync/reviews/release-{pr}.md",
   "components": {
