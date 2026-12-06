@@ -17,7 +17,7 @@ current directory); the current directory when that is not a git checkout. Every
 `load_config(root, path=None)`: reads `<root>/plan_sync/board.config.json` (or `path`),
 fills the defaults below and returns one dict. A missing file, invalid JSON, or a missing
 or empty `plans` list raises `ConfigError` with the path in the message. The file is read like
-every consumer file (`read_inside`): a regular file of at most READ_CAP bytes, and, when it lies
+every consumer file (`read_inside`): a regular UTF-8 file of at most READ_CAP bytes, and, when it lies
 under the root (the default location always does), inside the root once symlinks are followed.
 An explicit `path` outside the root (an operator's `--config`) is read as given, still capped
 and regular-file only. Anything else is a `ConfigError` with a fixed reason, never the content.
@@ -82,10 +82,17 @@ Keys of board.config.json (every one but `plans` is optional):
 
 `inside(root, rel)`: the resolved path of `rel` when it is relative, has no `..` and resolves
 (symlinks followed) inside the root, else None. plan_lint.py reads every consumer file through
-`read_inside(root, rel)`, which uses it: (text, None) for a regular file inside the root of at
-most READ_CAP bytes (opened without following a final symlink and without blocking, then checked
-on the open descriptor), else (None, a fixed reason). The generators (prisma_to_mermaid,
-openapi_to_table) and plan_board still open their configured paths directly.
+`read_inside(root, rel, cap=READ_CAP)`, which uses it: (text, None) for a regular file inside the
+root of at most `cap` bytes (opened without following a final symlink and without blocking, then
+checked on the open descriptor) that decodes as strict UTF-8, else (None, a fixed reason: NOT_INSIDE,
+the too-large reason, NOT_UTF8). A file is never decoded lossily, so a tool that writes back what it
+read (plan_lint --fix) never writes a replacement character over a byte it could not decode.
+The generators (prisma_to_mermaid, openapi_to_table) and plan_board still open their configured
+paths directly.
+
+Read caps: READ_CAP (1 MiB) for every consumer file but plan.json; PLAN_READ_CAP (8 MiB) for a
+plan.json index (plan_lint passes it). Real indexes pass 300 KB and only grow, so the index has
+its own, larger cap.
 
 `TEMPLATES_DIR`: the plugin's `skills/plan-templates/` (plan.schema.json, STORY_TEMPLATE.md,
 BUG_TEMPLATE.md, EPIC_TEMPLATE.md). The schema and templates are the plugin's, never the
@@ -137,8 +144,16 @@ DEFAULTS: dict[str, Any] = {
 GENERATOR_PATH_KEYS = ("databaseDoc", "apiContractDoc", "authPins")
 
 READ_CAP = 1 << 20  # a consumer file over 1 MiB is not read
+PLAN_READ_CAP = 8 << 20  # a plan.json index over 8 MiB is not read (module docstring)
 NOT_INSIDE = "is not a regular file inside the repository"
-TOO_LARGE = f"is larger than {READ_CAP} bytes; not read"
+NOT_UTF8 = "is not valid UTF-8; not read"
+
+
+def too_large(cap: int = READ_CAP) -> str:
+    return f"is larger than {cap} bytes; not read"
+
+
+TOO_LARGE = too_large(READ_CAP)
 
 
 class ConfigError(ValueError):
@@ -185,11 +200,14 @@ def inside(root: os.PathLike, rel: Any) -> Optional[Path]:
     return target if target != base else None
 
 
-def read_regular(path: os.PathLike, follow: bool = False) -> tuple[Optional[str], Optional[str]]:
-    """(text, None) for a regular file of at most READ_CAP bytes, else (None, a fixed reason).
+def read_regular(path: os.PathLike, follow: bool = False,
+                 cap: int = READ_CAP) -> tuple[Optional[str], Optional[str]]:
+    """(text, None) for a regular file of at most `cap` bytes that is valid UTF-8, else (None, a
+    fixed reason).
 
     Opened first (O_NONBLOCK: a FIFO never blocks; O_NOFOLLOW unless `follow`), then the open
-    descriptor is checked (fstat: a regular file, the size), so nothing is swapped in between."""
+    descriptor is checked (fstat: a regular file, the size), so nothing is swapped in between.
+    Decoded strictly: a byte that is not UTF-8 is NOT_UTF8, never a replacement character."""
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | (0 if follow else getattr(os, "O_NOFOLLOW", 0))
     try:
         fd = os.open(path, flags)
@@ -201,11 +219,11 @@ def read_regular(path: os.PathLike, follow: bool = False) -> tuple[Optional[str]
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return None, NOT_INSIDE
-        if st.st_size > READ_CAP:
-            return None, TOO_LARGE
+        if st.st_size > cap:
+            return None, too_large(cap)
         chunks, size = [], 0
-        while size <= READ_CAP:
-            chunk = os.read(fd, READ_CAP + 1 - size)
+        while size <= cap:
+            chunk = os.read(fd, cap + 1 - size)
             if not chunk:
                 break
             chunks.append(chunk)
@@ -214,17 +232,21 @@ def read_regular(path: os.PathLike, follow: bool = False) -> tuple[Optional[str]
         return None, NOT_INSIDE
     finally:
         os.close(fd)
-    if size > READ_CAP:
-        return None, TOO_LARGE
-    return b"".join(chunks).decode("utf-8", errors="replace"), None
+    if size > cap:
+        return None, too_large(cap)
+    try:
+        return b"".join(chunks).decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, NOT_UTF8
 
 
-def read_inside(root: os.PathLike, rel: Any) -> tuple[Optional[str], Optional[str]]:
-    """(text, None) for a regular file inside the root (module docstring), else (None, a fixed reason)."""
+def read_inside(root: os.PathLike, rel: Any, cap: int = READ_CAP) -> tuple[Optional[str], Optional[str]]:
+    """(text, None) for a regular UTF-8 file inside the root of at most `cap` bytes (module
+    docstring), else (None, a fixed reason)."""
     path = inside(root, rel)
     if path is None:
         return None, NOT_INSIDE
-    return read_regular(path)
+    return read_regular(path, cap=cap)
 
 
 def _rel_under(root: os.PathLike, where: Path) -> Optional[str]:

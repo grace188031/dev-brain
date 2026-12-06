@@ -126,6 +126,19 @@ class StarterTests(unittest.TestCase):
         self.assertEqual(new[: new.index(gen.START)], starter[: starter.index(gen.START)])
         self.assertEqual(new[new.index(gen.END):], starter[starter.index(gen.END):])
 
+    def test_the_note_placeholder_row_is_not_a_note_row(self):
+        # §1a shows the row format with a placeholder row; that row must not match ROW_RE, or a
+        # copied starter would carry a phantom note row naming no route.
+        starter = self.STARTER.read_text(encoding="utf-8")
+        self.assertIn("| `{METHOD}` | `{/path}` |", starter)
+        self.assertIn("in backticks exactly as the generated table does", starter)
+        self.assertEqual(gen.ROW_RE.findall(starter), [])
+        filled = gen.generate(starter, ROWS)
+        problems = gen.offline_problems(filled)
+        self.assertFalse([p for p in problems if "names no route" in p], problems)
+        notes = "\n".join(f"| `{r.method}` | `{r.path}` | x | y |" for r in ROWS)
+        self.assertEqual(gen.offline_problems(filled + "\n" + notes + "\n"), [])
+
     def test_empty_starter_block_fails_the_offline_check_until_generated(self):
         # Why the skill says to run the generator before setting generators.apiDir: CI's
         # --offline-check needs the block's digest, which only the generator writes.

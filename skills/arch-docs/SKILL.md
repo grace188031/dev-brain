@@ -19,7 +19,7 @@ A plugin cannot place files in a repository, so each doc has a starter next to t
 - SECURITY and LOGGING_CONTRACT: their `plan_sync/docs-impact.json` rows and the PR Body Check.
 
 Every doc is also owed through `docs-impact.json`: a PR touching a mapped glob names the doc
-under `## Docs updated` or writes `None: <doc path>: <reason>` there. plan-lint enforces the set: the docs listed in `archDocs` of `plan_sync/board.config.json` (default these six), their generated markers, and the map once a story is Done.
+under `## Docs updated` or writes `None: <doc path>: <reason>` there. plan-lint enforces the set: the docs listed in `archDocs` of `plan_sync/board.config.json` (default these six), their generated markers (DATABASE's while `generators.schema` is set, API_CONTRACT's while `generators.apiDir` is set), and the map once a story is Done.
 
 **Copy the starters** (each file's text after its `---` ruler; never overwrite an existing doc, and
 never write through a symlink), then fill every `{placeholder}`:

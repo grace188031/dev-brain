@@ -475,7 +475,14 @@ present 'Push in a separate Bash call' "$START"
 present 'the guard hook judges the branch checked out when a call starts' "$START"
 # A new app may have no architecture docs yet: start.md checks which selected docs are tracked,
 # warns per missing doc (a WARNING, never a CONFLICT), and skips the Explore subagent when none exists.
+# A doc on disk but not committed yet is used, with a note; only a doc absent from disk is missing.
 present 'git ls-files --error-unmatch -- "<path>"' "$START"
+present '[ -f "<path>" ]' "$START"
+present '[NOTE]     <path> is not committed yet — used as it is on disk' "$START"
+present 'Only a doc absent from disk is missing' "$START"
+# Only the six docs with a starter get the "Create ... from <DOC>_TEMPLATE.md" line; a domain doc does not.
+present 'only for the six docs that have a starter (ARCHITECTURE, FLOWCHART, DATABASE, API_CONTRACT, SECURITY, LOGGING_CONTRACT)' "$START"
+present 'any other doc (a domain doc) gets the warning without a starter line' "$START"
 present '[WARNING]  plan_sync/<DOC>.md is missing — this story'"'"'s <routes|models|flows|architecture> cannot be checked against it' "$START"
 present 'Architecture pre-check skipped: no architecture doc exists yet' "$START"
 present 'never infer the content of a doc you were not given' "$START"

@@ -182,6 +182,25 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(dc.read_inside(self.root, "plan_sync")[0], None)
         self.assertEqual(dc.read_inside(self.root, "../x")[1], dc.NOT_INSIDE)
 
+    def test_a_file_that_is_not_utf8_is_not_read(self) -> None:
+        (self.root / "plan_sync" / "B.md").write_bytes(b"# B caf\xe9\n")
+        self.assertEqual(dc.read_inside(self.root, "plan_sync/B.md"), (None, dc.NOT_UTF8))
+        (self.root / "plan_sync" / "board.config.json").write_bytes(
+            b'{"plans": [{"component": "caf\xe9", "path": "a/plan.json"}]}')
+        with self.assertRaises(dc.ConfigError) as ctx:
+            dc.load_config(self.root)
+        self.assertIn("not valid UTF-8", str(ctx.exception))
+
+    def test_the_read_cap_is_per_call(self) -> None:
+        self.assertEqual(dc.READ_CAP, 1 << 20)
+        self.assertEqual(dc.PLAN_READ_CAP, 8 << 20)
+        big = self.root / "plan_sync" / "big.json"
+        big.write_text("{}" + " " * (2 << 20), encoding="utf-8")
+        self.assertEqual(dc.read_inside(self.root, "plan_sync/big.json")[0], None)
+        self.assertEqual(dc.read_inside(self.root, "plan_sync/big.json", cap=dc.PLAN_READ_CAP)[1], None)
+        os.truncate(big, dc.PLAN_READ_CAP + 1)  # sparse: no 8 MiB write
+        self.assertIn(str(dc.PLAN_READ_CAP), dc.read_inside(self.root, "plan_sync/big.json", cap=dc.PLAN_READ_CAP)[1])
+
     def test_explicit_path_overrides_the_default_location(self) -> None:
         other = self.write({"plans": PLANS[:1], "wipLimit": 9}, rel="elsewhere/cfg.json")
         self.assertEqual(dc.load_config(self.root, other)["wipLimit"], 9)

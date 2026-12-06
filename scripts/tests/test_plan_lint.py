@@ -23,6 +23,7 @@ PLUGIN = HERE.parents[1]
 SCRIPT = PLUGIN / "scripts" / "plan_lint.py"
 SCHEMA = PLUGIN / "skills" / "plan-templates" / "plan.schema.json"
 CONSUMER = HERE / "fixtures" / "consumer"
+PLAN_READ_CAP = 8 << 20  # devbrain_config.PLAN_READ_CAP (test_devbrain_config pins the value)
 
 STORY = {"id": "story-1-1", "title": "Set up", "component": "backend", "status": "Done", "priority": "P1",
          "storyPoints": "S", "dependencies": [], "file": "stories/story-1-1-set-up.md"}
@@ -433,8 +434,9 @@ class ArchDocsTest(_PlanFixture):
     def test_an_oversized_plan_still_owes_the_docs_impact_map(self) -> None:
         (self.tmp / "plan_sync" / "docs-impact.json").unlink()
         plan = self.tmp / "backend" / "backend_plan" / "plan.json"
-        plan.write_text(plan.read_text(encoding="utf-8").rstrip() + " " * (1 << 20) + "\n", encoding="utf-8")
-        self.assert_issue("docs_impact", "plan_sync/docs-impact.json")
+        os.truncate(plan, PLAN_READ_CAP + 1)  # sparse: past plan.json's own cap without writing 8 MiB
+        block = self.assert_issue("docs_impact", "plan_sync/docs-impact.json", "while a plan.json cannot be read")
+        self.assertNotIn("while a story is Done", block)
 
     def test_a_database_doc_alias_path_still_checks_the_markers(self) -> None:
         self.strip_markers("DATABASE")
@@ -513,6 +515,86 @@ class ArchDocsTest(_PlanFixture):
         self.write("plan_sync/SECURITY.md", "~~~sh\n# x\n~~~\n\n# Security\n")
         result, block = self.arch()
         self.assertRegex(block, r"arch\.doc_missing\s+0", result.stdout)
+
+    def test_a_title_after_a_byte_order_mark_counts(self) -> None:
+        self.write("plan_sync/SECURITY.md", "\ufeff# Security\n\nx\n")
+        result, block = self.arch()
+        self.assertRegex(block, r"arch\.doc_missing\s+0", result.stdout)
+
+    def test_a_line_starting_with_inline_code_is_not_a_fence(self) -> None:
+        self.write("plan_sync/SECURITY.md", "```x``` is inline code, not a fence\n\n# Security\n")
+        result, block = self.arch()
+        self.assertRegex(block, r"arch\.doc_missing\s+0", result.stdout)
+        self.write("plan_sync/SECURITY.md", "``` sh\n# x\n```\n")  # a real fence still hides it
+        self.assert_issue("doc_missing", "plan_sync/SECURITY.md", "level-1 heading")
+
+    def test_a_doc_that_is_not_utf8_is_unreadable(self) -> None:
+        (self.tmp / "plan_sync" / "SECURITY.md").write_bytes(b"# Security caf\xe9\n")
+        self.assert_issue("doc_missing", "plan_sync/SECURITY.md", "is not valid UTF-8")
+
+    def hand_written_docs(self) -> None:
+        self.write("plan_sync/DATABASE.md", "# Database\n\nHand-written, no generated block.\n")
+        self.write("plan_sync/API_CONTRACT.md", "# API Contract\n\nHand-written, no generated block.\n")
+
+    def test_markers_are_not_checked_while_the_generators_are_off(self) -> None:
+        cfg = json.loads((self.tmp / "plan_sync" / "board.config.json").read_text(encoding="utf-8"))
+        del cfg["generators"]
+        self.config(cfg)
+        self.hand_written_docs()
+        (self.tmp / "plan_sync" / "api-auth-pins.json").unlink()
+        self.git("rm", "-q", "--cached", "db/schema.prisma")
+        result, block = self.arch()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(block, r"arch\.generated_markers\s+0")
+
+    def test_each_docs_markers_follow_its_own_generator(self) -> None:
+        self.hand_written_docs()
+        self.set_config(generators={"schema": "db/schema.prisma", "apiDir": None})
+        (self.tmp / "plan_sync" / "api-auth-pins.json").unlink()
+        block = self.assert_issue("generated_markers", "plan_sync/DATABASE.md")
+        self.assertNotIn("API_CONTRACT", block)
+        self.set_config(generators={"schema": None, "apiDir": "api"})
+        self.git("rm", "-q", "--cached", "db/schema.prisma")
+        block = self.assert_issue("generated_markers", "plan_sync/API_CONTRACT.md")
+        self.assertNotIn("DATABASE", block)
+
+    def test_a_checkout_reached_through_git_dir_is_not_skipped(self) -> None:
+        """GIT_DIR names a repository elsewhere and the root has no .git: plan_lint does not follow
+        GIT_DIR (it strips the redirecting variables), so ls-files fails and that is GIT_FAILED."""
+        self.set_config(generators={"schema": None, "apiDir": "api"})
+        shutil.rmtree(self.tmp / ".git")
+        gitdir = self.outside / "repo.git"
+        env = dict(os.environ, GIT_DIR=str(gitdir), GIT_WORK_TREE=str(self.tmp))
+        for args in (("init", "-q"), ("add", "-A")):
+            subprocess.run(["git", *args], cwd=self.tmp, env=env, check=True, capture_output=True)
+        result = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.tmp)], cwd=self.tmp,
+                                capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("git ls-files failed", result.stdout)
+
+    def test_git_keeps_its_config_variables_and_drops_the_redirecting_ones(self) -> None:
+        sys.path.insert(0, str(SCRIPT.parent))
+        from unittest import mock
+
+        import plan_lint  # noqa: E402
+
+        seen = {}
+
+        def fake_run(cmd, **kw):
+            seen.update(cmd=cmd, env=kw.get("env"))
+            return subprocess.CompletedProcess(cmd, 0, b"db/schema.prisma\0", b"")
+
+        env = {"PATH": os.environ.get("PATH", ""), "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory",
+               "GIT_CONFIG_VALUE_0": "*", "GIT_CONFIG_GLOBAL": "/x"}
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES"):
+            env[name] = "/elsewhere"
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(plan_lint.subprocess, "run", fake_run):
+            self.assertEqual(plan_lint.tracked_schemas(self.tmp), (["db/schema.prisma"], False))
+        self.assertIn("core.fsmonitor=false", seen["cmd"])
+        self.assertFalse([k for k in seen["env"] if k in env and env[k] == "/elsewhere"], seen["env"])
+        for name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_GLOBAL"):
+            self.assertEqual(seen["env"].get(name), env[name])
 
     def test_deeply_nested_json_is_an_issue_not_a_traceback(self) -> None:
         self.write("plan_sync/docs-impact.json", "[" * 200000)
@@ -611,7 +693,7 @@ class PlanLintHostileInputTest(_PlanFixture):
     def test_an_unreadable_plan_json_is_an_issue_not_a_traceback(self) -> None:
         self.plan("backend", {"epics": [EPIC], "bugs": [BUG]})
         plan = self.plans / "plan.json"
-        cases = {"oversized": lambda: plan.write_text("{}" + " " * (1 << 20), encoding="utf-8"),
+        cases = {"oversized": lambda: os.truncate(plan, PLAN_READ_CAP + 1),  # sparse, past the 8 MiB cap
                  "symlink out": lambda: (plan.unlink(), (self.outside / "p.json").write_text("{}"),
                                          os.symlink(self.outside / "p.json", plan)),
                  "fifo": lambda: (plan.unlink(), os.mkfifo(plan)),
@@ -627,6 +709,50 @@ class PlanLintHostileInputTest(_PlanFixture):
             self.assertEqual(result.returncode, 1, name + ": " + result.stdout + result.stderr)
             self.assertRegex(result.stdout, r"index\.unreadable_file\s+1", name)
             self.assertNotIn("Traceback", result.stderr, name)
+
+    def test_fix_never_rewrites_a_plan_it_cannot_decode(self) -> None:
+        """A Latin-1 plan.json with a story missing its `file` field: --fix would write the lossy
+        text back. It is an unreadable file instead, and its bytes stay as they were."""
+        story = {k: v for k, v in STORY.items() if k != "file"}
+        data = {"epics": [dict(EPIC, title="Caf\u00e9", stories=[story])], "bugs": [BUG]}
+        plan = self.plans / "plan.json"
+        self.plan("backend", data)
+        plan.write_bytes((json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("latin-1"))
+        before = plan.read_bytes()
+        result = self.run_lint("--root", str(self.tmp), "--plan", "backend", "--fix", "--details")
+        self.assertEqual(plan.read_bytes(), before)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("--fix: backfilled", result.stdout)
+        self.assertRegex(result.stdout, r"index\.unreadable_file\s+1")
+        self.assertIn("plan.json is not valid UTF-8", result.stdout)
+
+    def test_a_story_file_that_is_not_utf8_is_unreadable(self) -> None:
+        self.plan("backend", {"epics": [EPIC], "bugs": [BUG]})
+        (self.plans / "stories" / "story-1-1-set-up.md").write_bytes(b"# x\n\nStatus: Done \xff\n\n## Goal\n")
+        result = self.lint("backend")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"index\.unreadable_file\s+1")
+        self.assertIn("story-1-1-set-up.md is not valid UTF-8", result.stdout)
+
+    def test_a_plan_over_one_mib_is_read(self) -> None:
+        """plan.json has its own cap (PLAN_READ_CAP, 8 MiB): real indexes pass 300 KB and grow."""
+        self.plan("backend", {"epics": [EPIC], "bugs": [BUG]})
+        plan = self.plans / "plan.json"
+        plan.write_text(plan.read_text(encoding="utf-8").rstrip() + " " * (2 << 20) + "\n", encoding="utf-8")
+        result = self.lint("backend")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"index\.unreadable_file\s+0")
+
+    def test_a_legacy_runner_command_cannot_survive(self) -> None:
+        self.plan("backend", {"epics": [EPIC], "bugs": [BUG]})
+        for name in ("x ##[error]forged.md", "y ###[[warning]z.md", "z #####[[[group]q.md"):
+            (self.plans / "bugs" / name).write_text("x", encoding="utf-8")
+        result = self.run_lint("--root", str(self.tmp), "--plan", "backend")
+        self.assertEqual(result.returncode, 1)
+        self.assert_no_command(result, blocks=1)
+        for line in output_lines(result):
+            self.assertNotIn("##[", line)
+        self.assertIn("forged", result.stdout)  # reported, not dropped
 
     def test_wrong_typed_plan_content_is_an_issue_not_a_traceback(self) -> None:
         for data in ({"epics": 5, "bugs": []}, {"epics": [dict(EPIC, stories=["x"])], "bugs": [BUG]},
@@ -671,6 +797,10 @@ class PlanLintHostileInputTest(_PlanFixture):
             self.assertNotIn("::", text, repr(raw))
             for ch in text:
                 self.assertNotIn(__import__("unicodedata").category(ch), ("Cc", "Cf", "Cs", "Zl", "Zp"), repr(raw))
+        for raw in ("##[error]x", "a ##[warning]b", "###[[x", "##[##[", "#" * 7 + "[" * 3, "::##[::"):
+            text = plan_lint.shown(raw)
+            self.assertNotIn("##[", text, repr(raw))
+            self.assertNotIn("::", text, repr(raw))
         long = "x" * 900
         self.assertEqual(plan_lint.shown(long, limit=2000), long)  # a long legitimate item is kept whole
         cut = plan_lint.shown("y" * 5000)

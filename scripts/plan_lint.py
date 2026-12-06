@@ -28,22 +28,26 @@ the Plan lint step runs on every PR that touches a plan directory.
 A whole-repo run (no --plan) adds one `plan_lint arch-docs` block (arch_doc_issues): every
 `archDocs` doc of board.config.json exists inside the root with a `# ` title outside a code fence
 (starters: the plugin's skills/arch-docs/), the generated-block markers of `generators.databaseDoc`
-and `generators.apiContractDoc` appear once each (checked while `archDocs` lists that doc or a doc
-of its role, DATABASE.md / API_CONTRACT.md; a project that drops the role drops the check), a
-tracked schema.prisma or pinned routes do not sit beside a generator left off (a failing
-`git ls-files` in a repository, or an unreadable pins file, is an issue too), and
+appear once each while `generators.schema` is set, and those of `generators.apiContractDoc` while
+`generators.apiDir` is set (a doc with its generator off is hand-written; also only while
+`archDocs` lists that doc or a doc of its role, DATABASE.md / API_CONTRACT.md: a project that drops
+the role drops the check), a tracked schema.prisma or pinned routes do not sit beside a generator
+left off (a failing `git ls-files` in a repository, or one reached through the caller's GIT_DIR,
+or an unreadable pins file, is an issue too), and
 plan_sync/docs-impact.json has complete rows (as pr-body-check.py --validate-map requires) once a
 story is Done or a plan cannot be read. --fix never touches these docs.
 
 Everything under the root is pull-request content. Every consumer file (plan.json, story and bug
 files, docs, docs-impact.json, the pins) is read through devbrain_config.read_inside(): inside the
-root once symlinks are followed (a stories/ or bugs/ directory too), a regular file, at most
-READ_CAP bytes; anything else is an `index.unreadable_file` (or arch) issue with a fixed reason,
-never its content. Every consumer-derived string reaches stdout or stderr only through shown():
-control, format (bidi) and line-separator characters replaced, `::` broken up, long values cut
-with a visible marker, so no line can become a workflow command or a forged TOTAL. git runs with
-core.fsmonitor off and no inherited GIT_* variable. An unexpected error prints its class name
-only and exits 3.
+root once symlinks are followed (a stories/ or bugs/ directory too), a regular file, valid UTF-8,
+at most READ_CAP bytes (PLAN_READ_CAP for a plan.json); anything else is an `index.unreadable_file`
+(or arch) issue with a fixed reason, never its content, and --fix never rewrites a plan.json it
+could not decode exactly. Every consumer-derived string reaches stdout or stderr only through
+shown(): control, format (bidi) and line-separator characters replaced, `::` and `##[` broken up,
+long values cut with a visible marker, so no line can become a workflow command or a forged TOTAL.
+git runs with core.fsmonitor off and without the GIT_* variables that point it at another
+repository, index or object store (GIT_REDIRECT_VARS; GIT_CONFIG_* is kept, so a runner's
+safe.directory still applies). An unexpected error prints its class name only and exits 3.
 
 Only the header block (before the first '## ' heading) is read for Status, and
 both sides must spell the token exactly. One block per plan (and the arch-docs block) ends in a
@@ -66,8 +70,8 @@ from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(1, str(Path(__file__).resolve().parent / "docs"))
-from devbrain_config import (DEFAULTS, TEMPLATES_DIR, ConfigError, add_root_args, inside,  # noqa: E402
-                             plan_dirs, read_inside, resolve)
+from devbrain_config import (DEFAULTS, PLAN_READ_CAP, READ_CAP, TEMPLATES_DIR, ConfigError,  # noqa: E402
+                             add_root_args, inside, plan_dirs, read_inside, resolve)
 from openapi_to_table import END as API_END, START as API_START  # noqa: E402
 from prisma_to_mermaid import MARKERS as DB_MARKERS  # noqa: E402
 
@@ -164,7 +168,7 @@ def plan_json(root: Path, rel_dir: Path, cache: dict | None = None) -> tuple[obj
     rel = (PurePosixPath(rel_dir.as_posix()) / "plan.json").as_posix()
     if cache is not None and rel in cache:
         return cache[rel]
-    result = read_json(root, rel)
+    result = read_json(root, rel, PLAN_READ_CAP)
     if cache is not None:
         cache[rel] = result
     return result
@@ -321,9 +325,10 @@ def lint(plan: str, fix: bool, dirs: dict[str, Path], repo: Path,
                 issues[f"{kind}.file_without_entry"].append(", ".join(names))
 
     if fix and fixed:
-        # Only reached for a plan.json read_inside accepted: a regular file inside the root.
+        # Only reached for a plan.json read_inside accepted: a regular file inside the root, decoded
+        # as strict UTF-8 (a file with an undecodable byte is unreadable and never rewritten).
         plan_path = inside(repo, (rel_dir / "plan.json").as_posix())
-        raw, _ = read_inside(repo, (rel_dir / "plan.json").as_posix())
+        raw, _ = read_inside(repo, (rel_dir / "plan.json").as_posix(), PLAN_READ_CAP)
         if plan_path is not None and raw is not None:
             out = json.dumps(data, indent=2, ensure_ascii=True) + ("\n" if raw.endswith("\n") else "")
             plan_path.write_text(out, encoding="utf-8")
@@ -356,19 +361,20 @@ def _unsafe(ch: str) -> bool:
 
 
 def shown(value: object, limit: int = SHOWN_CAP) -> str:
-    """A consumer string as printed: one line, no control or format character, no `::` anywhere.
+    """A consumer string as printed: one line, no control or format character, no `::` and no
+    `##[` (the legacy runner command form, matched anywhere in a line) anywhere.
 
     The single sanitiser of every consumer-derived string plan_lint prints (report(), main())."""
     text = "".join("?" if _unsafe(ch) else ch for ch in str(value))
-    while "::" in text:  # "a:::b" -> "a: ::b" -> "a: : :b"
-        text = text.replace("::", ": :")
+    while "::" in text or "##[" in text:  # "a:::b" -> "a: ::b" -> "a: : :b"; "###[" -> "## #["
+        text = text.replace("::", ": :").replace("##[", "# #[")
     if len(text) > limit:
         text = f"{text[:limit]}... [{len(text) - limit} more characters]"
     return text
 
 
-def read_json(root: Path, rel: object) -> tuple[object, str | None]:
-    text, why = read_inside(root, rel)
+def read_json(root: Path, rel: object, cap: int = READ_CAP) -> tuple[object, str | None]:
+    text, why = read_inside(root, rel, cap)
     if text is None:
         return None, why
     try:
@@ -381,13 +387,19 @@ def read_json(root: Path, rel: object) -> tuple[object, str | None]:
 
 GIT_FAILED = ("git ls-files failed in this repository, so a tracked schema.prisma beside "
               "generators.schema left off cannot be ruled out")
+# The variables that make git read another repository, index or object store than the root's own.
+# GIT_CONFIG_* stays: a runner's safe.directory (GIT_CONFIG_COUNT/KEY/VALUE, GIT_CONFIG_GLOBAL) must
+# still apply, and -c core.fsmonitor=false outranks it.
+GIT_REDIRECT_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+                     "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM")
 
 
 def tracked_schemas(root: Path) -> tuple[list[str], bool]:
     """(tracked files named schema.prisma, git failed). git runs with core.fsmonitor off (the one
-    setting that makes ls-files start a program from the repository's own .git/config) and with no
-    GIT_* variable inherited (GIT_DIR, GIT_CONFIG_*, ... would point it elsewhere)."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    setting that makes ls-files start a program from the repository's own .git/config) and without
+    GIT_REDIRECT_VARS, so it reads the root's own repository and nothing else."""
+    env = {k: v for k, v in os.environ.items() if k not in GIT_REDIRECT_VARS}
     try:
         run = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(root), "ls-files", "-z"],
                              capture_output=True, timeout=30, stdin=subprocess.DEVNULL, env=env)
@@ -417,14 +429,19 @@ def done_reason(root: Path, cfg: dict, cache: dict | None = None) -> str | None:
 
 
 def has_title(text: str) -> bool:
-    """A `# ` line in the first 40 lines, outside a ``` or ~~~ code fence."""
+    """A `# ` line in the first 40 lines, outside a ``` or ~~~ code fence. A leading byte order mark
+    is not part of the first line; a backtick run followed by another backtick on its line is
+    inline code, not a fence opener (CommonMark)."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
     fence = None
     for line in text.splitlines()[:40]:
         mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
-        if mark:
-            if fence is None:
-                fence = mark.group(1)[0] * len(mark.group(1))
-            elif mark.group(1).startswith(fence) and not line.strip()[len(mark.group(1)):]:
+        if mark and fence is None and not (mark.group(1)[0] == "`" and "`" in line[mark.end():]):
+            fence = mark.group(1)  # an opener; a backtick run with a backtick after it is inline code
+            continue
+        if mark and fence is not None:
+            if mark.group(1).startswith(fence) and not line.strip()[len(mark.group(1)):]:
                 fence = None
             continue
         if fence is None and line.startswith("# "):
@@ -458,9 +475,12 @@ def arch_doc_issues(root: Path, cfg: dict, cache: dict | None = None) -> dict[st
         issues["arch.doc_missing"].append(f"{rel} {why}{hint}")
     listed = {inside(root, d) for d in cfg["archDocs"]} - {None}
     roles = {PurePosixPath(d).name for d in cfg["archDocs"]}
-    for key, role, markers, tool in (
-            ("databaseDoc", "DATABASE.md", [m for pair in DB_MARKERS.values() for m in pair], "prisma_to_mermaid.py"),
-            ("apiContractDoc", "API_CONTRACT.md", [API_START, API_END], "openapi_to_table.py")):
+    for key, switch, role, markers, tool in (
+            ("databaseDoc", "schema", "DATABASE.md", [m for pair in DB_MARKERS.values() for m in pair],
+             "prisma_to_mermaid.py"),
+            ("apiContractDoc", "apiDir", "API_CONTRACT.md", [API_START, API_END], "openapi_to_table.py")):
+        if not gens.get(switch):
+            continue  # the generator is off: the doc is hand-written (arch.generator_off covers a source left unwired)
         doc = gens.get(key)  # a relative path (devbrain_config validates it)
         target = inside(root, doc)
         if target not in listed and role not in roles:
@@ -485,7 +505,9 @@ def arch_doc_issues(root: Path, cfg: dict, cache: dict | None = None) -> dict[st
             issues["arch.generator_off"].append(
                 f"generators.schema is not set but {schemas[0]} is tracked: set it so "
                 "prisma_to_mermaid.py keeps the database doc current")
-        elif failed and os.path.lexists(root / ".git"):
+        elif failed and (os.path.lexists(root / ".git") or os.environ.get("GIT_DIR")):
+            # A checkout reached through the caller's GIT_DIR is not followed (GIT_REDIRECT_VARS),
+            # so it fails closed; only "no .git and no GIT_DIR" (not a checkout) passes silently.
             issues["arch.generator_off"].append(GIT_FAILED)
     if not gens.get("apiDir"):
         pins_rel = gens.get("authPins")

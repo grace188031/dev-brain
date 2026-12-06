@@ -27,8 +27,13 @@ Written by the generator, never by hand.
 
 {One hand-written row per route in the generated table: the client route that calls it and its purpose.}
 
+Each note row writes the method and the path in backticks exactly as the generated table does (an
+uppercase method in one pair of backticks, the path in the next), or the offline check cannot pair
+the row with its route. Replace the placeholder row below with one row per route.
+
 | Method | Path | Called by | Purpose |
 |---|---|---|---|
+| `{METHOD}` | `{/path}` | {client route that calls it} | {purpose} |
 
 ## 2. Auth Scheme Matrix
 
