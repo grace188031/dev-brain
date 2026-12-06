@@ -475,7 +475,7 @@ present 'Push in a separate Bash call' "$START"
 present 'the guard hook judges the branch checked out when a call starts' "$START"
 # A new app may have no architecture docs yet: start.md checks which selected docs are tracked,
 # warns per missing doc (a WARNING, never a CONFLICT), and skips the Explore subagent when none exists.
-present 'git ls-files --error-unmatch -- <path>' "$START"
+present 'git ls-files --error-unmatch -- "<path>"' "$START"
 present '[WARNING]  plan_sync/<DOC>.md is missing — this story'"'"'s <routes|models|flows|architecture> cannot be checked against it' "$START"
 present 'Architecture pre-check skipped: no architecture doc exists yet' "$START"
 present 'never infer the content of a doc you were not given' "$START"
@@ -823,6 +823,10 @@ present 'Create plan_sync/<DOC>.md before the first feature story, from ${CLAUDE
 present 'the architecture doc set in `plan_sync/` (ARCHITECTURE, FLOWCHART, DATABASE, API_CONTRACT, SECURITY, LOGGING_CONTRACT) exists before the first feature story' "$CORE"
 present 'plan-lint fails when a listed doc is missing' "$CORE"
 present 'plan-lint enforces the set' "$ARCH_SKILL"
+present 'never overwrite an existing doc' "$ARCH_SKILL"
+present 'if [ -e "plan_sync/$d.md" ] || [ -L "plan_sync/$d.md" ]; then continue; fi' "$ARCH_SKILL"
+present "doc from it needs the user's approval" "$PLUGIN/skills/plan-docs/SKILL.md"
+present 'have the user confirm it is disposable, before reaching for `--force`' "$PLUGIN/skills/ci/WORKTREES.md"
 present '`archDocs`' "$PLUGIN/skills/plan-docs/SKILL.md"
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"

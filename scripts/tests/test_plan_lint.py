@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -423,6 +424,291 @@ class ArchDocsTest(_PlanFixture):
         before = {p: p.read_bytes() for p in (self.tmp / "plan_sync").glob("*.md")}
         self.run_lint("--root", str(self.tmp), "--fix")
         self.assertEqual(before, {p: p.read_bytes() for p in (self.tmp / "plan_sync").glob("*.md")})
+
+    # --- security review: fail-open paths and containment ---
+
+    def strip_markers(self, name: str) -> None:
+        self.write(f"plan_sync/{name}.md", re.sub(r"<!-- generated:[a-z]+:(start|end) -->", "", starter(name)))
+
+    def test_an_oversized_plan_still_owes_the_docs_impact_map(self) -> None:
+        (self.tmp / "plan_sync" / "docs-impact.json").unlink()
+        plan = self.tmp / "backend" / "backend_plan" / "plan.json"
+        plan.write_text(plan.read_text(encoding="utf-8").rstrip() + " " * (1 << 20) + "\n", encoding="utf-8")
+        self.assert_issue("docs_impact", "plan_sync/docs-impact.json")
+
+    def test_a_database_doc_alias_path_still_checks_the_markers(self) -> None:
+        self.strip_markers("DATABASE")
+        for alias in ("plan_sync/./DATABASE.md", "plan_sync//DATABASE.md"):
+            self.set_config(generators={"schema": "db/schema.prisma", "apiDir": "api", "databaseDoc": alias})
+            self.assert_issue("generated_markers", "<!-- generated:er:start -->")
+
+    def test_a_configured_doc_outside_the_list_is_checked_while_its_role_is_listed(self) -> None:
+        self.write("docs/db.md", "# DB\n")
+        self.set_config(generators={"schema": "db/schema.prisma", "apiDir": "api", "databaseDoc": "docs/db.md"})
+        self.assert_issue("generated_markers", "docs/db.md", "<!-- generated:er:start -->")
+        (self.tmp / "docs" / "db.md").unlink()
+        self.assert_issue("generated_markers", "docs/db.md", "is missing")
+
+    def test_a_role_removed_from_the_list_is_not_marker_checked(self) -> None:
+        self.strip_markers("DATABASE")
+        self.set_config(archDocs=[f"plan_sync/{n}.md" for n in DOCS if n != "DATABASE"])
+        result, block = self.arch()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(block, r"arch\.generated_markers\s+0")
+
+    def test_generator_doc_keys_are_validated_like_arch_docs(self) -> None:
+        for key in ("databaseDoc", "apiContractDoc", "authPins"):
+            for bad in (5, ["x"], {"a": 1}, "../outside.md", "/etc/passwd", "plan_sync/../../x.md"):
+                self.set_config(generators={"schema": "db/schema.prisma", "apiDir": "api", key: bad})
+                result, _ = self.arch()
+                self.assertEqual(result.returncode, 2, f"{key}={bad!r}: " + result.stdout + result.stderr)
+                self.assertIn(f"generators.{key}", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_an_auth_pins_read_problem_is_reported(self) -> None:
+        self.set_config(generators={"schema": "db/schema.prisma", "apiDir": None})
+        pins = self.tmp / "plan_sync" / "api-auth-pins.json"
+        for text in ('{"routes": {"GET /x": "A"}}' + " " * (1 << 20), '{"routes": [["GET /x", "A"]]}',
+                     '{"routes": "x"}', "[]", "{not json"):
+            pins.write_text(text, encoding="utf-8")
+            self.assert_issue("generator_off", "plan_sync/api-auth-pins.json")
+        pins.unlink()
+        result, block = self.arch()
+        self.assertRegex(block, r"arch\.generator_off\s+0", result.stdout)
+
+    def test_docs_impact_rows_must_be_complete_objects(self) -> None:
+        for rows in ([None], [0], ["x"], [{"glob": ""}], [{"glob": 5, "docs": ["a"], "note": ""}],
+                     [{"glob": "db/schema.prisma"}], [{"glob": "db/x", "docs": [], "note": ""}],
+                     [{"glob": "db/x", "docs": ["a", ""], "note": ""}], [{"glob": "db/x", "docs": ["a"]}]):
+            self.write("plan_sync/docs-impact.json", json.dumps({"rows": rows}))
+            self.assert_issue("docs_impact", "plan_sync/docs-impact.json")
+
+    def test_git_config_cannot_run_a_program(self) -> None:
+        mark = self.outside / "pwned"
+        hook = self.outside / "fsmonitor.sh"
+        hook.write_text(f"#!/bin/sh\ntouch '{mark}'\n", encoding="utf-8")
+        hook.chmod(0o755)
+        self.git("config", "core.fsmonitor", str(hook))
+        self.set_config(generators={"schema": None, "apiDir": "api"})  # the ls-files check runs
+        self.assert_issue("generator_off", "generators.schema")
+        self.assertFalse(mark.exists(), "git ls-files ran core.fsmonitor from the consumer's .git/config")
+
+    def test_an_inherited_git_environment_is_ignored(self) -> None:
+        self.set_config(generators={"schema": None, "apiDir": "api"})
+        env = dict(os.environ, GIT_DIR=str(self.outside / "nope"), GIT_WORK_TREE=str(self.outside))
+        result = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.tmp)], cwd=self.tmp,
+                                capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("generators.schema is not set but db/schema.prisma is tracked", result.stdout)
+
+    def test_a_git_failure_inside_a_repository_is_reported(self) -> None:
+        self.set_config(generators={"schema": None, "apiDir": "api"})
+        shutil.rmtree(self.tmp / ".git")
+        (self.tmp / ".git").write_text(f"gitdir: {self.outside / 'missing'}\n", encoding="utf-8")
+        self.assert_issue("generator_off", "git ls-files")
+
+    def test_a_title_inside_a_code_fence_does_not_count(self) -> None:
+        self.write("plan_sync/SECURITY.md", "```\n# a shell comment, not a title\n```\n")
+        self.assert_issue("doc_missing", "plan_sync/SECURITY.md", "level-1 heading")
+        self.write("plan_sync/SECURITY.md", "~~~sh\n# x\n~~~\n\n# Security\n")
+        result, block = self.arch()
+        self.assertRegex(block, r"arch\.doc_missing\s+0", result.stdout)
+
+    def test_deeply_nested_json_is_an_issue_not_a_traceback(self) -> None:
+        self.write("plan_sync/docs-impact.json", "[" * 200000)
+        self.assert_issue("docs_impact", "plan_sync/docs-impact.json")
+        self.write("plan_sync/board.config.json", "[" * 200000)
+        result, _ = self.arch()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+
+def output_lines(result: subprocess.CompletedProcess) -> list[str]:
+    return (result.stdout + result.stderr).splitlines()
+
+
+class PlanLintHostileInputTest(_PlanFixture):
+    """Everything under --root is pull-request content: it is read contained and capped, printed sanitised."""
+
+    HOSTILE_COMPONENT = "backend\n::error file=app.py,line=1::forged\n  TOTAL                                  0"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.outside = Path(tempfile.mkdtemp(prefix="plan_lint_outside_"))
+        self.addCleanup(shutil.rmtree, self.outside, True)
+        self.plans = self.tmp / "backend" / "backend_plan"
+
+    def assert_no_command(self, result: subprocess.CompletedProcess, blocks: int | None = None) -> None:
+        lines = output_lines(result)
+        for line in lines:
+            self.assertFalse(line.lstrip().startswith("::"), line)
+            self.assertNotIn("::", line)
+        self.assertNotIn("Traceback", result.stderr)
+        if blocks is not None:  # one TOTAL line per block, and none forged
+            totals = [ln for ln in lines if ln.lstrip().startswith("TOTAL")]
+            self.assertEqual(len(totals), blocks, "\n".join(lines))
+
+    def test_a_component_name_cannot_forge_a_command_or_a_total(self) -> None:
+        self.config({"plans": [{"component": self.HOSTILE_COMPONENT, "path": "backend/backend_plan/plan.json"}],
+                     "archDocs": []})
+        self.plan("backend", {"epics": [EPIC], "bugs": [BUG]})
+        result = self.run_lint("--root", str(self.tmp))
+        self.assert_no_command(result, blocks=3)  # the plan, arch-docs, all
+        result = self.run_lint("--root", str(self.tmp), "--plan", "nope")
+        self.assertEqual(result.returncode, 2)
+        self.assert_no_command(result)
+
+    def test_ids_dependencies_and_file_names_cannot_forge_a_command(self) -> None:
+        story = dict(STORY, dependencies=["x\n::add-mask::Done", "a:::b"])
+        hostile = {"id": "story-9-9-\n::warning::forged-from-id", "title": "t", "status": "Planned\n::error::s"}
+        self.plan("backend", {"epics": [dict(EPIC, stories=[story, hostile])], "bugs": [BUG]})
+        (self.plans / "stories" / "zz\n::stop-commands::tok\n.md").write_text("x", encoding="utf-8")
+        (self.plans / "stories" / "‮evil.md").write_text("x", encoding="utf-8")
+        result = self.run_lint("--root", str(self.tmp), "--plan", "backend")
+        self.assertEqual(result.returncode, 1)
+        self.assert_no_command(result, blocks=1)
+        self.assertNotIn("‮", result.stdout)
+
+    def test_a_config_error_cannot_forge_a_command(self) -> None:
+        self.config({"plans": [{"component": "x\n::error::c", "path": "x\n::error::p/../../plan.json"}]})
+        result = self.run_lint("--root", str(self.tmp))
+        self.assertEqual(result.returncode, 2)
+        self.assert_no_command(result)
+
+    def test_a_story_file_symlinked_out_is_not_read(self) -> None:
+        self.plan("backend", {"epics": [EPIC], "bugs": [BUG]})
+        secret = self.outside / "s.md"
+        secret.write_text("# t\nStatus: LEAKED-OUTSIDE-CONTENT-12345\n", encoding="utf-8")
+        target = self.plans / "stories" / "story-1-1-set-up.md"
+        target.unlink()
+        os.symlink(secret, target)
+        result = self.lint("backend")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("LEAKED", result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"index\.unreadable_file\s+1")
+        self.assertIn("stories/story-1-1-set-up.md is not a regular file inside the repository", result.stdout)
+
+    def test_a_stories_directory_symlinked_out_is_not_walked(self) -> None:
+        self.plan("backend", {"epics": [EPIC], "bugs": [BUG]})
+        (self.outside / "story-1-1-set-up.md").write_text("# t\nStatus: LEAKED-DIR-12345\n", encoding="utf-8")
+        shutil.rmtree(self.plans / "stories")
+        os.symlink(self.outside, self.plans / "stories")
+        result = self.lint("backend")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("LEAKED", result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"index\.unreadable_file\s+1")
+
+    def test_a_fifo_story_file_does_not_hang(self) -> None:
+        self.plan("backend", {"epics": [EPIC], "bugs": [BUG]})
+        target = self.plans / "stories" / "story-1-1-set-up.md"
+        target.unlink()
+        os.mkfifo(target)
+        result = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.tmp), "--plan", "backend"],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"index\.unreadable_file\s+1")
+
+    def test_an_unreadable_plan_json_is_an_issue_not_a_traceback(self) -> None:
+        self.plan("backend", {"epics": [EPIC], "bugs": [BUG]})
+        plan = self.plans / "plan.json"
+        cases = {"oversized": lambda: plan.write_text("{}" + " " * (1 << 20), encoding="utf-8"),
+                 "symlink out": lambda: (plan.unlink(), (self.outside / "p.json").write_text("{}"),
+                                         os.symlink(self.outside / "p.json", plan)),
+                 "fifo": lambda: (plan.unlink(), os.mkfifo(plan)),
+                 "deeply nested": lambda: (plan.unlink(), plan.write_text("[" * 200000)),
+                 "missing": lambda: plan.unlink()}
+        for name, make in cases.items():
+            if plan.is_symlink() or plan.exists():
+                plan.unlink()
+            self.plan("backend", {"epics": [EPIC], "bugs": [BUG]})
+            make()
+            result = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.tmp), "--plan", "backend"],
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 1, name + ": " + result.stdout + result.stderr)
+            self.assertRegex(result.stdout, r"index\.unreadable_file\s+1", name)
+            self.assertNotIn("Traceback", result.stderr, name)
+
+    def test_wrong_typed_plan_content_is_an_issue_not_a_traceback(self) -> None:
+        for data in ({"epics": 5, "bugs": []}, {"epics": [dict(EPIC, stories=["x"])], "bugs": [BUG]},
+                     {"epics": [dict(EPIC, stories=[dict(STORY, id=5, status=7, file=3, dependencies=9)])]},
+                     {"epics": [], "bugs": [None, "x", dict(BUG, id=["l"])]}, [1, 2], "x"):
+            self.plan("backend", data)
+            result = self.lint("backend")
+            self.assertEqual(result.returncode, 1, repr(data) + result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr, repr(data))
+            self.assertRegex(result.stdout, r"index\.schema_violation\s+[1-9]", repr(data))
+
+    def test_an_unexpected_error_prints_the_class_only_and_fails(self) -> None:
+        sys.path.insert(0, str(SCRIPT.parent))
+        import contextlib
+        import io
+
+        import plan_lint  # noqa: E402
+
+        self.plan("backend", {"epics": [EPIC], "bugs": [BUG]})
+        original = plan_lint.lint
+
+        def boom(*_a, **_k):
+            raise RuntimeError("::error::secret consumer text")
+
+        plan_lint.lint = boom
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = plan_lint.main(["--root", str(self.tmp), "--plan", "backend"])
+        finally:
+            plan_lint.lint = original
+        self.assertNotEqual(rc, 0)
+        self.assertIn("RuntimeError", err.getvalue())
+        self.assertNotIn("secret", out.getvalue() + err.getvalue())
+
+    def test_shown_neutralises_every_command_and_format_character(self) -> None:
+        sys.path.insert(0, str(SCRIPT.parent))
+        import plan_lint  # noqa: E402
+
+        for raw in ("a:::b", "::::", "x ::y", "‮evil", "a\x85b", "a​b", "\ud800", "a\r\nb"):
+            text = plan_lint.shown(raw)
+            self.assertNotIn("::", text, repr(raw))
+            for ch in text:
+                self.assertNotIn(__import__("unicodedata").category(ch), ("Cc", "Cf", "Cs", "Zl", "Zp"), repr(raw))
+        long = "x" * 900
+        self.assertEqual(plan_lint.shown(long, limit=2000), long)  # a long legitimate item is kept whole
+        cut = plan_lint.shown("y" * 5000)
+        self.assertLess(len(cut), 5000)
+        self.assertIn("more characters", cut)  # a visible truncation marker
+
+
+class ArchDocsCopyLoopTest(unittest.TestCase):
+    """The arch-docs skill's copy loop never overwrites an existing doc and never writes through a symlink."""
+
+    def loop(self) -> str:
+        text = (STARTERS / "SKILL.md").read_text(encoding="utf-8")
+        match = re.search(r"^ {4}for d in .*?^ {4}done$", text, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, "the copy loop is missing from skills/arch-docs/SKILL.md")
+        return "\n".join(line[4:] for line in match.group(0).splitlines())
+
+    def test_the_loop_skips_existing_docs_and_symlinks(self) -> None:
+        self.assertIn("never overwrite an existing doc", (STARTERS / "SKILL.md").read_text(encoding="utf-8"))
+        for shell in ("bash", "zsh"):
+            if shutil.which(shell) is None:
+                continue
+            with self.subTest(shell=shell), tempfile.TemporaryDirectory() as tmp:
+                work, outside = Path(tmp) / "repo", Path(tmp) / "outside"
+                (work / "plan_sync").mkdir(parents=True)
+                outside.mkdir()
+                (work / "plan_sync" / "SECURITY.md").write_text("PRECIOUS\n", encoding="utf-8")
+                victim = outside / "victim.txt"
+                victim.write_text("victim original\n", encoding="utf-8")
+                os.symlink(victim, work / "plan_sync" / "FLOWCHART.md")
+                os.symlink(outside / "absent.md", work / "plan_sync" / "DATABASE.md")  # dangling
+                run = subprocess.run([shell, "-e", "-c", self.loop()], cwd=work, capture_output=True, text=True,
+                                     env=dict(os.environ, CLAUDE_PLUGIN_ROOT=str(PLUGIN)), timeout=60)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual((work / "plan_sync" / "SECURITY.md").read_text(encoding="utf-8"), "PRECIOUS\n")
+                self.assertEqual(victim.read_text(encoding="utf-8"), "victim original\n")
+                self.assertFalse((outside / "absent.md").exists())
+                for name in ("ARCHITECTURE", "API_CONTRACT", "LOGGING_CONTRACT"):
+                    self.assertEqual((work / "plan_sync" / f"{name}.md").read_text(encoding="utf-8"), starter(name))
 
 
 if __name__ == "__main__":

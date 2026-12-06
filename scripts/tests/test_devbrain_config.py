@@ -131,6 +131,57 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(dc.ConfigError):
             dc.load_config(self.root)
 
+    def test_generator_doc_keys_must_be_relative_paths(self) -> None:
+        for key in ("databaseDoc", "apiContractDoc", "authPins"):
+            for bad in (5, ["x"], {"a": 1}, True, "../outside.md", "/etc/passwd", "a/../../x.md"):
+                self.write({"plans": PLANS, "generators": {key: bad}})
+                with self.assertRaises(dc.ConfigError, msg=f"{key}={bad!r}") as ctx:
+                    dc.load_config(self.root)
+                self.assertIn(f"generators.{key}", str(ctx.exception))
+            for unset in (None, ""):  # the generators read an unset key as its default
+                self.write({"plans": PLANS, "generators": {key: unset}})
+                self.assertEqual(dc.load_config(self.root)["generators"][key], dc.GENERATOR_DEFAULTS[key])
+
+    def load_in_child(self, timeout: int = 30) -> subprocess.CompletedProcess:
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import devbrain_config as dc\n"
+                "try:\n    dc.load_config(sys.argv[2])\nexcept dc.ConfigError as e:\n    print('CONFIGERROR', e); sys.exit(2)\n")
+        return subprocess.run([sys.executable, "-c", code, str(SCRIPTS), str(self.root)], capture_output=True,
+                              text=True, timeout=timeout)
+
+    def test_an_unsafe_config_file_is_a_config_error(self) -> None:
+        cfg = self.root / "plan_sync" / "board.config.json"
+        with tempfile.TemporaryDirectory() as other:
+            secret = Path(other) / "cfg.json"
+            secret.write_text(json.dumps({"plans": PLANS}), encoding="utf-8")
+            os.symlink(secret, cfg)
+            with self.assertRaises(dc.ConfigError) as ctx:
+                dc.load_config(self.root)
+            self.assertIn("not a regular file inside the repository", str(ctx.exception))
+        cfg.unlink()
+        self.write(json.dumps({"plans": PLANS}) + " " * (1 << 20))
+        with self.assertRaises(dc.ConfigError) as ctx:
+            dc.load_config(self.root)
+        self.assertIn("larger than", str(ctx.exception))
+        self.write("[" * 200000)
+        with self.assertRaises(dc.ConfigError):
+            dc.load_config(self.root)
+        cfg.unlink()
+        os.mkfifo(cfg)  # opening it for reading would block: the child would time out
+        result = self.load_in_child()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("CONFIGERROR", result.stdout)
+        cfg.unlink()
+        os.symlink("/dev/zero", cfg)
+        result = self.load_in_child()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+    def test_read_inside_opens_then_checks_the_descriptor(self) -> None:
+        (self.root / "plan_sync" / "A.md").write_text("# A\n", encoding="utf-8")
+        self.assertEqual(dc.read_inside(self.root, "plan_sync/A.md"), ("# A\n", None))
+        self.assertEqual(dc.read_inside(self.root, "plan_sync/none.md"), (None, "is missing"))
+        self.assertEqual(dc.read_inside(self.root, "plan_sync")[0], None)
+        self.assertEqual(dc.read_inside(self.root, "../x")[1], dc.NOT_INSIDE)
+
     def test_explicit_path_overrides_the_default_location(self) -> None:
         other = self.write({"plans": PLANS[:1], "wipLimit": 9}, rel="elsewhere/cfg.json")
         self.assertEqual(dc.load_config(self.root, other)["wipLimit"], 9)

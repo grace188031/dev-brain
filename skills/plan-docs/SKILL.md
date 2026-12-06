@@ -19,7 +19,8 @@ When editing plan docs, plan.json, the templates or the plan scripts:
   the boundary.
 - A whole-repo `plan_lint.py` run (no `--plan`) adds a `plan_lint arch-docs` block: every doc in
   `archDocs` of `plan_sync/board.config.json` (default: the six of the `arch-docs` skill; add ops
-  docs, or `[]` to switch the existence check off with a NOTICE) exists inside the repository with
+  docs, or `[]` to switch the existence check off with a NOTICE; emptying the list or removing a
+  doc from it needs the user's approval) exists inside the repository with
   a `# ` title, the generated-block markers appear once each, a tracked `schema.prisma` or pinned
   routes do not sit beside a generator left off, and `plan_sync/docs-impact.json` has rows once a
   story is Done. Starters and rules: the `arch-docs` skill.

@@ -44,5 +44,5 @@ tracked `.claude/settings.json` and hook configuration, and the stash stack.
 - **Clean up when the PR is merged:** `git worktree remove .claude/worktrees/<name>` from the main
   checkout, then `git worktree prune`.
   Note: a refused `git worktree remove` means work is still in the tree; commit or push it, or
-  confirm it is disposable, before reaching for `--force`.
+  have the user confirm it is disposable, before reaching for `--force`.
 - Board refreshes and publishes run only from the main checkout (`/dev-brain:progress --board`).

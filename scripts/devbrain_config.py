@@ -16,7 +16,11 @@ current directory); the current directory when that is not a git checkout. Every
 
 `load_config(root, path=None)`: reads `<root>/plan_sync/board.config.json` (or `path`),
 fills the defaults below and returns one dict. A missing file, invalid JSON, or a missing
-or empty `plans` list raises `ConfigError` with the path in the message.
+or empty `plans` list raises `ConfigError` with the path in the message. The file is read like
+every consumer file (`read_inside`): a regular file of at most READ_CAP bytes, and, when it lies
+under the root (the default location always does), inside the root once symlinks are followed.
+An explicit `path` outside the root (an operator's `--config`) is read as given, still capped
+and regular-file only. Anything else is a `ConfigError` with a fixed reason, never the content.
 
 Keys of board.config.json (every one but `plans` is optional):
 
@@ -49,7 +53,9 @@ Keys of board.config.json (every one but `plans` is optional):
     modelsDir         default null. The directory of the ORM model mirrors that the `schema`
                       skill keeps in step with `schema`; not read by the generators here.
     databaseDoc       default "plan_sync/DATABASE.md". prisma_to_mermaid: the doc whose
-                      generated ER and enum blocks it rewrites.
+                      generated ER and enum blocks it rewrites. This key, `apiContractDoc` and
+                      `authPins` must be paths relative to the root without `..` (like
+                      `archDocs`); null or "" means the default.
     apiDir            default null. openapi_to_table: the API app directory put on sys.path
                       to import the app (`--api-dir`). Unset: the import runs from the root.
     apiContractDoc    default "plan_sync/API_CONTRACT.md". openapi_to_table: the doc whose
@@ -75,7 +81,11 @@ Keys of board.config.json (every one but `plans` is optional):
 `plan_dirs(cfg)`: {component: Path(dirname of path)} in config order, relative to the root.
 
 `inside(root, rel)`: the resolved path of `rel` when it is relative, has no `..` and resolves
-(symlinks followed) inside the root, else None. Every consumer path a tool reads goes through it.
+(symlinks followed) inside the root, else None. plan_lint.py reads every consumer file through
+`read_inside(root, rel)`, which uses it: (text, None) for a regular file inside the root of at
+most READ_CAP bytes (opened without following a final symlink and without blocking, then checked
+on the open descriptor), else (None, a fixed reason). The generators (prisma_to_mermaid,
+openapi_to_table) and plan_board still open their configured paths directly.
 
 `TEMPLATES_DIR`: the plugin's `skills/plan-templates/` (plan.schema.json, STORY_TEMPLATE.md,
 BUG_TEMPLATE.md, EPIC_TEMPLATE.md). The schema and templates are the plugin's, never the
@@ -87,6 +97,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any, Optional
@@ -120,6 +131,14 @@ DEFAULTS: dict[str, Any] = {
     "archDocs": [f"plan_sync/{d}.md" for d in
                  ("ARCHITECTURE", "FLOWCHART", "DATABASE", "API_CONTRACT", "SECURITY", "LOGGING_CONTRACT")],
 }
+
+
+# The generator keys that name a consumer file: validated like `archDocs` (null or "" = the default).
+GENERATOR_PATH_KEYS = ("databaseDoc", "apiContractDoc", "authPins")
+
+READ_CAP = 1 << 20  # a consumer file over 1 MiB is not read
+NOT_INSIDE = "is not a regular file inside the repository"
+TOO_LARGE = f"is larger than {READ_CAP} bytes; not read"
 
 
 class ConfigError(ValueError):
@@ -166,14 +185,72 @@ def inside(root: os.PathLike, rel: Any) -> Optional[Path]:
     return target if target != base else None
 
 
+def read_regular(path: os.PathLike, follow: bool = False) -> tuple[Optional[str], Optional[str]]:
+    """(text, None) for a regular file of at most READ_CAP bytes, else (None, a fixed reason).
+
+    Opened first (O_NONBLOCK: a FIFO never blocks; O_NOFOLLOW unless `follow`), then the open
+    descriptor is checked (fstat: a regular file, the size), so nothing is swapped in between."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | (0 if follow else getattr(os, "O_NOFOLLOW", 0))
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None, "is missing"
+    except (OSError, ValueError):
+        return None, NOT_INSIDE
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, NOT_INSIDE
+        if st.st_size > READ_CAP:
+            return None, TOO_LARGE
+        chunks, size = [], 0
+        while size <= READ_CAP:
+            chunk = os.read(fd, READ_CAP + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+    except OSError:
+        return None, NOT_INSIDE
+    finally:
+        os.close(fd)
+    if size > READ_CAP:
+        return None, TOO_LARGE
+    return b"".join(chunks).decode("utf-8", errors="replace"), None
+
+
+def read_inside(root: os.PathLike, rel: Any) -> tuple[Optional[str], Optional[str]]:
+    """(text, None) for a regular file inside the root (module docstring), else (None, a fixed reason)."""
+    path = inside(root, rel)
+    if path is None:
+        return None, NOT_INSIDE
+    return read_regular(path)
+
+
+def _rel_under(root: os.PathLike, where: Path) -> Optional[str]:
+    """`where` relative to the root when it lies under it (lexically, as given or resolved), else None."""
+    absolute = Path(os.path.normpath(os.path.abspath(where)))
+    for base in (Path(os.path.normpath(os.path.abspath(root))), Path(root).resolve()):
+        try:
+            rel = absolute.relative_to(base)
+        except ValueError:
+            continue
+        return rel.as_posix() if rel.parts else "."
+    return None
+
+
 def load_config(root: os.PathLike, path: Optional[os.PathLike] = None) -> dict[str, Any]:
     """The consumer's board.config.json with every default filled in (see the module docstring)."""
     where = config_path(root, path)
+    rel = _rel_under(root, where)
+    text, why = read_inside(root, rel) if rel is not None else read_regular(where, follow=True)
+    if text is None:
+        raise ConfigError(f"{where}: cannot read the configuration (it {why}); "
+                          "every consumer needs plan_sync/board.config.json with a `plans` list")
     try:
-        raw = json.loads(where.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise ConfigError(f"{where}: cannot read the configuration ({exc.strerror or exc}); "
-                          "every consumer needs plan_sync/board.config.json with a `plans` list") from exc
+        raw = json.loads(text)
+    except RecursionError as exc:
+        raise ConfigError(f"{where}: not valid JSON (nested too deeply)") from exc
     except ValueError as exc:
         raise ConfigError(f"{where}: not valid JSON ({exc})") from exc
     if not isinstance(raw, dict):
@@ -204,6 +281,11 @@ def load_config(root: os.PathLike, path: Optional[os.PathLike] = None) -> dict[s
         if not isinstance(extra, dict):
             raise ConfigError(f"{where}: `generators` must be an object")
         gens.update(extra)
+    for key in GENERATOR_PATH_KEYS:
+        if gens[key] is None or gens[key] == "":
+            gens[key] = GENERATOR_DEFAULTS[key]  # what the generators read an unset key as
+        elif not relative_ok(gens[key]):
+            raise ConfigError(f"{where}: `generators.{key}` must be a path relative to the root, without `..`")
     cfg["generators"] = gens
     return cfg
 

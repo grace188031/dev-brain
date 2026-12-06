@@ -21,9 +21,11 @@ A plugin cannot place files in a repository, so each doc has a starter next to t
 Every doc is also owed through `docs-impact.json`: a PR touching a mapped glob names the doc
 under `## Docs updated` or writes `None: <doc path>: <reason>` there. plan-lint enforces the set: the docs listed in `archDocs` of `plan_sync/board.config.json` (default these six), their generated markers, and the map once a story is Done.
 
-**Copy the starters** (each file's text after its `---` ruler), then fill every `{placeholder}`:
+**Copy the starters** (each file's text after its `---` ruler; never overwrite an existing doc, and
+never write through a symlink), then fill every `{placeholder}`:
 
     for d in ARCHITECTURE FLOWCHART DATABASE API_CONTRACT SECURITY LOGGING_CONTRACT; do
+      if [ -e "plan_sync/$d.md" ] || [ -L "plan_sync/$d.md" ]; then continue; fi
       sed '1,/^---$/d' "${CLAUDE_PLUGIN_ROOT}/skills/arch-docs/${d}_TEMPLATE.md" | sed '1{/^$/d;}' > "plan_sync/$d.md"
     done
 
