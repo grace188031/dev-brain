@@ -23,6 +23,18 @@
 #      requires). When this checkout has an origin, the marketplace repo must
 #      be it (credentials stripped first), unless --allow-other-marketplace.
 #      The working copy of .claude/settings.json must equal HEAD's.
+#      Then the USER-LEVEL CHECK (every mode, before any claude command, branch
+#      or edit): ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json is read,
+#      read-only. An extraKnownMarketplaces entry for the same marketplace whose
+#      ref is not the target pin (the committed pin here, the new release in
+#      --prepare), or is not a 40-hex SHA, or a file that cannot be read as JSON,
+#      REFUSES (exit 1) with the fix in order: remove that entry by hand (this
+#      script never edits that file), claude plugin marketplace update, claude
+#      plugin update --scope project, update-plugin.sh --check, restart the
+#      session (in --prepare: remove it, run --prepare again, restart). Such an
+#      entry can make claude install its ref instead of the pin. An entry AT the
+#      target pin is a WARNING (it goes stale at the next bump). Only that ref is
+#      ever printed from the file.
 #   1. claude plugin marketplace update <marketplace>; when it fails (the
 #      marketplace is not known here), claude plugin marketplace add
 #      <repo>#<pin> --scope project. Then claude plugin update <plugin>
@@ -34,11 +46,7 @@
 #      extraKnownMarketplaces); any other difference stops, diff printed. Any
 #      other file the claude commands changed (git status against the state
 #      before them) is listed and fails the run; nothing is reverted.
-#   3. Reads ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json, read-only: a
-#      WARNING when it has an extraKnownMarketplaces entry for the same
-#      marketplace (its ref is named only when it is a 40-hex SHA; nothing
-#      else of that file is printed; it is never edited). Then VERIFIES the
-#      install record (${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/
+#   3. VERIFIES the install record (${CLAUDE_CONFIG_DIR:-~/.claude}/plugins/
 #      installed_plugins.json): a scope "project" entry for this project must
 #      exist, and EVERY entry for this project path must be at
 #      DEV_BRAIN_VERSION and the pin; a user-level entry (no projectPath) of
@@ -49,8 +57,8 @@
 #      SessionStart must read "dev-brain plugin <version> loaded".
 #
 # --check: only reads (no claude, no fetch, no write), in both modes' terms:
-#   HEAD's pin and DEV_BRAIN_VERSION against the install record, the
-#   user-level entry, and, when this checkout is clean and exactly on its
+#   the user-level check above (a refusal stops it, exit 1), HEAD's pin and
+#   DEV_BRAIN_VERSION against the install record and, when this checkout is clean and exactly on its
 #   release tag, whether that release is newer than the pin (the releases in
 #   between are listed). Exit 0 when all are in step, 1 otherwise.
 #
@@ -70,22 +78,30 @@
 #      GUARD_DEFAULT_BRANCH, else origin's default branch, else main) is
 #      fetched and its committed pin validated as above (DEV_BRAIN_VERSION
 #      may be absent there); the marketplace repo must be this checkout's
-#      origin; the consumer's working tree must be clean.
+#      origin; the consumer's working tree must be clean. Then the user-level
+#      check above against the TARGET pin (an entry still at the old pin
+#      refuses).
 #   1. Compare the pin with the target and list the releases between. On the
 #      target already: the read-only sync-brain --check, then stop. Older
 #      than the pin: stop unless --allow-downgrade.
-#   2. git checkout --no-track -b chore/root/dev-brain-v<version> <base> (the
-#      branch must not exist locally or on origin); the one ref string of
+#   2. git checkout --no-track -b chore/root/dev-brain-v<version> <base>. A
+#      branch of that name with no commits of its own is reused: a local one
+#      whose tip is <base>'s commit is checked out; one only on origin at that
+#      commit gets a local branch made as above. A branch (local or on origin)
+#      at any other commit, or local and origin at different commits, refuses;
+#      nothing is deleted or forced. Then the one ref string of
 #      .claude/settings.json replaced in place (checked: jq -S of the result
 #      equals jq -S of the original with only that value set); every
 #      DEV_BRAIN_VERSION line of .claude/guard.conf rewritten in place with
 #      its quoting, or one added after the last GUARD_ line.
 #   3. Steps 1 and 2 of the default mode with the new ref, settled against
-#      the step-2 file (not HEAD), then step 3's user-level WARNING and the
-#      install record check (a mismatch is reported as a failed check).
+#      the step-2 file (not HEAD), then step 3's install record check (a
+#      mismatch is reported as a failed check).
 #   4. This checkout's scripts/ci/sync-brain.sh --root <consumer> --check
-#      (exit 3 or 4 stops), then the sync. Then, each that exists, one PASS
-#      or FAIL line each, all run: .github/scripts/lint-shell.sh,
+#      (exit 3 or 4 stops; drift, exit 1, is expected and only information:
+#      the sync writes it), then the sync. Then one PASS or FAIL line each,
+#      all run: sync-brain --check again (drift left after the sync is a
+#      failed check), then, each that exists: .github/scripts/lint-shell.sh,
 #      .github/scripts/test-detect-changes.sh,
 #      .github/scripts/tests/test-plan-lint-ci.sh (DEV_BRAIN_ROOT=<this
 #      checkout>), .claude/scripts/tests/test-brain-guard.sh, this checkout's
@@ -97,7 +113,15 @@
 #      sync-brain keep block: a script with a keep block (today
 #      test-detect-changes.sh, project-locked-cases) carries the project's
 #      own lines, which the sync keeps, so it is listed as "not run here"
-#      and left to CI. A failing check undoes nothing: it is work for the PR.
+#      and left to CI. Last, when the consumer has plan_sync/board.config.json,
+#      the NEW version's whole-repo plan lint, as consumer CI runs it:
+#      python3 <this checkout>/scripts/plan_lint.py --root <consumer>
+#      (PYTHONDONTWRITEBYTECODE=1, so this checkout stays clean); non-zero is
+#      a failed check with its non-zero lines shown: the consumer must be
+#      fixed (the docs or config the new version requires) before or with the
+#      bump PR, or CI fails on the next PR that touches a plan directory.
+#      Without that file, one line says it is skipped. A failing check undoes
+#      nothing: it is work for the PR.
 #   5. git status --short, git diff --stat, the "Upgrading from" block of
 #      every CHANGELOG.md entry after the pinned version up to the target,
 #      oldest first, verbatim; then what is left for you.
@@ -173,7 +197,7 @@ trap 'rm -rf "$TMP"; [ -z "$WIP" ] || rm -f "$WIP"' EXIT
 PLUG="<plugin>@<marketplace>"; MKT="<marketplace>"; MREPO="<repo>"; OLD_REF="<ref>"; OLD_VER=""
 TARGET="<target commit>"; VER=${WANT:-<version>}; BR="chore/root/dev-brain-v<version>"
 INTEG="<integration branch>"; START_NAME="<base>"; LABEL=security-reviewed
-CUR=0; TOTAL=5; [ "$MODE" = prepare ] || TOTAL=3
+CUR=0; TOTAL=5; [ "$MODE" = prepare ] || TOTAL=3; [ "$MODE" = check ] && TOTAL=2
 
 # q <word>: as typed in a shell; a <placeholder> stays readable.
 q() { case $1 in *[!A-Za-z0-9_./:@#=+,%-]*) case $1 in *'<'*'>'*) printf '%s' "$1" ;; *) printf '%q' "$1" ;; esac ;; *) printf '%s' "$1" ;; esac; }
@@ -204,10 +228,11 @@ vkey() { local a b c; IFS=. read -r a b c <<< "$1"; printf '%06d%06d%06d' "$a" "
 vlt() { [[ $(vkey "$1") < $(vkey "$2") ]]; }
 
 # What is done, so a stop prints the recovery from the real state.
-BRANCHED=no; EDITED_S=no; EDITED_G=no; PLUGGED=no; SETTLED=no; SYNCED=no; NEED_S=yes; LOCAL_OK=no
+BR_MODE=new; BRANCHED=no; EDITED_S=no; EDITED_G=no; PLUGGED=no; SETTLED=no; SYNCED=no; NEED_S=yes; LOCAL_OK=no
 state_done() {
   local d=""
-  [ "$BRANCHED" = yes ] && d="$d; branch $BR created from $START_NAME"
+  if [ "$BRANCHED" = yes ] && [ "$BR_MODE" = local ]; then d="$d; the existing branch $BR (no commits of its own) checked out"
+  elif [ "$BRANCHED" = yes ]; then d="$d; branch $BR created from $START_NAME"; fi
   [ "$EDITED_S" = yes ] && d="$d; $S: source.ref set to $TARGET"
   [ "$EDITED_G" = yes ] && d="$d; $G: DEV_BRAIN_VERSION=$VER"
   [ "$PLUGGED" = yes ] && d="$d; plugin updated locally ($PLUG)"
@@ -230,12 +255,16 @@ checks_list() {
 }
 print_checks() {
   local line label rest envv
+  printf '  $ bash %s --root %s --check\n' "$(q "$SYNC")" "$(q "$CONS")"
+  printf '    (again, after the sync: drift left is a failed check)\n'
   while IFS= read -r line; do
     label=${line%%|*}; rest=${line#*|}; envv=${rest#*|}
     if [ "$envv" = DEV_BRAIN_ROOT ]; then printf '  $ DEV_BRAIN_ROOT=%s %s\n' "$(q "$PLUGIN")" "$label"; else printf '  $ %s\n' "$label"; fi
   done < <(checks_list)
   printf '    (each that exists in the consumer, byte-identical to this checkout'"'"'s template and without a\n'
   printf '    sync-brain keep block; plan-lint-ci.sh guards only with --full)\n'
+  printf '  $ python3 %s --root %s\n' "$(q "$PLUGIN/scripts/plan_lint.py")" "$(q "$CONS")"
+  printf '    (only when the consumer has plan_sync/board.config.json: the plan lint of v%s, as CI runs it)\n' "$VER"
 }
 # plugin_cmds <ref>: the local plugin commands, as run by step 1 (default) or 3 (--prepare).
 plugin_cmds() {
@@ -258,7 +287,8 @@ recovery() {
     sync_closing
     return
   fi
-  [ "$BRANCHED" = yes ] || show_cmd git checkout --no-track -b "$BR" "$START_NAME"
+  if [ "$BRANCHED" = no ] && [ "$BR_MODE" = local ]; then show_cmd git checkout "$BR"
+  elif [ "$BRANCHED" = no ]; then show_cmd git checkout --no-track -b "$BR" "$START_NAME"; fi
   if [ "$EDITED_S" = no ] && [ "$NEED_S" = yes ]; then
     printf '    in %s set extraKnownMarketplaces.%s.source.ref to %s (that one string, nothing else)\n' "$S" "$MKT" "$TARGET"
   fi
@@ -353,25 +383,42 @@ read_pin() {
   LABEL=$(conf_get "$2" GUARD_REVIEW_LABEL); LABEL=${LABEL:-security-reviewed}
   say "the consumer pins $MREPO at $OLD_REF (plugin $PLUG), DEV_BRAIN_VERSION=${OLD_VER:-<unset>}"
 }
-# user_level <pin>: the user-level settings, read-only. Sets USER_OFF=yes when it has an entry
-# for this marketplace at another ref (or one that cannot be read). Prints only that ref.
-USER_OFF=no
-user_level() {
-  local f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" has ref
+# user_gate <target pin>: the user-level settings, read-only, before any claude command, branch
+# or edit. An entry for this marketplace off <target pin> (or not a 40-hex SHA, or a file that
+# cannot be read as JSON: then whether it has one is unknown) refuses with the fix in order; an
+# entry at <target pin> is a WARNING. Only that ref is ever printed from the file.
+user_gate() {
+  local f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" has ref why
   [ -f "$f" ] || { say "user-level settings: no $f"; return 0; }
   # shellcheck disable=SC2016  # jq variable
   has=$(jq -r --arg k "$MKT" 'if (.extraKnownMarketplaces | type) == "object" and (.extraKnownMarketplaces | has($k)) then "yes" else "no" end' "$f" 2>/dev/null) \
-    || { say "WARNING: $f could not be read as JSON; check by hand that it has no extraKnownMarketplaces.$MKT entry"; USER_OFF=yes; return 0; }
-  [ "$has" = yes ] || { say "user-level settings: no extraKnownMarketplaces.$MKT entry in $f (good)"; return 0; }
-  # shellcheck disable=SC2016
-  ref=$(jq -r --arg k "$MKT" '.extraKnownMarketplaces[$k].source.ref | if type == "string" then . else "" end' "$f" 2>/dev/null) || ref=""
-  [[ $ref =~ $PI_HEX_RE ]] || ref=""
-  if [ "$ref" = "$1" ]; then
-    say "WARNING: $f has an extraKnownMarketplaces.$MKT entry (at the pin today). Remove it by hand: the project's $S is the only pin, and a user-level copy goes stale at the next bump."
+    || has=unreadable
+  case $has in
+    no) say "user-level settings: no extraKnownMarketplaces.$MKT entry in $f (good)"; return 0 ;;
+    yes)
+      # shellcheck disable=SC2016
+      ref=$(jq -r --arg k "$MKT" '.extraKnownMarketplaces[$k].source.ref | if type == "string" then . else "" end' "$f" 2>/dev/null) || ref=""
+      [[ $ref =~ $PI_HEX_RE ]] || ref=""
+      if [ "$ref" = "$1" ]; then
+        say "WARNING: $f has an extraKnownMarketplaces.$MKT entry (at the target pin today). Remove it by hand: the project's $S is the only pin, and a user-level copy goes stale at the next bump. (This script never edits that file.)"
+        return 0
+      fi
+      why="has an extraKnownMarketplaces.$MKT entry at ${ref:-a ref that is not a commit SHA}, not the target pin $1: it can make claude install that ref instead of the pin, and the installed plugin is then never verified" ;;
+    *) why="could not be read as JSON, so whether it has an extraKnownMarketplaces.$MKT entry (which can make claude install another ref than the pin) is unknown" ;;
+  esac
+  say "the user-level settings $f $why."
+  say "The fix, in this order (this script never edits that file):"
+  printf '  1. remove the extraKnownMarketplaces.%s entry from %s by hand (if the file is not JSON, repair it first)\n' "$MKT" "$f"
+  if [ "$MODE" = prepare ]; then
+    printf '  2. $ bash %s --prepare   (run this again: it updates the marketplace and the plugin to v%s itself)\n' "$(q "$PLUGIN/scripts/update-plugin.sh")" "$VER"
+    printf '  3. after the bump: restart the Claude Code session; SessionStart must read "dev-brain plugin %s loaded"\n' "$VER"
   else
-    USER_OFF=yes
-    say "WARNING: $f has an extraKnownMarketplaces.$MKT entry at ${ref:-a ref that is not a commit SHA}, not the pin $1. It can make claude install that ref instead of the pin. Remove the entry by hand: the project's $S is the only pin. (This script never edits that file.)"
+    printf '  2. $ claude plugin marketplace update %s\n' "$MKT"
+    printf '  3. $ claude plugin update %s --scope project\n' "$PLUG"
+    printf '  4. $ bash %s --check\n' "$(q "$PLUGIN/scripts/update-plugin.sh")"
+    printf '  5. restart the Claude Code session; SessionStart must read "dev-brain plugin %s loaded"\n' "${OLD_VER:-<version>}"
   fi
+  refuse "the user-level settings $f hold an extraKnownMarketplaces.$MKT entry off the target pin $1, or cannot be read (above); fix it by hand as listed"
 }
 # record_check <version> <sha>: every install record entry of this project, and the
 # user-level ones; sets REC_OK yes only when pi_verify_record says ok and no user-level entry
@@ -525,16 +572,14 @@ read_head_pin() {
 
 # ======================================================================== --check
 if [ "$MODE" = check ]; then
-  step 0 "Read the committed pin (read-only: no claude, no fetch, no write)"
+  step 0 "Read the committed pin and the user-level settings (read-only: no claude, no fetch, no write)"
   read_head_pin
+  user_gate "$OLD_REF"
   OFF=0
   step 1 "The installed plugin against the pin"
   record_check "$OLD_VER" "$OLD_REF"
   [ "$REC_OK" = yes ] || { OFF=$((OFF + 1)); say "OUT OF STEP: the local plugin is not $OLD_VER at the pin; run update-plugin.sh without --check"; }
-  step 2 "User-level settings"
-  user_level "$OLD_REF"
-  [ "$USER_OFF" = no ] || OFF=$((OFF + 1))
-  step 3 "A newer release in this checkout?"
+  step 2 "A newer release in this checkout?"
   PVER=$(jq -r '.version // empty' "$PLUGIN/.claude-plugin/plugin.json" 2>/dev/null) || PVER=""
   HEADC=$(git -C "$PLUGIN" rev-parse -q --verify HEAD 2>/dev/null) || HEADC=""
   TAGC=""
@@ -558,8 +603,9 @@ fi
 
 # ======================================================================== default mode
 if [ "$MODE" = sync ]; then
-  step 0 "Read and validate the committed pin"
+  step 0 "Read and validate the committed pin; the user-level settings"
   read_head_pin
+  user_gate "$OLD_REF"
   if ! git diff --quiet HEAD -- "$S" 2>/dev/null; then
     git --no-pager diff HEAD -- "$S"
     refuse "$S has local changes (above): commit or restore them first; this run restores the file from HEAD after claude rewrites it"
@@ -592,8 +638,7 @@ if [ "$MODE" = sync ]; then
     else say "(a file that already had local changes changed again; git status lists the same paths)"; git status --short; fi
     fail "the claude commands changed other files in the consumer (listed above); nothing was reverted. Check them"
   fi
-  step 3 "Verify: user-level settings, the install record"
-  user_level "$OLD_REF"
+  step 3 "Verify: the install record"
   record_check "$OLD_VER" "$OLD_REF"
   [ "$REC_OK" = yes ] || fail "the installed plugin is not verified at $OLD_VER / $OLD_REF (above): never assume it is"
   sync_closing
@@ -660,6 +705,8 @@ say "consumer: $CONS, base $START_NAME ($START)"
 git show "$START:$S" > "$TMP/settings.start" 2>/dev/null || prereq "$START_NAME has no committed $S"
 git show "$START:$G" > "$TMP/guard.start" 2>/dev/null || prereq "$START_NAME has no committed $G"
 read_pin "$TMP/settings.start" "$TMP/guard.start" "the committed $S" no
+# Against the TARGET pin: an entry still at the old pin is exactly what makes step 3 fail.
+user_gate "$TARGET"
 
 step 1 "Compare the pin with the target"
 compare
@@ -679,10 +726,34 @@ if [ "$DIR" = same ]; then
   esac
 fi
 
-branch_taken() { git show-ref -q --verify "refs/heads/$BR" || git show-ref -q --verify "refs/remotes/origin/$BR"; }
+# branch_state: BR_MODE new | local (reuse the local branch) | origin (make it from $START) | taken,
+# with BR_WHY for taken. A branch with no commits of its own is one whose tip is $START.
+branch_state() {
+  local l o
+  l=$(git rev-parse -q --verify "refs/heads/$BR^{commit}" 2>/dev/null) || l=""
+  o=$(git rev-parse -q --verify "refs/remotes/origin/$BR^{commit}" 2>/dev/null) || o=""
+  BR_WHY=""
+  if [ -z "$l" ] && [ -z "$o" ]; then BR_MODE=new
+  elif [ -n "$l" ] && [ -n "$o" ] && [ "$l" != "$o" ]; then
+    BR_MODE=taken; BR_WHY="the branch $BR already exists locally and on origin at different commits: reconcile or delete it, or finish the bump there"
+  elif [ "${l:-$o}" != "$START" ]; then
+    BR_MODE=taken; BR_WHY="the branch $BR already exists (locally or on origin) and has commits of its own (it is not at $START_NAME's commit): delete it, or finish the bump there"
+  elif [ -n "$l" ]; then BR_MODE=local
+  else BR_MODE=origin; fi
+}
+branch_state
+case $BR_MODE in
+  local) BR_SAY="the branch $BR exists locally at $START_NAME's commit (no commits of its own)" ;;
+  origin) BR_SAY="the branch $BR exists only on origin, at $START_NAME's commit (no commits of its own)" ;;
+  *) BR_SAY="" ;;
+esac
 if [ "$DRY" = yes ]; then
   printf '\n--dry-run: what the run would do (nothing below was run or written):\n'
-  branch_taken && fail "the branch $BR already exists (locally or on origin)"
+  [ "$BR_MODE" != taken ] || fail "$BR_WHY"
+  case $BR_MODE in
+    local) say "$BR_SAY: it would be checked out and reused" ;;
+    origin) say "$BR_SAY: a local branch would be created from $START_NAME (no tracking)" ;;
+  esac
   if [ "$NEED_S" = yes ]; then
     edit_settings "$TMP/settings.start" "$TMP/settings.new" || fail "$EDIT_ERR"
     diff -u --label "a/$S" --label "b/$S" "$TMP/settings.start" "$TMP/settings.new"
@@ -694,9 +765,17 @@ if [ "$DRY" = yes ]; then
 fi
 
 step 2 "Branch $BR from $START_NAME; edit the pin and DEV_BRAIN_VERSION"
-branch_taken && refuse "the branch $BR already exists (locally or on origin): delete it, or finish the bump there"
-show_cmd git checkout --no-track -b "$BR" "$START_NAME"
-git checkout -q --no-track -b "$BR" "$START" || fail "git checkout -b $BR failed"
+[ "$BR_MODE" != taken ] || refuse "$BR_WHY"
+if [ "$BR_MODE" = local ]; then
+  say "$BR_SAY: reused"
+  show_cmd git checkout "$BR"
+  git checkout -q "$BR" || fail "git checkout $BR failed"
+  [ "$(git rev-parse HEAD)" = "$START" ] || fail "after the checkout $BR is not at $START (changed meanwhile?)"
+else
+  [ "$BR_MODE" = new ] || say "$BR_SAY: a local branch is created from $START_NAME"
+  show_cmd git checkout --no-track -b "$BR" "$START_NAME"
+  git checkout -q --no-track -b "$BR" "$START" || fail "git checkout -b $BR failed"
+fi
 BRANCHED=yes
 { cmp -s "$S" "$TMP/settings.start" && cmp -s "$G" "$TMP/guard.start"; } || fail "the checked-out $S or $G differs from $START_NAME's committed copy (a git filter?)"
 if [ "$NEED_S" = yes ]; then
@@ -733,7 +812,6 @@ if [ -n "$OTHER" ]; then
   fail "the consumer has other changes after the plugin update (listed above); check them before going on"
 fi
 CHECKS_FAILED=0
-user_level "$TARGET"
 record_check "$VER" "$TARGET"
 LOCAL_OK=$REC_OK
 if [ "$LOCAL_OK" = no ]; then
@@ -746,7 +824,7 @@ show_cmd bash "$SYNC" --root "$CONS" --check
 bash "$SYNC" --root "$CONS" --check; RC=$?
 case $RC in
   0) say "sync-brain --check: no drift" ;;
-  1) say "sync-brain --check: drift, as expected for a new release (keep-block report above)" ;;
+  1) say "sync-brain --check: drift before the sync (listed above; its last line counts the files), as expected for a new release: the sync below writes it. Information, not a failed check; the check after the sync counts" ;;
   3) fail "sync-brain --check exit 3: CLAUDE.md lacks the dev-brain core markers (its message above)" ;;
   4) fail "sync-brain --check exit 4: a file has no keep markers while the template has some (its message above; --force-defaults accepts the template defaults)" ;;
   *) fail "sync-brain --check exit $RC (its message above)" ;;
@@ -761,6 +839,15 @@ case $RC in
 esac
 SYNCED=yes
 NCHECK=0
+# The sync is done: any drift left now is a failed check (sync-brain is a no-op when run twice).
+NCHECK=$((NCHECK + 1)); log="$TMP/check-$NCHECK.log"
+bash "$SYNC" --root "$CONS" --check > "$log" 2>&1; RC=$?
+if [ "$RC" -eq 0 ]; then printf 'PASS  bash %s --root %s --check\n' "$SYNC" "$CONS"
+else
+  CHECKS_FAILED=$((CHECKS_FAILED + 1))
+  printf 'FAIL  bash %s --root %s --check (exit %s): drift left after the sync; its last lines:\n' "$SYNC" "$CONS" "$RC"
+  tail -20 "$log" | sed 's/^/      | /'
+fi
 while IFS= read -r line; do
   label=${line%%|*}; rest=${line#*|}; path=${rest%%|*}; envv=${rest#*|}
   [ "$path" = - ] || [ -f "$path" ] || continue
@@ -788,6 +875,29 @@ while IFS= read -r line; do
   fi
 done < <(checks_list)
 [ "$FULL" = yes ] || say "plan-lint-ci.sh guards (the whole hook suite) not run: pass --full to run it"
+# The new version's whole-repo plan lint, as consumer CI runs it on a PR that touches a plan
+# directory. Its output is already sanitised for consumer-derived text (plan_lint.py shown());
+# only the zero-count class lines are left out.
+LINT_FAILED=no
+LINT="$PLUGIN/scripts/plan_lint.py"
+if [ ! -f plan_sync/board.config.json ]; then
+  say "no plan_sync/board.config.json in the consumer: the plan lint of v$VER is skipped"
+elif ! command -v python3 >/dev/null 2>&1; then
+  CHECKS_FAILED=$((CHECKS_FAILED + 1)); LINT_FAILED=yes
+  printf 'FAIL  python3 %s --root %s: python3 is not on PATH, the plan lint did not run\n' "$LINT" "$CONS"
+elif [ ! -f "$LINT" ]; then
+  CHECKS_FAILED=$((CHECKS_FAILED + 1)); LINT_FAILED=yes
+  printf 'FAIL  python3 %s --root %s: this checkout has no scripts/plan_lint.py\n' "$LINT" "$CONS"
+else
+  NCHECK=$((NCHECK + 1)); log="$TMP/check-$NCHECK.log"
+  env -u DEV_BRAIN_ROOT PYTHONDONTWRITEBYTECODE=1 python3 "$LINT" --root "$CONS" > "$log" 2>&1; RC=$?
+  if [ "$RC" -eq 0 ]; then printf 'PASS  python3 %s --root %s\n' "$LINT" "$CONS"
+  else
+    CHECKS_FAILED=$((CHECKS_FAILED + 1)); LINT_FAILED=yes
+    printf 'FAIL  python3 %s --root %s (exit %s); the plan lint of v%s, its non-zero lines:\n' "$LINT" "$CONS" "$RC" "$VER"
+    grep -vE '^[[:space:]]+[A-Za-z_.]+[[:space:]]+0$' "$log" | sed 's/^/      | /'
+  fi
+fi
 
 step 5 "Report"
 git status --short
@@ -815,6 +925,9 @@ else
   done
 fi
 prepare_closing
+if [ "$LINT_FAILED" = yes ]; then
+  say "the plan lint of v$VER fails on this consumer (FAIL above): this must be fixed in the consumer (the docs or config v$VER requires) before or with the bump PR; CI fails on the next PR that touches a plan directory"
+fi
 if [ "$CHECKS_FAILED" -gt 0 ]; then
   say "$CHECKS_FAILED check(s) failed (FAIL lines above): fix them in this branch before the PR; the edits are kept"
   exit 1
