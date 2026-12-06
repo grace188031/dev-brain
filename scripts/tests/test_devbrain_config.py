@@ -53,6 +53,35 @@ class ConfigTests(unittest.TestCase):
             "authPins": "plan_sync/api-auth-pins.json", "authPinsCheck": False, "appModule": "app.main:app", "authModule": "app.auth",
             "importEnv": {}, "inHandlerAuth": {}})
 
+    def test_arch_docs_default_to_the_six_docs(self) -> None:
+        self.write({"plans": PLANS})
+        self.assertEqual(dc.load_config(self.root)["archDocs"], [
+            "plan_sync/ARCHITECTURE.md", "plan_sync/FLOWCHART.md", "plan_sync/DATABASE.md",
+            "plan_sync/API_CONTRACT.md", "plan_sync/SECURITY.md", "plan_sync/LOGGING_CONTRACT.md"])
+
+    def test_arch_docs_may_be_extended_or_emptied(self) -> None:
+        for docs in (["plan_sync/ARCHITECTURE.md", "plan_sync/ops/RUNBOOK.md"], []):
+            self.write({"plans": PLANS, "archDocs": docs})
+            self.assertEqual(dc.load_config(self.root)["archDocs"], docs)
+
+    def test_arch_docs_must_be_a_list_of_relative_paths(self) -> None:
+        for bad in ("plan_sync/ARCHITECTURE.md", None, {"a": "b"}, [1], [""], ["/etc/passwd"],
+                    ["../outside.md"], ["plan_sync/../../x.md"]):
+            self.write({"plans": PLANS, "archDocs": bad})
+            with self.assertRaises(dc.ConfigError, msg=repr(bad)) as ctx:
+                dc.load_config(self.root)
+            self.assertIn("archDocs", str(ctx.exception))
+
+    def test_inside_keeps_a_path_in_the_root(self) -> None:
+        (self.root / "plan_sync" / "A.md").write_text("# A\n", encoding="utf-8")
+        self.assertEqual(dc.inside(self.root, "plan_sync/A.md"), (self.root / "plan_sync" / "A.md").resolve())
+        self.assertEqual(dc.inside(self.root, "plan_sync/missing.md"),
+                         (self.root / "plan_sync" / "missing.md").resolve())
+        with tempfile.TemporaryDirectory() as other:
+            os.symlink(other, self.root / "plan_sync" / "out")
+            for bad in ("/etc/passwd", "../x", "plan_sync/out/x.md", "", ".", "a\0b"):
+                self.assertIsNone(dc.inside(self.root, bad), bad)
+
     def test_every_documented_key_is_in_the_docstring(self) -> None:
         doc = dc.__doc__
         for key in list(dc.DEFAULTS) + ["plans", "generators"] + list(dc.GENERATOR_DEFAULTS):

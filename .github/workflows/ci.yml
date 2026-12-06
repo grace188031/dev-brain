@@ -76,8 +76,10 @@ jobs:
       - name: plan_lint on the fixture consumer (TOTAL 0)
         run: |
           set -uo pipefail
-          OUT=$(python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer)
+          OUT=$(python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer); RC=$?
           printf '%s\n' "$OUT"
+          # Every block (each plan, arch-docs) prints its own TOTAL line, so the exit code is the verdict.
+          [ "$RC" -eq 0 ] || { echo "::error::plan_lint on the fixture consumer exited $RC"; exit 1; }
           # The summary line is column-aligned ("  TOTAL   ...   0"); any other count fails.
           grep -qE '^[[:space:]]*TOTAL[[:space:]]+0$' <<< "$OUT" || { echo "::error::plan_lint on the fixture consumer is not TOTAL 0"; exit 1; }
 

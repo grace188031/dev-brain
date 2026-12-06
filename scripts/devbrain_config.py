@@ -37,6 +37,12 @@ Keys of board.config.json (every one but `plans` is optional):
   ghTimeoutSeconds    number, default 8. plan_board: `gh pr list` timeout; gh is optional.
   artifactUrl         default "". plan_board: the private page the board is republished to,
                       when there is one. A URL, never written into this repository.
+  archDocs            list of doc paths relative to the root (no leading `/`, no `..`), default
+                      the six of the plugin's arch-docs skill: plan_sync/ARCHITECTURE.md,
+                      FLOWCHART.md, DATABASE.md, API_CONTRACT.md, SECURITY.md, LOGGING_CONTRACT.md.
+                      plan_lint's arch-docs check: each must exist inside the root with a `# `
+                      title. A project may add docs (ops runbooks) or drop one; [] switches the
+                      existence check off (plan_lint prints a NOTICE).
   generators          object, merged over these defaults (a key the file omits keeps its default):
     schema            default null. prisma_to_mermaid: the schema file (Prisma schema language),
                       relative to the root. Unset: `--schema` is required.
@@ -67,6 +73,9 @@ Keys of board.config.json (every one but `plans` is optional):
                       signature), where no dependency shows it.
 
 `plan_dirs(cfg)`: {component: Path(dirname of path)} in config order, relative to the root.
+
+`inside(root, rel)`: the resolved path of `rel` when it is relative, has no `..` and resolves
+(symlinks followed) inside the root, else None. Every consumer path a tool reads goes through it.
 
 `TEMPLATES_DIR`: the plugin's `skills/plan-templates/` (plan.schema.json, STORY_TEMPLATE.md,
 BUG_TEMPLATE.md, EPIC_TEMPLATE.md). The schema and templates are the plugin's, never the
@@ -108,6 +117,8 @@ DEFAULTS: dict[str, Any] = {
     "outputMd": "plan_sync/BOARD.md",
     "ghTimeoutSeconds": 8,
     "artifactUrl": "",
+    "archDocs": [f"plan_sync/{d}.md" for d in
+                 ("ARCHITECTURE", "FLOWCHART", "DATABASE", "API_CONTRACT", "SECURITY", "LOGGING_CONTRACT")],
 }
 
 
@@ -134,6 +145,27 @@ def config_path(root: os.PathLike, path: Optional[os.PathLike] = None) -> Path:
     return Path(path) if path is not None else Path(root) / CONFIG_REL
 
 
+def relative_ok(rel: Any) -> bool:
+    """A non-empty path string relative to the root: no leading `/`, no `..`, no NUL."""
+    if not isinstance(rel, str) or not rel or "\0" in rel:
+        return False
+    parts = Path(rel).parts
+    return bool(parts) and not Path(rel).is_absolute() and ".." not in parts
+
+
+def inside(root: os.PathLike, rel: Any) -> Optional[Path]:
+    """The resolved path of `rel` when it stays inside the root once symlinks are followed, else None."""
+    if not relative_ok(rel):
+        return None
+    base = Path(root).resolve()
+    try:
+        target = (base / rel).resolve()
+        target.relative_to(base)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return target if target != base else None
+
+
 def load_config(root: os.PathLike, path: Optional[os.PathLike] = None) -> dict[str, Any]:
     """The consumer's board.config.json with every default filled in (see the module docstring)."""
     where = config_path(root, path)
@@ -155,12 +187,14 @@ def load_config(root: os.PathLike, path: Optional[os.PathLike] = None) -> dict[s
         comp, rel = (entry.get("component"), entry.get("path")) if isinstance(entry, dict) else (None, None)
         if not isinstance(comp, str) or not comp or not isinstance(rel, str) or not rel:
             raise ConfigError(f"{where}: plans[{i}] needs a `component` name and a `path` to its plan.json")
-        parts = Path(rel).parts
-        if Path(rel).is_absolute() or ".." in parts or not parts:
+        if not relative_ok(rel):
             raise ConfigError(f"{where}: plans[{i}].path {rel!r} must be relative to the root, without `..`")
         if comp in seen:
             raise ConfigError(f"{where}: plans names component {comp!r} twice")
         seen.add(comp)
+    docs = raw.get("archDocs", DEFAULTS["archDocs"])
+    if not isinstance(docs, list) or not all(relative_ok(d) for d in docs):
+        raise ConfigError(f"{where}: `archDocs` must be a list of doc paths relative to the root, without `..`")
     cfg: dict[str, Any] = copy.deepcopy(DEFAULTS)
     cfg.update({k: v for k, v in raw.items() if k != "generators"})
     cfg["plans"] = [{"component": e["component"], "path": e["path"]} for e in plans]

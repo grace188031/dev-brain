@@ -819,6 +819,11 @@ present 'no second copy in a component plan folder, and no separate API types do
 present '"plan_sync/ARCHITECTURE.md"' "$ARCH_SKILL"
 # start.md's missing-doc warning names the starter to copy.
 present 'Create plan_sync/<DOC>.md before the first feature story, from ${CLAUDE_PLUGIN_ROOT}/skills/arch-docs/<DOC>_TEMPLATE.md.`' "$START"
+# The doc set is a synced core rule, and plan_lint's arch-docs block enforces it (`archDocs`).
+present 'the architecture doc set in `plan_sync/` (ARCHITECTURE, FLOWCHART, DATABASE, API_CONTRACT, SECURITY, LOGGING_CONTRACT) exists before the first feature story' "$CORE"
+present 'plan-lint fails when a listed doc is missing' "$CORE"
+present 'plan-lint enforces the set' "$ARCH_SKILL"
+present '`archDocs`' "$PLUGIN/skills/plan-docs/SKILL.md"
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
