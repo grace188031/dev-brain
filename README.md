@@ -286,7 +286,8 @@ a release.
 - A `GUARD_MUST_PASS` rule that reads `@workflow:VAR` needs an uncommented `VAR='...'` line of
   its own (after optional spaces or `export `), with nothing after the closing quote but a
   comment.
-- Changes to logging, monitoring, telemetry or the error tracker are no longer merged unattended.
+- Changes to logging, monitoring, telemetry, OpenTelemetry, tracing or the error tracker are no
+  longer merged unattended.
 - The full list is in CHANGELOG.md, "Upgrading from v0.1.7".
 
 #### Upgrading to v0.1.7 from v0.1.6

@@ -42,7 +42,7 @@ ALLOW_LINE=$(cat <<'PIN'
 PIN
 )
 DENY_LINE=$(cat <<'PIN'
-DENY_RE='auth|login|sign-?in|jwt|token|secret|passw|credential|api-?key|payment|checkout|stripe|webhook|coupon|refund|claim|presign|plt_|upload|account|layout\.tsx|middleware|protected-routes|settings|config|database-url|(^|/)(main|db|dependencies)\.py$|cors|csp|turnstile|admin|tenant|redact|logger|logging|(^|[-_./])logs?([-_./]|$)|monitor|telemetry|observab|error-?track|sentry|(^|/)e2e/|security|consent|claude\.md|(^|/)\.|\.\.'
+DENY_RE='auth|login|sign-?in|jwt|token|secret|passw|credential|api-?key|payment|checkout|stripe|webhook|coupon|refund|claim|presign|plt_|upload|account|layout\.tsx|middleware|protected-routes|settings|config|database-url|(^|/)(main|db|dependencies)\.py$|cors|csp|turnstile|admin|tenant|redact|logger|logging|(^|[-_./])logs?([-_./]|$)|monitor|telemetry|(^|[-_./])otel|tracing|observab|error[-_]?track|sentry|(^|/)e2e/|security|consent|claude\.md|(^|/)\.|\.\.'
 PIN
 )
 # What the template must produce for a two-component consumer (the old literal allow-list).
@@ -416,6 +416,17 @@ if [ "$N_ALLOW" = 1 ] && [ "$N_DENY" = 1 ] && [ -n "$LIVE_ALLOW" ] && [ -n "$LIV
            frontend/app/tests/unit/telemetry.test.ts backend/backend_plan/stories/story-9-22-observability.md \
            backend/apps/python-api/tests/logs/test_x.py frontend/frontend_plan/bugs/bug-9-23-errortracking.md; do
     if in_allow "$p" && in_deny "$p"; then ok "allow-listed, security list stops it (logger, logs, monitor, telemetry, error tracker): $p"; else bad "allow-listed, security list stops it (logger, logs, monitor, telemetry, error tracker): $p"; fi
+  done
+  # Review round 2: error_tracker / error_tracking, OpenTelemetry (`otel` at a word start) and tracing.
+  for p in frontend/frontend_plan/stories/story-9-26-error_tracker-sampling.md backend/apps/python-api/tests/test_error_tracking.py \
+           backend/apps/python-api/tests/test_otel_exporter.py frontend/app/tests/unit/otel.test.ts frontend/app/tests/unit/OTEL-setup.test.ts \
+           frontend/app/tests/unit/opentelemetry-setup.test.ts backend/backend_plan/stories/story-9-27-request-tracing.md \
+           backend/apps/python-api/tests/tracing/test_x.py frontend/app/tests/unit/Tracing.test.ts; do
+    if in_allow "$p" && in_deny "$p"; then ok "allow-listed, security list stops it (error tracker, otel, tracing): $p"; else bad "allow-listed, security list stops it (error tracker, otel, tracing): $p"; fi
+  done
+  # ... and `otel` inside another word is not OpenTelemetry.
+  for p in backend/backend_plan/stories/story-9-28-hotel-search.md frontend/app/tests/unit/hotels.test.ts; do
+    if in_allow "$p" && ! in_deny "$p"; then ok "unattended (otel inside a word): $p"; else bad "unattended (otel inside a word): $p"; fi
   done
   # ... while a vendor-only name, a word with `logs` inside it and a toggle stay unattended.
   for p in backend/backend_plan/bugs/bug-9-21-datadog-events.md frontend/app/tests/unit/catalogs/x.test.ts \
