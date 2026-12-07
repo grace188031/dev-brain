@@ -590,6 +590,68 @@ class Round(MergeOnly):
         rc, level, rng, out = self.round("A", "none", reviewed="none", head=self.reviewed)
         self.assertEqual((rc, level), (0, "none"), out)
 
+    # --- gate review N5 and N6: the level is the maximum of every earlier round's class, by default ---
+    def round_out(self, *extra, head=None):
+        head = head or self.git("rev-parse", "HEAD")
+        p = subprocess.run([sys.executable, "-I", str(TOOL), "round", "--repo", str(self.repo), "--head", head,
+                            "--base", "staging", *extra], capture_output=True, text=True)
+        get = lambda k: (re.findall(rf"^{k}: (\S+)", p.stdout, re.M) or [None])[-1]  # noqa: E731
+        return p.returncode, get("LEVEL"), get("RANGE"), get("HIGHEST"), p.stdout + p.stderr
+
+    def test_round_prints_the_highest_class_to_record(self):
+        head = self.commit("g.txt", "fix\n", "fix")
+        rc, level, rng, top, out = self.round_out("--class", "B", "--last-class", "D", "--reviewed", self.reviewed, head=head)
+        self.assertEqual((rc, level, top), (0, "high", "D"), out)
+        rc, level, rng, top, out = self.round_out("--class", "C", "--last-class", "none", "--reviewed", "none",
+                                                  head=self.reviewed)
+        self.assertEqual((rc, level, top), (0, "medium", "C"), out)
+
+    def test_recording_highest_keeps_the_maximum_across_three_rounds(self):
+        # Round 1 at D, round 2 at B (recorded HIGHEST D), round 3 at C: still high, still the delta.
+        h2 = self.commit("g.txt", "fix\n", "fix 2")
+        rc, level, rng, top2, out = self.round_out("--class", "B", "--last-class", "D", "--reviewed", self.reviewed, head=h2)
+        self.assertEqual((rc, top2), (0, "D"), out)
+        h3 = self.commit("h.txt", "fix\n", "fix 3")
+        rc, level, rng, top3, out = self.round_out("--class", "C", "--last-class", top2, "--reviewed", h2, head=h3)
+        self.assertEqual((rc, level, rng, top3), (0, "high", f"{h2}..{h3}", "D"), out)
+
+    def test_last_class_may_list_every_earlier_round(self):
+        head = self.commit("g.txt", "fix\n", "fix")
+        for earlier in ["D B", "B,D", "B D C", " D "]:
+            with self.subTest(earlier=earlier):
+                rc, level, rng, top, out = self.round_out("--class", "C", "--last-class", earlier,
+                                                          "--reviewed", self.reviewed, head=head)
+                self.assertEqual((rc, level, rng, top), (0, "high", f"{self.reviewed}..{head}", "D"), out)
+
+    def test_unreadable_earlier_class_fails_toward_the_whole_pr_at_high(self):
+        head = self.commit("g.txt", "fix\n", "fix")
+        for earlier in ["", "D X", "none D", "d", ",", "DD", "E"]:
+            with self.subTest(earlier=earlier):
+                rc, level, rng, top, out = self.round_out("--class", "C", "--last-class", earlier,
+                                                          "--reviewed", self.reviewed, head=head)
+                self.assertNotEqual(rc, 0, out)
+                self.assertEqual((level, rng, top), ("high", f"staging...{head}", "D"), out)
+
+    def test_floor_class_only_raises(self):
+        # A class read from a PR comment (attacker-writable) is passed as --floor-class: it can raise the
+        # level and widen the range, never lower either.
+        head = self.commit("g.txt", "fix\n", "fix")
+        rc, level, rng, top, out = self.round_out("--class", "B", "--last-class", "none", "--reviewed", "none",
+                                                  "--floor-class", "D C", head=head)
+        self.assertEqual((rc, level, rng, top), (0, "high", f"staging...{head}", "D"), out)
+        rc, level, rng, top, out = self.round_out("--class", "C", "--last-class", "C", "--reviewed", self.reviewed,
+                                                  "--floor-class", "D", head=head)
+        self.assertEqual((rc, level, rng, top), (0, "high", f"staging...{head}", "D"), out)
+        for floor in ["A", "none", "A B"]:
+            with self.subTest(floor=floor):
+                rc, level, rng, top, out = self.round_out("--class", "D", "--last-class", "D", "--reviewed",
+                                                          self.reviewed, "--floor-class", floor, head=head)
+                self.assertEqual((rc, level, rng, top), (0, "high", f"{self.reviewed}..{head}", "D"), out)
+        rc, level, rng, top, out = self.round_out("--class", "C", "--last-class", "none", "--reviewed", "none",
+                                                  "--floor-class", "Q", head=head)
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual((level, top), ("high", "D"), out)
+
     def test_bad_input_fails_toward_the_whole_pr_at_high(self):
         rc, level, rng, out = self.round("X", "C")
         self.assertNotEqual(rc, 0, out)

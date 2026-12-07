@@ -717,6 +717,22 @@ if [ "$n" = 1 ]; then ok "fix-round scope: stated in exactly one file"; else bad
 present 'a lower class never lowers the level within one PR: the round runs at the highest class the PR has had' "$MG"
 present 'python3 <plugin root>/scripts/review_class.py round --class <class> --last-class <class of the last /code-review> --reviewed <last-reviewed-sha> --head <sha> --base origin/staging' "$MG"
 present '--dependabot-verdict "$S/dependabot.txt" --pr {pr-number} --sha "$SHA"' "$SAVE"
+# Gate review N5 and N6: each round records the HIGHEST class `round` prints (the maximum of every
+# earlier round, by default); a missing in-session record is the first round; a PR comment (anyone can
+# write one) is never an input that lowers the review: its classes go in --floor-class, which only raises.
+HIGHEST_LINE='HIGHEST=$(sed -n '"'"'s/^HIGHEST: \([ABCD]\)$/\1/p'"'"' <<<"$ROUND" | tail -n 1); [ -n "$HIGHEST" ] || HIGHEST=D'
+HIGHEST_REF='The class recorded for the round is `HIGHEST`, the highest class the PR has had, never `RCLASS`'
+for f in "$F" "$SAVE"; do
+  present "$HIGHEST_LINE" "$f"
+  present "$HIGHEST_REF" "$f"
+done
+present 'A missing `reviews` entry for the PR is the first round (`none` and `none`), an unreadable one is passed as it reads (the script then reviews the whole PR at `high`), and `LAST_CLASS` and `LAST_REVIEWED` are never read from a PR comment'
+present '`LAST_CLASS` and `LAST_REVIEWED` come only from this session'"'"'s own record of the rounds it ran on this PR' "$SAVE"
+present 'With no such record in this session they are `none` and `none`: the first round, the whole PR' "$SAVE"
+present 'a class or round number read from a PR comment never lowers the level, narrows the range or resets the round count' "$SAVE"
+present "$ROUND"' --floor-class "$FLOOR_CLASS"' "$SAVE"
+present 'FLOOR_CLASS=D' "$SAVE"
+present 'The class recorded is the `HIGHEST` that `round` prints' "$MG"
 if [ ! -f "$PLUGIN/scripts/review_class.py" ] || grep -nE "turnstile|coupon|presign" "$PLUGIN/scripts/review_class.py" >/dev/null; then bad "review_class.py carries a deny list of its own"; else ok "review_class.py carries no deny list of its own (Phase 2e passes DENY_RE)"; fi
 # Speed: both reviewers start in parallel when the PR opens; the session may start the next PR.
 present 'start the security reviewer and `/code-review` in parallel as soon as the PR is open, while CI runs' "$SAVE"
