@@ -450,5 +450,22 @@ class UnitReview(unittest.TestCase):
             __import__("shutil").rmtree(tmp, ignore_errors=True)
 
 
+
+class ClosedSectionRound2(unittest.TestCase):
+    """Review round 2 of closed_section and headings(): every `unreleased` marker after the
+    version, line separators other than newline, inline code, HTML blocks."""
+
+    def test_unreleased_anywhere_after_the_version_is_not_closed(self) -> None:
+        cs = release_tag.closed_section
+        not_closed = ["## 0.2.0 [Unreleased]", "## [0.2.0] - [Unreleased]", "## 0.2.0 (2026-12-01, unreleased)",
+                      "## 0.2.0 *unreleased*", "## 0.2.0 / unreleased", "## 0.2.0 - UNRELEASED", "## 0.2.0 (WIP)",
+                      "## template-v0.2.0 (not yet; Unreleased)"]
+        for line in not_closed:
+            self.assertFalse(cs(f"# C\n\n{line}\n\nx\n", "template", "0.2.0"), repr(line))
+        closed = ["## 0.2.0 (2026-12-01): fixes the unreleased-notes bug", "## 0.2.0 (2026-12-01): wipes the cache"]
+        for line in closed:
+            self.assertTrue(cs(f"# C\n\n{line}\n\nx\n", "template", "0.2.0"), repr(line))
+
+
 if __name__ == "__main__":
     unittest.main()

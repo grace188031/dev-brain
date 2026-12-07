@@ -89,6 +89,9 @@ RECORD_HEAD = re.compile(r"^- HEAD_SHA[^`\n]*`([0-9a-f]{7,40})`", re.M)
 # origin (anything longer or another script's digits is no version, never an int() of it).
 VERSION = re.compile(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
+# A not-yet-released marker after the version in a changelog heading: the word, in any case, not
+# part of a longer or hyphenated word (`unreleased-notes` in prose is not one).
+UNRELEASED = re.compile(r"(?<![A-Za-z0-9_-])(?:unreleased|wip)(?![A-Za-z0-9_-])", re.I)
 # GitHub ruleset rule types that make a tag immutable (GitHub facts).
 NEEDED_RULES = {"update", "deletion", "non_fast_forward"}
 
@@ -261,9 +264,11 @@ def headings(text: str):
 
 def closed_section(changelog: str, series: str, version: str) -> bool:
     """A `## ` heading (headings()) whose first token is `X.Y.Z` or `<series>-vX.Y.Z`, optionally
-    in brackets, then a space, `(` or the line end; not followed by an `unreleased` marker
-    (`## 0.2.0 (unreleased)`); `## Unreleased...` never counts (its first token is not the
-    version). A heading with a non-ASCII or control character does not count."""
+    in brackets, then a space, `(` or the line end; with no `unreleased` or `WIP` word (any case,
+    anywhere) after the version (`## 0.2.0 [Unreleased]`, `## 0.2.0 (2026-12-01, unreleased)`);
+    a hyphenated word such as `unreleased-notes` is not that word. `## Unreleased...` never
+    counts (its first token is not the version). A heading with a non-ASCII or control
+    character does not count."""
     for line in headings(changelog):
         if any(not c.isascii() or ord(c) < 32 or ord(c) == 127 for c in line):
             continue
@@ -274,7 +279,7 @@ def closed_section(changelog: str, series: str, version: str) -> bool:
                 break
         else:
             continue
-        if re.match(r"\s*(?:[-:]\s*)?\(?\s*unreleased\b", rest[m.end():], re.I):
+        if UNRELEASED.search(rest[m.end():]):
             continue
         return True
     return False
