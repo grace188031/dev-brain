@@ -397,8 +397,9 @@ read_pin() {
 # settings_entry <file> <target pin>: what <file> says about extraKnownMarketplaces.$MKT, decided
 # inside jq (a ref is compared and shape-checked there, so a trailing newline is not stripped
 # into a match). Sets SE to absent (no such path) | none (no entry; an empty or whitespace-only
-# file is none) | at (the entry is at <target pin>) | off (another ref; SE_REF is it when it is a
-# 40-hex SHA, else empty) | unreadable (not a regular readable file, invalid JSON, more than one
+# file is none) | at (the entry is a github source of the pinned repo $MREPO at <target pin>) | off
+# (another ref; SE_REF is it when it is a 40-hex SHA, else empty) | off-source (another source type
+# or repository, whatever its ref) | off-shape (the entry or its source is not an object) | unreadable (not a regular readable file, invalid JSON, more than one
 # JSON value or a top level that is not an object).
 settings_entry() {
   local f=$1 out
@@ -406,21 +407,26 @@ settings_entry() {
   if [ ! -e "$f" ] && [ ! -L "$f" ]; then SE=absent; return 0; fi
   if [ ! -f "$f" ] || [ ! -r "$f" ]; then SE=unreadable; return 0; fi
   # shellcheck disable=SC2016  # jq variables and program
-  out=$(jq -rs --arg k "$MKT" --arg pin "$2" '
+  out=$(jq -rs --arg k "$MKT" --arg pin "$2" --arg repo "$MREPO" '
     if length == 0 then "none"
     elif length > 1 then "unreadable"
     else .[0] as $d
       | if ($d | type) == "null" then "none"
         elif ($d | type) != "object" then "unreadable"
         elif ($d.extraKnownMarketplaces | type) == "object" and ($d.extraKnownMarketplaces | has($k)) then
-          ($d.extraKnownMarketplaces[$k].source.ref) as $r
-          | if ($r | type) == "string" and ($r | test("\\A[0-9a-f]{40}\\z")) then
-              (if $r == $pin then "at" else "off " + $r end)
-            else "off" end
+          $d.extraKnownMarketplaces[$k] as $e
+          | if ($e | type) != "object" or ($e.source | type) != "object" then "off-shape"
+            elif $e.source.source != "github" or ($e.source.repo | type) != "string"
+                 or ($e.source.repo | ascii_downcase) != ($repo | ascii_downcase) then "off-source"
+            else ($e.source.ref) as $r
+              | if ($r | type) == "string" and ($r | test("\\A[0-9a-f]{40}\\z")) then
+                  (if $r == $pin then "at" else "off " + $r end)
+                else "off" end
+            end
         else "none" end
     end' "$f" 2>/dev/null) || { SE=unreadable; return 0; }
   case $out in
-    none|at|unreadable) SE=$out ;;
+    none|at|unreadable|off-shape|off-source) SE=$out ;;
     off) SE=off ;;
     "off "*) SE=off; SE_REF=${out#off }; [[ $SE_REF =~ $PI_HEX_RE ]] || SE_REF="" ;;
     *) SE=unreadable ;;
@@ -443,6 +449,10 @@ user_gate() {
       none) say "$what: no extraKnownMarketplaces.$MKT entry (good)" ;;
       at) say "WARNING: $what has an extraKnownMarketplaces.$MKT entry (at the target pin today). Remove it by hand: the project's $S is the only pin, and a copy there goes stale at the next bump. (This script never edits that file.)" ;;
       off) say "$what has an extraKnownMarketplaces.$MKT entry at ${SE_REF:-a ref that is not a commit SHA}, not the target pin $1: $can that ref instead of the pin, and the installed plugin is then never verified."
+        bad="$bad${bad:+ and from }$f" ;;
+      off-source) say "$what has an extraKnownMarketplaces.$MKT entry whose source is not github $MREPO (another source type or repository; not printed), so not the target pin $1: $can from that source instead of the pin, and the installed plugin is then never verified."
+        bad="$bad${bad:+ and from }$f" ;;
+      off-shape) say "$what has an extraKnownMarketplaces.$MKT entry that is not an object with a source object, so not the target pin $1: what claude makes of it is unknown, and the installed plugin is then never verified."
         bad="$bad${bad:+ and from }$f" ;;
       *) say "$what could not be read as JSON (or is not a regular readable file), so whether it has an extraKnownMarketplaces.$MKT entry (which $can another ref than the pin) is unknown."
         bad="$bad${bad:+ and from }$f" ;;

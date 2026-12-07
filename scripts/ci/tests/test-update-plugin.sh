@@ -613,6 +613,24 @@ check "--prepare: a user-level entry at the target pin: WARNING (remove it), the
 CONS_REF=$REF7; CONS_VER=0.1.7
 run_case --
 check "default: a user-level entry at the pin still warns once (remove it), exit 0" '[ "$RC" -eq 0 ] && has "Remove it by hand" && [ "$(grep -c "WARNING" <<< "$OUT")" -eq 1 ] && user_fixed'
+# Review round 2: the ref alone is not "at the pin": the source must be github and the repo the
+# pinned marketplace repo; an entry or source that is not an object is "off" (named), not "not JSON".
+for us in '{"extraKnownMarketplaces": {"dev-brain": {"source": {"source": "github", "repo": "someone-else/dev-brain", "ref": "'"$REF7"'"}}}}' \
+          '{"extraKnownMarketplaces": {"dev-brain": {"source": {"source": "git", "repo": "grace188031/dev-brain", "ref": "'"$REF7"'"}}}}' \
+          '{"extraKnownMarketplaces": {"dev-brain": {"source": {"source": "url", "url": "https://evil.example/x.git", "ref": "'"$REF7"'"}}}}' \
+          '{"extraKnownMarketplaces": {"dev-brain": {"source": {"repo": "grace188031/dev-brain", "ref": "'"$REF7"'"}}}}'; do
+  USER_SETTINGS=$us
+  run_case --
+  check "default: a user-level entry at the pin's ref but another source or repo: refused, no claude call ($us)" '[ "$RC" -eq 1 ] && has "FAILED at step 0" && has "source is not github grace188031/dev-brain" && ! has "someone-else" && ! has "evil.example" && [ -z "$LOG" ] && user_fixed'
+done
+for us in '{"extraKnownMarketplaces": {"dev-brain": "github:grace188031/dev-brain"}}' \
+          '{"extraKnownMarketplaces": {"dev-brain": ["x"]}}' \
+          '{"extraKnownMarketplaces": {"dev-brain": {"source": "grace188031/dev-brain"}}}' \
+          '{"extraKnownMarketplaces": {"dev-brain": {"source": ["github"]}}}'; do
+  USER_SETTINGS=$us
+  run_case --
+  check "default: a user-level entry or source that is not an object: refused as an entry (named), not as unreadable JSON ($us)" '[ "$RC" -eq 1 ] && has "FAILED at step 0" && has "has an extraKnownMarketplaces.dev-brain entry" && has "not an object" && ! has "could not be read as JSON" && [ -z "$LOG" ] && user_fixed'
+done
 USER_SETTINGS='{"extraKnownMarketplaces": {"dev-brain": {"source": {"source": "github", "repo": "grace188031/dev-brain"}}}}'
 run_case --
 check "default: a user-level entry without a SHA ref: refused, no claude call" '[ "$RC" -eq 1 ] && has "not a commit SHA" && [ -z "$LOG" ]'

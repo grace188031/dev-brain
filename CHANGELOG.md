@@ -48,7 +48,9 @@ Pin bump (`update-plugin.sh`, from the first real run):
 
 - A `dev-brain` entry under `extraKnownMarketplaces` in the user's own `~/.claude/settings.json`
   or in `.claude/settings.local.json` is checked first; a stale one is a refusal with the fix
-  order, before anything is changed.
+  order, before anything is changed. Only a `github` source of the pinned marketplace repo at
+  the pin counts as at the pin; another source or repo, or an entry or source that is not an
+  object, is refused naming the entry.
 - `--prepare` reuses its branch when the branch has no commits, no longer counts the drift the
   sync is about to fix as a failed check, checks the sync afterwards, and runs the whole-repo
   plan lint so a bump PR shows what the next plan PR would fail on.
