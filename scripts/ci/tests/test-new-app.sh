@@ -80,6 +80,9 @@ case ${SYNC_RC:-0} in
   1) echo "sync-brain: drift: .github/workflows/ci.yml"; echo "sync-brain: 1 file(s) differ from the pinned dev-brain template" ;;
   3) echo "sync-brain: CLAUDE.md has no dev-brain core markers" >&2 ;;
 esac
+# Test hooks for the init step that follows it: a dirty tree, or an ignored (untracked) init script.
+[ "${SYNC_DIRTY:-0}" = 1 ] && echo dirty >> README.md
+[ "${SYNC_DROP_INIT:-0}" = 1 ] && printf '#!/usr/bin/env bash\ntouch "$NEWAPP_STATE/init-ran"\n' > scripts/init-app.sh
 exit "${SYNC_RC:-0}"
 EOF
 git -C "$FP" init -q && git -C "$FP" add -A && git -C "$FP" commit -qm plugin
@@ -171,13 +174,44 @@ make_fixture() {
     printf '#!/usr/bin/env bash\ntouch "$NEWAPP_STATE/clone-script-ran"\necho "clone bootstrap $*" >> "$NEWAPP_LOG"\n' > "$f"; chmod +x "$f"
   done
   echo "# app" > "$d/README.md"
+  # TEMPLATE_VERSION: FIX_VERSION is its raw content; @none = no file, @symlink = a symlink to
+  # a valid version file, @big = a 5 KB file.
+  case $FIX_VERSION in
+    @none) ;;
+    @symlink) printf '1.2.3\n' > "$d/VERSION_REAL"; ln -s VERSION_REAL "$d/TEMPLATE_VERSION" ;;
+    @big) head -c 5120 /dev/zero | tr '\0' B > "$d/TEMPLATE_VERSION" ;;
+    *) printf '%s' "$FIX_VERSION" > "$d/TEMPLATE_VERSION" ;;
+  esac
+  # scripts/init-app.sh: FIX_INIT none | regular | symlink (to a regular script) | ignored
+  # (git-ignored: absent from the commit, SYNC_DROP_INIT=1 drops one in the clone). The script is
+  # mode 644 with a shebang that fails, so only `bash scripts/init-app.sh` runs it.
+  if [ "$FIX_INIT" != none ]; then
+    f="$d/scripts/init-app.sh"; [ "$FIX_INIT" = symlink ] && f="$d/scripts/real-init.sh"
+    cat > "$f" <<'INIT'
+#!/usr/bin/env false
+touch "$NEWAPP_STATE/init-ran"
+if IFS= read -r l; then s=data; else s=empty; fi
+top=no; [ "$(pwd -P)" = "$(cd "$(git rev-parse --show-toplevel)" && pwd -P)" ] && top=yes
+echo "init-app cwd=$(basename "$PWD") top=$top stdin=$s" >> "$NEWAPP_LOG"
+echo renamed > INIT_DONE.txt
+if [ "${INIT_RM_TEMPLATE:-0}" = 1 ]; then
+  jq 'del(.template)' scripts/release/release.config.json > t.json && mv t.json scripts/release/release.config.json
+fi
+[ "${INIT_FAIL:-0}" = 1 ] && { echo "init: could not rename"; exit 3; }
+exit 0
+INIT
+    [ "$FIX_INIT" = symlink ] && ln -s real-init.sh "$d/scripts/init-app.sh"
+    [ "$FIX_INIT" = ignored ] && { rm -f "$d/scripts/init-app.sh"; echo scripts/init-app.sh > "$d/.gitignore"; }
+  fi
+  # scripts/release/release.config.json: FIX_RELCFG is its raw content; empty = no file.
+  if [ -n "$FIX_RELCFG" ]; then mkdir -p "$d/scripts/release"; printf '%s\n' "$FIX_RELCFG" > "$d/scripts/release/release.config.json"; fi
   git -C "$d" add -A && git -C "$d" commit -qm template
   printf '%s' "$d"
 }
 
 # run_case [VAR=value ...] -- <args>: a fresh parent dir, log and state, then the script.
 # Sets OUT, RC, LOG (the call log), P (the parent dir), C (the expected clone).
-FIX_REF=$PIN; FIX_SETTINGS=.; PLUGDIR=$FP
+FIX_REF=$PIN; FIX_SETTINGS=.; PLUGDIR=$FP; FIX_VERSION=@none; FIX_INIT=none; FIX_RELCFG=
 run_case() {
   local envs=()
   while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
@@ -443,6 +477,79 @@ check "--dry-run: prints every command" 'has "gh repo create o/app-one --private
 run_case -- o/app-one --template o/app-template --dir "$TMP"
 check "--dir: clone created under it" '[ "$RC" -eq 0 ] && [ -d "$TMP/app-one/.git" ]'
 rm -rf "$TMP/app-one"
+
+# 15. the template's version (TEMPLATE_VERSION): printed only in the X.Y.Z shape, never its content
+ESC=$(printf '\033')
+noesc() { ! grep -qF -- "$ESC" <<< "$OUT"; }
+FIX_VERSION=$'1.2.3\n'
+run_case -- o/app-one --template o/app-template
+check "version: a valid TEMPLATE_VERSION is printed, after the clone, and again in the summary" '[ "$RC" -eq 0 ] && [ "$(grep -c "created from the template at version 1.2.3" <<< "$OUT")" -eq 2 ]'
+FIX_VERSION=0.10.0
+run_case -- o/app-one --template o/app-template
+check "version: X.Y.Z without a trailing newline, a 0 part and a 10 part" '[ "$RC" -eq 0 ] && has "at version 0.10.0"'
+FIX_VERSION=@none
+run_case -- o/app-one --template o/app-template
+check "version: no TEMPLATE_VERSION: says the template declares no version, exit 0" '[ "$RC" -eq 0 ] && has "the template declares no version" && ! has "could not be read as a version"'
+n=0
+for v in v0.1.0 7.7 $'7.7.7\n\n' $'7.7.8\r\n' 01.2.3 1.2.3.4 1234567890.0.0 $'\033[31mEVIL$(touch "$NEWAPP_STATE/pwned")`touch "$NEWAPP_STATE/pwned2"`' @big @symlink; do
+  n=$((n + 1)); FIX_VERSION=$v
+  run_case -- o/app-one --template o/app-template
+  check "version: invalid shape ($n): 'could not be read as a version', exit 0, content never printed, nothing executed" '[ "$RC" -eq 0 ] && has "could not be read as a version" && ! has "at version" && ! has "v0.1.0" && ! has "7.7" && ! has "EVIL" && ! has "BBBB" && ! has "01.2.3" && ! has "1.2.3.4" && ! has "1234567890" && noesc && [ ! -e "$P/state/pwned" ] && [ ! -e "$P/state/pwned2" ]'
+done
+FIX_VERSION=$'1.2.3\n'
+run_case -- o/app-one --template o/app-template --dry-run
+check "version: --dry-run names the version report as a step, reads no clone" '[ "$RC" -eq 0 ] && has "TEMPLATE_VERSION" && ! has "at version" && [ ! -e "$C" ]'
+FIX_VERSION=@none
+
+# 16. the template's init script: listed by default, run only with --run-init
+printf 'STDIN-MUST-NOT-REACH\n' > "$TMP/stdin"
+FIX_INIT=regular
+run_case -- o/app-one --template o/app-template < "$TMP/stdin"
+check "init, no flag: exit 0, NOT executed, listed under 'Left for you' with the exact command" '[ "$RC" -eq 0 ] && [ ! -e "$P/state/init-ran" ] && ! logged init-app && has "Left for you" && has "  \$ bash scripts/init-app.sh" && has "read it first"'
+check "init, no flag: the calls are unchanged" '[ "$(calls)" = "$WANT" ]'
+run_case -- o/app-one --template o/app-template --run-init < "$TMP/stdin"
+check "--run-init: exit 0, ran once from the clone root with stdin at /dev/null" '[ "$RC" -eq 0 ] && [ -e "$P/state/init-ran" ] && [ "$(grep -c init-app <<< "$LOG")" -eq 1 ] && logged "init-app cwd=app-one top=yes stdin=empty"'
+check "--run-init: after the plugin and sync steps (the last call)" '[ "$(calls)" = "$WANT
+init-app cwd=app-one top=yes stdin=empty" ]'
+check "--run-init: its own numbered step, and the summary says the changes are uncommitted and not committed by the script" 'has "[5/6]" && has "[6/6]" && has "1 line(s) in git status --short" && has "uncommitted" && has "never commits or pushes" && ! has "Left for you: the template ships"'
+check "--run-init: the script made no commit" '[ "$(git -C "$C" rev-list --count HEAD)" -eq 1 ] && [ -n "$(git -C "$C" status --porcelain)" ]'
+run_case INIT_FAIL=1 -- o/app-one --template o/app-template --run-init
+check "--run-init, the script fails: exit 1 at step 5, Done includes the sync check, recovery = the init script only" '[ "$RC" -eq 1 ] && has "FAILED at step 5" && has "exit 3" && grep -qF "sync-brain check passed" <<< "$(done_line)" && nd_has "bash scripts/init-app.sh" && ! nd_has "sync-brain.sh --check" && ! nd_has "claude plugin install" && ! nd_has "bootstrap.sh"'
+FIX_INIT=symlink
+run_case -- o/app-one --template o/app-template --run-init
+check "--run-init, a symlinked script: not run, left for you with the reason, exit 0" '[ "$RC" -eq 0 ] && [ ! -e "$P/state/init-ran" ] && has "symlink" && has "Left for you"'
+FIX_INIT=ignored
+run_case SYNC_DROP_INIT=1 -- o/app-one --template o/app-template --run-init
+check "--run-init, an untracked (ignored) script: not run, the reason says not tracked, exit 0" '[ "$RC" -eq 0 ] && [ ! -e "$P/state/init-ran" ] && has "not tracked"'
+FIX_INIT=regular
+run_case SYNC_DIRTY=1 -- o/app-one --template o/app-template --run-init
+check "--run-init, a dirty tree at that moment: not run, says why, exit 0" '[ "$RC" -eq 0 ] && [ ! -e "$P/state/init-ran" ] && has "not clean" && has "Left for you"'
+run_case -- o/app-one --template o/app-template --run-init --dry-run
+check "--run-init --dry-run: lists the step, runs nothing" '[ "$RC" -eq 0 ] && has "bash scripts/init-app.sh" && [ ! -e "$P/state/init-ran" ] && ! logged init-app && [ ! -e "$C" ]'
+FIX_INIT=none
+run_case -- o/app-one --template o/app-template --run-init
+check "--run-init, no init script in the template: one informational line, exit 0" '[ "$RC" -eq 0 ] && [ "$(grep -c "has no scripts/init-app.sh" <<< "$OUT")" -eq 1 ] && ! has "FAILED" && ! has "WARNING"'
+
+# 17. an inherited release `template` block: a WARNING naming the three places, never a value
+RC_TPL='{"components":{"app":{"path":".","version_file":"package.json","kind":"json"}},"changelog":"CHANGELOG.md","template":{"series":"SERIES-MUST-NOT-PRINT","version_file":"TEMPLATE_VERSION","changelog":"TEMPLATE_CHANGELOG.md"}}'
+FIX_RELCFG=$RC_TPL
+run_case -- o/app-one --template o/app-template
+check "template block: exit 0, WARNING naming the three places, no value printed" '[ "$RC" -eq 0 ] && has "WARNING: the new app inherited" && has "scripts/release/release.config.json" && has "GUARD_RELEASE_TAG_ERE" && has ".claude/guard.conf" && has "releaseTagPatterns" && has "plan_sync/board.config.json" && ! has "SERIES-MUST-NOT-PRINT" && ! has "TEMPLATE_CHANGELOG"'
+FIX_RELCFG='{"components":{},"template":{"series":"EVIL\nLINE\u001b[31m","x":"\u001b]0;pwn\u0007"}}'
+run_case -- o/app-one --template o/app-template
+check "template block with a hostile value (newline, escapes): WARNING, the value never reaches the output" '[ "$RC" -eq 0 ] && has "WARNING: the new app inherited" && ! has "EVIL" && ! has "pwn" && noesc'
+FIX_RELCFG='{"components":{},"changelog":"CHANGELOG.md"}'
+run_case -- o/app-one --template o/app-template
+check "no template key: no WARNING" '[ "$RC" -eq 0 ] && ! has "WARNING"'
+FIX_RELCFG='{"template": not json'
+run_case -- o/app-one --template o/app-template
+check "release config not JSON: skipped silently, no WARNING" '[ "$RC" -eq 0 ] && ! has "WARNING" && ! has "release.config.json"'
+FIX_RELCFG=$RC_TPL; FIX_INIT=regular
+run_case INIT_RM_TEMPLATE=1 -- o/app-one --template o/app-template --run-init
+check "--run-init removed the template key: no WARNING" '[ "$RC" -eq 0 ] && [ -e "$P/state/init-ran" ] && ! has "WARNING"'
+run_case -- o/app-one --template o/app-template --run-init
+check "--run-init left the template key: WARNING" '[ "$RC" -eq 0 ] && [ -e "$P/state/init-ran" ] && has "WARNING: the new app inherited"'
+FIX_RELCFG=; FIX_INIT=none
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -359,7 +359,7 @@ bash <dev-brain clone>/scripts/new-app.sh <owner>/<new-app> --template grace1880
 default. The repository is private unless `--public`; on a GitHub Free account a private
 repository cannot have branch protection, rulesets or auto-merge, so step 2 stops there with
 exit 2. A repository name starting with `.` is refused. `--dry-run` prints every command without
-running any write; `--allow-other-marketplace` is described in step 1; `--help` prints the
+running any write; `--allow-other-marketplace` is described in step 1, `--run-init` in step 5; `--help` prints the
 script's header. The script never logs in. Each step is announced with a numbered line, and the
 first failure stops the run (exit 1; exit 2 is a usage error, a missing tool, or a dev-brain
 checkout older than v0.1.6) and prints what is actually done (repository created, clone present,
@@ -388,7 +388,9 @@ commands for the rest from that state:
    `<name>@<that marketplace>` with plain names. Anything else stops the run before step 2. The
    marketplace repository must be the `origin` of the dev-brain clone you run the script from
    (https and ssh URLs compare equal); otherwise a WARNING names both and the run stops, unless
-   `--allow-other-marketplace`.
+   `--allow-other-marketplace`. It also prints the template's version, from a committed
+   `TEMPLATE_VERSION` at the clone's root in the `X.Y.Z` shape `release_tag.py` accepts (otherwise
+   one line says there is none, or that it could not be read as a version, without its content).
 2. Runs THIS dev-brain checkout's `template/.github/scripts/bootstrap.sh --repo <owner>/<new-app>`
    with the clone as the working directory (it reads the clone's `.claude/guard.conf` and
    `plan_sync/board.config.json`), then the same with `--check` (manual steps 1 to 3 below). It
@@ -415,12 +417,23 @@ commands for the rest from that state:
    checkout's version and commit next to the clone's pin, with a WARNING when they differ (the
    check then compares against another template). Drift or a sync-brain error fails the run,
    naming the exit code.
-5. Prints where the clone is and what is left for you.
+5. Only with `--run-init`: runs the template's `scripts/init-app.sh` (it renames things and
+   removes template-only content) once, as `bash scripts/init-app.sh` from the clone's root with
+   stdin from `/dev/null`. It is code from the new repository, so it is opt-in, and it is not run
+   (left for you, with the reason) when it is a symlink, not tracked, or the clone is not clean.
+   A non-zero exit stops the run. Its changes stay uncommitted for you to review and commit.
+6. (5 without `--run-init`) Prints where the clone is, the template's version, and what is left
+   for you. A WARNING when the clone inherited the template's release `template` block (the key in
+   `scripts/release/release.config.json`): `release_tag.py` refuses in an app until it is gone, so
+   remove that key, the series from `GUARD_RELEASE_TAG_ERE` in `.claude/guard.conf` and from
+   `releaseTagPatterns` in `plan_sync/board.config.json`, in a PR. The script never edits them.
 
 What the script leaves for you:
 - Open Claude Code in the clone and trust the folder.
 - Set the repository variables and secrets (step 4 below).
 - Anything step 2's `--check` or step 4's sync check reported.
+- Without `--run-init`, the template's `scripts/init-app.sh` when it has one: read it, then run
+  `bash scripts/init-app.sh` in the clone.
 
 A re-run after a failure never destroys anything: the clone or the repository already exists,
 so it stops at step 0 and prints the commands for the remaining steps, each of which you can run
