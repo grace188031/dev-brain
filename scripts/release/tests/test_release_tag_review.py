@@ -191,6 +191,24 @@ class ComponentReview(Helpers, unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("is not the one committed at", result.stdout)
 
+    def test_f_push_reads_only_the_standard_config_path(self) -> None:
+        self.promote()
+        other = self.repo / "release.other.json"
+        other.write_text((self.repo / CONFIG_REL).read_text(encoding="utf-8"), encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "a second, committed config")
+        self.git("push", "-q", "origin", self.DEFAULT)
+        self.pr(state="MERGED", merge=self.git("rev-parse", "HEAD").strip())
+        dry = self.run_tag("--tag", "--release-sha", self.head, "--config", str(other))
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertIn("would tag", dry.stdout)
+        result = self.run_tag("--tag", "--release-sha", self.head, "--push", "--config", str(other))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn(CONFIG_REL, result.stdout + result.stderr)
+        self.assertNotIn("frontend-v0.2.0", self.origin_tags())
+        ok = self.run_tag("--tag", "--release-sha", self.head, "--push", "--config", str(self.repo / CONFIG_REL))
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
     def test_t2_component_mode_refuses_a_template_repository_and_fails_closed(self) -> None:
         self.promote()
         cases = {"is a template": '{"full_name": "o/t", "is_template": true}', "non-JSON": "<html>",

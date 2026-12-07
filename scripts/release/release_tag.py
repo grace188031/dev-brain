@@ -725,6 +725,10 @@ def _main(argv: list[str] | None = None) -> int:
             config_rel: str | None = config_file.relative_to(repo).as_posix()
         except ValueError:
             config_rel = None
+        standard = release_config.CONFIG_REL.as_posix()
+        if args.push and config_rel is not None and config_rel != standard:
+            raise release_config.ConfigError(f"--push reads only the standard release config {standard}, not "
+                                             f"{config_rel}: a dry run may name another one, a push may not")
         slug = release_config.origin_repo(repo)  # every gh call names origin's <owner>/<repo>
         if "template" in config:  # template mode does not run release_bump.py, which checks the paths otherwise
             bad = release_config.unsafe_paths(repo, config)
