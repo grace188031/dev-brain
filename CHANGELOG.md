@@ -84,11 +84,6 @@ Review gates (the nits of the v0.1.7 gate review):
   paths, any case). A camelCase `auditLog.ts` is not caught (under `grep -i` it cannot be told
   from `catalog.ts`).
 
-Commands:
-
-- `/dev-brain:save` Step 4d runs the file list and the doc checker as two Bash calls; as one
-  call the guard denied it (a write next to a `.github/scripts/` path).
-
 Lessons:
 
 - `lessons-sweep.sh` reads every open dev-brain PR (pagination), and says so when the list may

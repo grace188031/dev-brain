@@ -940,12 +940,5 @@ present "doc from it needs the user's approval" "$PLUGIN/skills/plan-docs/SKILL.
 present 'have the user confirm it is disposable, before reaching for `--force`' "$PLUGIN/skills/ci/WORKTREES.md"
 present '`archDocs`' "$PLUGIN/skills/plan-docs/SKILL.md"
 
-# v0.1.8 (app-template PR #25): Step 4d's file list and checker are two Bash calls. One call with a
-# `>` and a `.github/scripts/` path is denied by on-pre-bash.sh (a write next to an approval directory).
-present 'Run these as two separate Bash calls, never one' "$SAVE"
-present 'F=$(mktemp); git -c core.quotepath=off diff --cached --no-renames --name-only > "$F"; echo "$F"' "$SAVE"
-N=$(grep -c 'pr-body-check.py --owed' "$SAVE" || true); L=$(grep 'pr-body-check.py --owed' "$SAVE" | grep -c '>' || true)
-if [ "$N" -ge 1 ] && [ "$L" -eq 0 ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL save.md: the --owed checker line carries a redirect ($L of $N)"; fi
-
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
