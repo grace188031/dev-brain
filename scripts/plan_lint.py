@@ -174,16 +174,21 @@ def plan_json(root: Path, rel_dir: Path, cache: dict | None = None) -> tuple[obj
     return result
 
 
-def dangling_dependencies(plan: str, data: dict, dirs: dict[str, Path], root: Path,
+def dangling_dependencies(plan: str, data: dict, dirs: dict[str, Path], root: Path | None = None,
                           cache: dict | None = None) -> list[str]:
     """`<plan>/<story> -> <dep>` for each dependency that names no story or bug (bug-628).
 
-    `dirs` maps every configured component to its plan dir relative to `root`."""
+    `dirs` maps every configured component to its plan dir relative to `root`. Without `root` (the
+    v0.1.7 call, which a consumer's own test may still make) each dir is absolute or relative to the
+    cwd, and its plan.json is read inside that dir under the same rules."""
     known: dict[str, set[str] | None] = {plan: plan_ids(data)}
     for other, rel_dir in dirs.items():
         if other == plan:
             continue
-        other_data, why = plan_json(root, rel_dir, cache)
+        if root is None:
+            other_data, why = plan_json(Path(rel_dir).resolve(), Path("."), None)
+        else:
+            other_data, why = plan_json(root, rel_dir, cache)
         # Unreadable or not an object: a qualified reference into it fails closed.
         known[other] = plan_ids(other_data) if why is None and isinstance(other_data, dict) else None
     bad = []

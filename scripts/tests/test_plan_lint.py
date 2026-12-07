@@ -122,6 +122,19 @@ class PlanLintDependencyTest(_PlanFixture):
         self.plan("frontend", {"epics": [dict(EPIC, component="frontend", stories=[fe_story])],
                                "bugs": [dict(BUG, component="frontend")]})
 
+    def test_the_v017_call_with_absolute_dirs_and_no_root_still_works(self) -> None:
+        """A consumer's own test calls dangling_dependencies(plan, data, {component: absolute dir})."""
+        sys.path.insert(0, str(SCRIPT.parent))
+        import plan_lint
+        self.frontend()
+        self.plan("backend", self.deps("frontend/story-1-1", "frontend/story-9-9"))
+        dirs = {c: self.tmp / f"{c}/{c}_plan" for c in ("backend", "frontend")}
+        data = json.loads((dirs["backend"] / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(plan_lint.dangling_dependencies("backend", data, dirs),
+                         ["backend/story-1-1 -> frontend/story-9-9"])
+        (dirs["frontend"] / "plan.json").unlink()   # unreadable: a qualified reference fails closed
+        self.assertEqual(len(plan_lint.dangling_dependencies("backend", data, dirs)), 2)
+
     def test_resolved_dependencies_pass(self) -> None:
         self.frontend()
         self.plan("backend", self.deps("bug-7", "backend/bug-7", "frontend/story-1-1"))

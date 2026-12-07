@@ -139,7 +139,14 @@ def locked_re(path: Path) -> str:
         raise Fail(f"cannot read LOCKED_RE from {path}: {err}")
     # Assignments on non-comment lines only (a `# LOCKED_RE='^never$'` above the real line must not
     # win); more than one distinct value is a doubt, so fail closed.
-    values = {m.group(1) for m in re.finditer(r"^[ \t]*(?:export[ \t]+)?LOCKED_RE='([^']*)'", text, re.M)}
+    # The rule of hooks/lib/guard.sh guard_rule_paths_ere: every line that starts the assignment must
+    # be exactly it, followed only by spaces or a spaced `#` comment (`'...'"x"` or `'...'; LOCKED_RE=`
+    # would change the value in the shell), and the value sits on one line.
+    starts = [line for line in text.split("\n") if re.match(r"[ \t]*(?:export[ \t]+)?LOCKED_RE='", line)]
+    whole = [re.fullmatch(r"[ \t]*(?:export[ \t]+)?LOCKED_RE='([^'\r]*)'(?:[ \t]*|[ \t]+#.*)\r?", line) for line in starts]
+    if not all(whole):
+        raise Fail(f"a LOCKED_RE='...' line in {path} has text after the closing quote or spans lines")
+    values = {m.group(1) for m in whole}
     values.discard("")
     if not values:
         raise Fail(f"no LOCKED_RE='...' assignment on a non-comment line in {path}")

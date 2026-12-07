@@ -266,6 +266,16 @@ class Classify(unittest.TestCase):
         wf = self.locked_core("  LOCKED_RE='^scripts/ci/'\n  LOCKED_RE='^scripts/ci/'\n")
         self.expect("A", ["backend/backend_plan/plan.json"], locked=wf)
 
+    def test_text_after_the_closing_quote_of_locked_re_is_d(self):
+        """The same rule as hooks/lib/guard.sh guard_rule_paths_ere: only spaces or a ` #comment` may follow."""
+        for line in ("LOCKED_RE='^a$'\"x\"", "LOCKED_RE='^a$'; LOCKED_RE='^b$'", "LOCKED_RE='^a$'#x",
+                     "LOCKED_RE='^a$' && true", "LOCKED_RE='^a$' \\"):
+            with self.subTest(line=line):
+                wf = self.locked_core(f"          {line}\n")
+                self.expect("D", ["backend/backend_plan/plan.json"], locked=wf, ok=False)
+        wf = self.locked_core("          LOCKED_RE='^scripts/ci/'   # the locked paths\n")
+        self.expect("A", ["backend/backend_plan/plan.json"], locked=wf)
+
     def test_app_code_without_numstat_is_d(self):
         self.expect("D", ["frontend/app/lib/format.ts"], None, ok=False)
 

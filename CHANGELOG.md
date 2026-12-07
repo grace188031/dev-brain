@@ -20,9 +20,14 @@ Architecture docs:
   absent or has no title), `arch.generated_markers` (only when the matching generator is
   configured), `arch.generator_off` and `arch.docs_impact`. `archDocs` in the project config
   lists the docs (default: the six above); `[]` switches the existence check off with a NOTICE.
+  A whole-repo run of a single-plan project now also prints the `plan_lint arch-docs` block and
+  a `plan_lint all` total, and an internal error exits 3.
 - Plan and story files are read inside the repository only, as regular files, strict UTF-8, with
-  a size cap; a symlinked, oversized or non-UTF-8 file is a finding (`index.unreadable_file`),
-  not a crash. Text from a plan file is sanitised before it is printed, so a story title cannot
+  a size cap; an oversized or non-UTF-8 file, or a symlink that leads outside the repository or
+  to something that is not a regular file, is a finding (`index.unreadable_file`), not a crash
+  (a symlink to a regular file inside the repository is still read).
+  `plan_lint.dangling_dependencies` takes the repository root as a fourth argument; the v0.1.7
+  three-argument call with absolute plan dirs still works. Text from a plan file is sanitised before it is printed, so a story title cannot
   write a GitHub Actions workflow command.
 - CLAUDE.md core rule 32 (the doc set exists before the first feature story);
   `/dev-brain:start` warns on a missing doc; `API_TYPES.md` is retired from `sync-plan`,
@@ -44,13 +49,18 @@ Releases:
   later counts).
 - `release_tag.py --push` reads only `scripts/release/release.config.json`; another `--config` is
   a dry run only. The changelog checks read only real headings (no fence, comment or HTML block,
-  newline-separated lines), refuse `unreleased` or `WIP` anywhere after the version, and a
+  newline-separated lines), refuse a heading with the word `unreleased` or `WIP` (after the
+  version in a template changelog, anywhere in a component's section heading), and a
   component's section must name its tag as a whole token. The release scripts accept GitHub's ssh
   port forms of origin (`ssh://git@github.com:22/`, `ssh://git@ssh.github.com:443/`,
-  `git@ssh.github.com:`).
+  `git@ssh.github.com:`). Any other origin (an ssh host alias, a GitHub Enterprise host) is
+  refused by `release_tag.py` and `dependabot_check.py`, which read the repository from
+  `remote.origin.url` instead of letting `gh` resolve it; `update-plugin.sh` and `new-app.sh`
+  still accept only the three plain github.com forms.
 - The tagger reads full ref names (`refs/remotes/origin/<branch>`), requires the committed
   release config to equal the working-tree one, and names origin's repository on every `gh`
-  call. `release_bump.py --apply` refuses the `template` series.
+  call, and reads the repository's `is_template` flag in every mode (a failed read is a
+  refusal). `release_bump.py --apply` refuses the `template` series.
 
 Pin bump (`update-plugin.sh`, from the first real run):
 
@@ -58,7 +68,8 @@ Pin bump (`update-plugin.sh`, from the first real run):
   or in `.claude/settings.local.json` is checked first; a stale one is a refusal with the fix
   order, before anything is changed. Only a `github` source of the pinned marketplace repo at
   the pin counts as at the pin; another source or repo, or an entry or source that is not an
-  object, is refused naming the entry.
+  object, is refused naming the entry. `--check` stops on a stale entry too, before it reads
+  the install record.
 - `--prepare` reuses its branch when the branch has no commits, no longer counts the drift the
   sync is about to fix as a failed check, checks the sync afterwards, and runs the whole-repo
   plan lint so a bump PR shows what the next plan PR would fail on.
@@ -68,7 +79,8 @@ Review gates (the nits of the v0.1.7 gate review):
 - `review_class.py`: a well-known dependency manifest or lockfile name is class D at any depth
   even when no `DEPS_ERE` lists it (B in an accepted Dependabot PR); a `guard.conf` that names no
   component directory is class D for every path. `check-conf.sh` prints a WARNING for a
-  component without a `DEPS_ERE`.
+  component without a `DEPS_ERE`. The `LOCKED_RE='...'` line of `locked-core.yml` is read under
+  the rule of `guard_rule_paths_ere` below (text after the closing quote is class D).
 - `review_class.py round` prints `HIGHEST`, and the commands record it, so the review level
   never drops within a PR. A `Review round:` line read from a PR comment (`--floor-class`) can
   only raise the review.
@@ -82,7 +94,8 @@ Review gates (the nits of the v0.1.7 gate review):
 - The autopilot deny list gains loggers, logs, monitors, telemetry, OpenTelemetry (`otel` at a
   word start), tracing, observability and the error tracker, also written `error_tracker` (file
   paths, any case). A camelCase `auditLog.ts` is not caught (under `grep -i` it cannot be told
-  from `catalog.ts`).
+  from `catalog.ts`). The words match anywhere in a path, so `plan_sync/LOGGING_CONTRACT.md` and
+  a story file named `...-blogging-page.md` go to the user as well.
 
 Lessons:
 
@@ -90,6 +103,8 @@ Lessons:
   be incomplete.
 - `lessons_check.py shape` accepts the IPv4 documentation ranges (192.0.2.0/24, 198.51.100.0/24,
   203.0.113.0/24) in canonical form. Every other address stays refused.
+- Lesson S36: two readers of the same configuration line follow one written rule and one table
+  of cases.
 
 New app:
 
@@ -97,8 +112,8 @@ New app:
   inherited the template's release `template` block, and with `--run-init` runs the template's
   `scripts/init-app.sh` as a final step, leaving its changes uncommitted. Without the flag it
   only prints the command. The init script runs with the caller's environment: read it first.
-  Its output is shown byte for byte (a non-UTF-8 byte no longer stops the script half-way on
-  macOS).
+  Its output is shown with control characters removed (a non-UTF-8 byte no longer stops the
+  script half-way on macOS).
 
 Upgrading from v0.1.7, in the pin-bump PR:
 
@@ -107,15 +122,20 @@ Upgrading from v0.1.7, in the pin-bump PR:
    it names from `~/.claude/settings.json` or `.claude/settings.local.json` and run it again.
 2. The sync rewrites `lessons-sweep.sh`, `lessons-sweep.yml`, `merge-gates.md`, the CLAUDE.md
    core (rule 32) and three self-tests. No keep block is defaulted or dropped.
-3. `--prepare` prints the plan-lint result. A missing doc of the six fails the next plan PR,
-   not the bump PR: copy the starters from `skills/arch-docs/` (or list the project's own docs
-   in `archDocs`). Dropping a doc from `archDocs` is the user's decision.
-4. A plan or story file that is a symlink, is not UTF-8 or is over the size cap now fails the
-   lint. `generators` doc keys must be paths inside the repository.
+3. `--prepare` prints the plan-lint result and ends "check(s) failed" (exit 1) while it has
+   findings; the bump PR's own CI is not affected, the next plan PR is. What it can report:
+   a doc of the six missing or without a `# ` title (copy the starters from
+   `skills/arch-docs/`, or list the project's own docs in `archDocs`; dropping a doc is the
+   user's decision); `arch.docs_impact` when `plan_sync/docs-impact.json` is missing while a
+   story is Done; `arch.generator_off` when a tracked `schema.prisma` or pinned routes exist and
+   the `generators` keys are unset.
+4. A plan or story file that is not UTF-8, is over the size cap or is a symlink out of the
+   repository now fails the lint; so does such a `board.config.json` (exit 2). The `generators`
+   path keys (`databaseDoc`, `apiContractDoc`, `authPins`) must be paths inside the repository.
 5. Review classes rise: an unlisted `package.json`, lockfile, `requirements*.txt`,
    `constraints*.txt`, `setup.py`, `setup.cfg`, `pyproject.toml`, `pnpm-workspace.yaml`,
-   `npm-shrinkwrap.json`, `go.mod`, `Cargo.toml`, `Gemfile` or `composer.json` anywhere in a PR is
-   class D. List each
+   `npm-shrinkwrap.json`, `go.mod`, `Cargo.toml`, `Gemfile`, `Pipfile` or `composer.json` anywhere in a PR is
+   class D. A `guard.conf` that names no component directory makes every PR class D. List each
    component's dependency files in `GUARD_STOP_<name>_DEPS_ERE` (check-conf warns when it is
    empty).
 6. A `GUARD_MUST_PASS` rule that reads `@workflow:VAR` needs a real `VAR='...'` line in that
@@ -124,9 +144,15 @@ Upgrading from v0.1.7, in the pin-bump PR:
    with anything else after the quote (`'...'"..."`, `; ...`) makes the rule unreadable.
 7. Stories whose files touch logging, monitoring, telemetry, OpenTelemetry, tracing or the error
    tracker are no longer merged unattended.
-8. A template repository only: add a `template` block to `scripts/release/release.config.json`
-   and `template-v*` to `GUARD_RELEASE_TAG_ERE` and the board's `releaseTagPatterns`; its init
-   script removes the block from a new app.
+8. Releases: `release_tag.py` and `dependabot_check.py` need `origin` to be a github.com URL
+   (https, ssh, `git@`, or the ssh port forms), and the release config in the working tree must
+   be the committed one.
+9. The Backend CI step that runs the plugin's release tests now runs about three times as many
+   (210, all git-based); allow for the extra minutes.
+10. A template repository only: add a `template` block to `scripts/release/release.config.json`,
+    `template` to the series in `GUARD_RELEASE_TAG_ERE` and `template-v*` to the board's
+    `releaseTagPatterns`. The template's own init script should remove all three from a new app
+    (`new-app.sh` warns when the block was inherited).
 
 ## v0.1.7
 

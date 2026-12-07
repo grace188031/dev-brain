@@ -568,9 +568,10 @@ def first_parent(repo: Path, sha: str) -> str | None:
 
 def component_listed(changelog: str, tag: str, pr: int) -> bool:
     """A real `## ` heading (headings(): none in a fence, comment or HTML block) that names `tag`
-    as a whole token (not `admin-<tag>`, `<tag>-rc1` or `<tag>.1`) and ends `(..., release #N)`."""
+    as a whole token (not `admin-<tag>`, `<tag>-rc1` or `<tag>.1`), ends `(..., release #N)` and carries
+    no `unreleased` or `WIP` word (closed_section's rule for the template changelog)."""
     section = re.compile(rf"## .*(?<![\w.-]){re.escape(tag)}(?![\w.-]).*\(.*release #{pr}\)\s*$")
-    return any(section.match(line) for line in headings(changelog))
+    return any(section.match(line) and not UNRELEASED.search(line) for line in headings(changelog))
 
 
 def plan_tags(repo: Path, config: dict, pr: int, sha: str, past: bool = False, default: str = "") -> list[str]:

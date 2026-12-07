@@ -410,7 +410,7 @@ if [ "$N_ALLOW" = 1 ] && [ "$N_DENY" = 1 ] && [ -n "$LIVE_ALLOW" ] && [ -n "$LIV
     if in_allow "$p" && in_deny "$p"; then ok "allow-listed, security list stops it (logging, monitoring, error tracker): $p"; else bad "allow-listed, security list stops it (logging, monitoring, error tracker): $p"; fi
   done
   # Review round: loggers, logs, monitors, telemetry, observability and error trackers by any of
-  # those names (no vendor list: a path naming only a vendor stays allowed).
+  # those names (`sentry` is the one vendor name; a path naming only another vendor stays allowed).
   for p in frontend/frontend_plan/stories/story-9-17-error-tracker-sampling.md backend/apps/python-api/tests/test_logger.py \
            backend/backend_plan/stories/story-9-18-structured-logs.md backend/backend_plan/stories/story-9-19-uptime-monitor-alerts.md \
            frontend/app/tests/unit/telemetry.test.ts backend/backend_plan/stories/story-9-22-observability.md \
