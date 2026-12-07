@@ -17,8 +17,8 @@ record or the API must name a commit (not a tag or branch of that name); every g
 origin's <owner>/<repo> (from remote.origin.url; another remote is never asked); the GitHub
 repository's `is_template` is read and must match the mode (template mode only in a template
 repository, component mode never in one; a failed read is a refusal); and the release config
-must be byte for byte the one committed at the PR head (--pre-merge) or the merge commit
-(--tag), so a working-tree edit never changes the plan (a --config outside the repository is a
+must be byte for byte the one committed at the PR head (--pre-merge), the merge commit (--tag)
+or origin/main's current tip (--tag --past), so a working-tree edit never changes the plan (a --config outside the repository is a
 dry run only). An unexpected error prints its class name only and exits 2.
 
 --pre-merge (Step 12e, before asking the user "merge #N?"):
@@ -40,7 +40,8 @@ dry run only). An unexpected error prints its class name only and exits 2.
 --tag --past (a release that was not tagged when it merged): the merge commit need not be
   origin/main's tip; it must be on origin/main's first-parent history (a commit reachable only
   through a side branch is refused). Every other gate is the same, with the files read at that
-  merge commit, and the review record must be there (a regular file naming a HEAD_SHA). A
+  merge commit, and the review record must be there (a regular file naming a HEAD_SHA that is a
+  commit and an ancestor of the merge commit); the release config is today's (above). A
   component whose version is the same at the merge commit's first parent did not move in that
   release and is skipped, tagged or not. A tag that exists already is never moved; a new tag
   below an existing one of its series goes only on a commit strictly older than the
@@ -199,7 +200,8 @@ def require_committed_config(repo: Path, config_file: Path, config_rel: str | No
         current = None
     if committed is None or current != committed:
         raise Refused(f"the release config {config_rel} in the working tree is not the one committed at {sha[:8]} "
-                      f"({what}); the plan reads only the committed config: restore it, or ask the user")
+                      f"({what}); the plan reads only the committed config: make the working-tree file that "
+                      "committed one (git checkout it, or commit the change through a PR first), or ask the user")
 
 
 def plain_version(data: bytes | None) -> str | None:
@@ -634,13 +636,21 @@ def tag_release(repo: Path, slug: str, config: dict, pr: int, release_sha: str, 
         raise Refused(f"#{pr}'s merge commit {sha[:8]} is not origin/{default}'s tip; ask the user")
     if config_rel is None and not push:
         print("note: the release config is outside the repository (--config): a dry run only, --push refuses it")
+    elif past:  # today's committed config (a later `template` block counts); the files are read at `sha`
+        now = tip(repo, default)
+        require_committed_config(repo, config_file or Path(), config_rel, now, f"origin/{default}'s tip, which --past reads")
     else:
         require_committed_config(repo, config_file or Path(), config_rel, sha, "the merge commit")
     if past:  # the release was reviewed: its record is at the merge commit (what --pre-merge read at the head)
         record_path = release_config.record_path(config, pr)
-        if not RECORD_HEAD.search((blob_at(repo, sha, record_path) or b"").decode("utf-8", "replace")):
+        m = RECORD_HEAD.search((blob_at(repo, sha, record_path) or b"").decode("utf-8", "replace"))
+        if not m:
             raise Refused(f"{record_path} at the merge commit {sha[:8]} is missing, not a regular file or names no "
                           "HEAD_SHA: --past tags only a reviewed release; ask the user")
+        reviewed = resolve_commit(repo, m.group(1), f"{record_path}'s HEAD_SHA at the merge commit {sha[:8]}")
+        if not is_ancestor(repo, reviewed, sha):
+            raise Refused(f"{record_path}'s HEAD_SHA {reviewed[:8]} is not an ancestor of the merge commit {sha[:8]}: "
+                          "that review is not of this release; ask the user")
     if template:
         ruleset_covers(repo, slug, [config["template"]["series"]])
         tags = plan_template(repo, config, sha, past, default)

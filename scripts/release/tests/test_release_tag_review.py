@@ -332,6 +332,44 @@ class PastReview(Helpers, tt.Fixture):
         self.assertIn("is not the checked RELEASE_SHA", result.stdout)
 
 
+    def test_e_past_reads_the_config_committed_at_the_default_branchs_tip(self) -> None:
+        sha = self.promote(200, self.head)
+        path = self.repo / CONFIG_REL
+        path.write_text(path.read_text(encoding="utf-8").replace('"CHANGELOG.md"', '"CHANGELOG.md" '), encoding="utf-8")
+        self.git("commit", "-q", "-am", "config edited after the release")
+        tip = self.git("rev-parse", "HEAD").strip()
+        self.git("push", "-q", "origin", self.DEFAULT)
+        dry = self.run_tag(200, "--tag", "--release-sha", self.head, "--past")
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertIn("would tag (dry run; --push to create): frontend-v0.2.0\n", dry.stdout)
+        path.write_text(path.read_text(encoding="utf-8") + " ", encoding="utf-8")  # not committed
+        bad = self.run_tag(200, "--tag", "--release-sha", self.head, "--past", "--push")
+        self.assertEqual(bad.returncode, 2, bad.stdout + bad.stderr)
+        self.assertIn(f"is not the one committed at {tip[:8]}", bad.stdout)
+        self.assertIn(f"origin/{self.DEFAULT}", bad.stdout)
+        self.assertNotIn(sha[:8], bad.stdout)
+        self.assertNotIn("frontend-v0.2.0", self.origin_tags())
+
+    def test_e_past_needs_a_head_sha_that_is_a_commit_before_the_merge(self) -> None:
+        for label in ("no commit", "not before the merge"):
+            self.tearDown()
+            self.setUp()
+            named = "deadbee"
+            if label == "not before the merge":  # a real commit, on a branch the release never merged
+                self.git("checkout", "-q", "-b", "elsewhere", self.reviewed)
+                (self.repo / "elsewhere.txt").write_text("e\n", encoding="utf-8")
+                self.git("add", "-A")
+                self.git("commit", "-q", "-m", "elsewhere")
+                named = self.git("rev-parse", "HEAD").strip()
+            self.drop_record(f"# Release review #200\n\n- HEAD_SHA (origin/staging = PR head): `{named}`\n")
+            self.promote(200, self.head)
+            self.move_on()
+            result = self.run_tag(200, "--tag", "--release-sha", self.head, "--past", "--push")
+            self.assertEqual(result.returncode, 2, f"{label}: {result.stdout}{result.stderr}")
+            self.assertIn("HEAD_SHA", result.stdout, label)
+            self.assertNotIn("frontend-v0.2.0", self.origin_tags(), label)
+
+
 class PastReviewOtherBranchNames(PastReview):
     INTEGRATION, DEFAULT = "develop", "trunk"
 
