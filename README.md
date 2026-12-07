@@ -656,6 +656,8 @@ Every change goes through a PR into `main`. `main` is protected with the five CI
 checks (see "Protecting main" below). A release is a `v<version>` tag on a `main` commit whose
 `plugin.json` `version` is that version; consumers pin that commit's full SHA, never the tag name.
 
+Design decisions and the rules for recording new ones: [`docs/adr/README.md`](docs/adr/README.md).
+
 ## Protecting main
 
 Required status checks (the job names in `.github/workflows/ci.yml`): `Hook self-tests`,
