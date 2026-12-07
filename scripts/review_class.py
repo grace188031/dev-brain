@@ -59,7 +59,9 @@ Dependabot) with 400 or more changed lines in its non-A paths is D, and a class-
 more changed lines in all its paths (tests included) is D; a B or C PR without a numstat is D.
 Dockerfiles and migrations are D only when the project's locked paths or DENY_RE cover them.
 
-Fail closed: an empty or unreadable list, an unreadable guard.conf or LOCKED_RE, an invalid
+Fail closed: an empty or unreadable list, an unreadable guard.conf or one that names no component
+directory (no GUARD_STOP_COMPONENT with a non-empty GUARD_STOP_<name>_DIR: empty, comments only or
+other keys only, so the project configuration is missing), an unreadable LOCKED_RE, an invalid
 ERE, an unparsable numstat, a numstat row git could not count (binary `-`, a rename), a
 numstat whose paths differ from the list, an unreadable Dependabot verdict, or any other error
 prints CLASS: D and exits 2. A decided class exits 0. The last line is always `CLASS: <X>`.
@@ -259,6 +261,12 @@ def classify(args) -> tuple:
     test_ere = conf_get(conf, "GUARD_TEST_PATH_ERE", DEFAULT_TEST_ERE)
     components = [norm_dir(conf_get(conf, f"GUARD_STOP_{c}_DIR")) for c in conf_all(conf, "GUARD_STOP_COMPONENT")]
     components = [c for c in components if c]
+    if not components:
+        # Gate review N2: without a component directory no path can be B or C, and an allow-list doc
+        # would be the only path below D: an empty file (a failed `git show`), comments only or other
+        # keys only is no project configuration, so nothing is class A either.
+        raise Fail(f"{conf_path} names no component directory (GUARD_STOP_COMPONENT with a non-empty "
+                   "GUARD_STOP_<name>_DIR): the project configuration is missing, so every path is class D")
     approval_dirs = [norm_dir(d) for d in conf_get(conf, "GUARD_APPROVAL_DIRS").split()]
     approval_dirs = [d for d in approval_dirs if d]
 
