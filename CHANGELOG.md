@@ -4,7 +4,111 @@ Consumers pin a release: the full SHA of the commit a `v<version>` tag points at
 consumer's CI checks this). Each entry names the merge commit it was tagged on, added in the
 following release.
 
+## v0.1.8
+
+The architecture doc set every app keeps, a tagger for the template's own releases, and the
+findings of the first real pin bump and of the v0.1.7 gate review. **An existing consumer reads
+"Upgrading from v0.1.7" below before it bumps its pin.**
+
+Architecture docs:
+
+- New skill `skills/arch-docs/`: starters for six docs (`ARCHITECTURE`, `FLOWCHART`, `DATABASE`,
+  `API_CONTRACT`, `SECURITY`, `LOGGING_CONTRACT`), copied into `plan_sync/` once and then owned
+  by the project. Diagrams are Mermaid text; generated blocks are rewritten by
+  `scripts/docs/prisma_to_mermaid.py` and `openapi_to_table.py`, never by hand.
+- `plan_lint.py` checks the set on a whole-repo lint: `arch.doc_missing` (a doc in `archDocs` is
+  absent or has no title), `arch.generated_markers` (only when the matching generator is
+  configured), `arch.generator_off` and `arch.docs_impact`. `archDocs` in the project config
+  lists the docs (default: the six above); `[]` switches the existence check off with a NOTICE.
+- Plan and story files are read inside the repository only, as regular files, strict UTF-8, with
+  a size cap; a symlinked, oversized or non-UTF-8 file is a finding (`index.unreadable_file`),
+  not a crash. Text from a plan file is sanitised before it is printed, so a story title cannot
+  write a GitHub Actions workflow command.
+- CLAUDE.md core rule 32 (the doc set exists before the first feature story);
+  `/dev-brain:start` warns on a missing doc; `API_TYPES.md` is retired from `sync-plan`,
+  `autoloop` and `autopilot`.
+- `skills/plan-docs/SKILL.md` gains the decision-record (ADR) section; `skills/ci/WORKTREES.md`
+  describes the worktree workflow.
+- dev-brain's own decisions are recorded in `docs/adr/` (six records: pins, no stored
+  credential, plugin plus synced template, lesson confirmation, one planning workflow, one
+  supported kind of stack).
+
+Releases:
+
+- `release_tag.py` can tag a template: a `template` block in `release.config.json` names a
+  series and a version file of kind `plain` (the whole file is `X.Y.Z`). It applies only where
+  the repository is a GitHub template (`is_template`).
+- `release_tag.py --tag --past` tags a release that was not tagged when it merged; it needs the
+  release's review record.
+- The tagger reads full ref names (`refs/remotes/origin/<branch>`), requires the committed
+  release config to equal the working-tree one, and names origin's repository on every `gh`
+  call. `release_bump.py --apply` refuses the `template` series.
+
+Pin bump (`update-plugin.sh`, from the first real run):
+
+- A `dev-brain` entry under `extraKnownMarketplaces` in the user's own `~/.claude/settings.json`
+  or in `.claude/settings.local.json` is checked first; a stale one is a refusal with the fix
+  order, before anything is changed.
+- `--prepare` reuses its branch when the branch has no commits, no longer counts the drift the
+  sync is about to fix as a failed check, checks the sync afterwards, and runs the whole-repo
+  plan lint so a bump PR shows what the next plan PR would fail on.
+
+Review gates (the nits of the v0.1.7 gate review):
+
+- `review_class.py`: a well-known dependency manifest or lockfile name is class D at any depth
+  even when no `DEPS_ERE` lists it (B in an accepted Dependabot PR); a `guard.conf` that names no
+  component directory is class D for every path. `check-conf.sh` prints a WARNING for a
+  component without a `DEPS_ERE`.
+- `review_class.py round` prints `HIGHEST`, and the commands record it, so the review level
+  never drops within a PR. A `Review round:` line read from a PR comment (`--floor-class`) can
+  only raise the review.
+- Phase 2e accepts PASS only from a report with exactly one `VERDICT:` line.
+- `guard_rule_paths_ere` reads only an uncommented `VAR='...'` assignment of a plain identifier;
+  two different values, or a commented line only, are unreadable (fail closed).
+- The autopilot deny list gains loggers, logs, monitors, telemetry, observability and the error
+  tracker (file paths, any case).
+
+Lessons:
+
+- `lessons-sweep.sh` reads every open dev-brain PR (pagination), and says so when the list may
+  be incomplete.
+- `lessons_check.py shape` accepts the IPv4 documentation ranges (192.0.2.0/24, 198.51.100.0/24,
+  203.0.113.0/24) in canonical form. Every other address stays refused.
+
+New app:
+
+- `new-app.sh` prints the template version the app was created from, warns when the app
+  inherited the template's release `template` block, and with `--run-init` runs the template's
+  `scripts/init-app.sh` as a final step, leaving its changes uncommitted. Without the flag it
+  only prints the command. The init script runs with the caller's environment: read it first.
+
+Upgrading from v0.1.7, in the pin-bump PR:
+
+1. From a dev-brain clone checked out at `v0.1.8`: `bash <clone>/scripts/update-plugin.sh
+   --prepare` in the consumer checkout. If it refuses at the start, remove the `dev-brain` entry
+   it names from `~/.claude/settings.json` or `.claude/settings.local.json` and run it again.
+2. The sync rewrites `lessons-sweep.sh`, `lessons-sweep.yml`, `merge-gates.md`, the CLAUDE.md
+   core (rule 32) and three self-tests. No keep block is defaulted or dropped.
+3. `--prepare` prints the plan-lint result. A missing doc of the six fails the next plan PR,
+   not the bump PR: copy the starters from `skills/arch-docs/` (or list the project's own docs
+   in `archDocs`). Dropping a doc from `archDocs` is the user's decision.
+4. A plan or story file that is a symlink, is not UTF-8 or is over the size cap now fails the
+   lint. `generators` doc keys must be paths inside the repository.
+5. Review classes rise: an unlisted `package.json`, lockfile, `requirements*.txt`,
+   `pyproject.toml`, `go.mod`, `Cargo.toml` or `Gemfile` anywhere in a PR is class D. List each
+   component's dependency files in `GUARD_STOP_<name>_DEPS_ERE` (check-conf warns when it is
+   empty).
+6. A `GUARD_MUST_PASS` rule that reads `@workflow:VAR` needs a real `VAR='...'` line in that
+   workflow; a commented one is no longer read.
+7. Stories whose files touch logging, monitoring, telemetry or the error tracker are no longer
+   merged unattended.
+8. A template repository only: add a `template` block to `scripts/release/release.config.json`
+   and `template-v*` to `GUARD_RELEASE_TAG_ERE` and the board's `releaseTagPatterns`; its init
+   script removes the block from a new app.
+
 ## v0.1.7
+
+Tagged on `02b489162029785e74402bc0df73d73550a5fa27`.
 
 The follow-ups of the v0.1.6 reviews, checked against current practice (user rulings
 2026-12-04): per-PR review depth by risk class, one script for a pin bump, an established

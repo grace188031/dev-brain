@@ -270,6 +270,23 @@ Claude Code installs a new copy of a plugin only when its version changes, and i
 every local install on the old code while CI certifies the new one. That is why a pin must be
 a release.
 
+#### Upgrading to v0.1.8 from v0.1.7
+
+- The bump: from a dev-brain clone checked out at `v0.1.8`, run
+  `bash <clone>/scripts/update-plugin.sh --prepare` in this checkout. It refuses at the start
+  when your own `~/.claude/settings.json` or `.claude/settings.local.json` still pins dev-brain:
+  remove the entry it names and run it again.
+- Architecture docs: `plan-lint` now expects six docs in `plan_sync/` (ARCHITECTURE, FLOWCHART,
+  DATABASE, API_CONTRACT, SECURITY, LOGGING_CONTRACT). `--prepare` prints which are missing;
+  copy the starters from `skills/arch-docs/`, or list your own set in `archDocs`. A missing doc
+  fails the next plan PR, not the bump PR.
+- Dependency files: list each component's manifest and lockfile in
+  `GUARD_STOP_<name>_DEPS_ERE`. Well-known names (`package.json`, `requirements*.txt`, ...) are
+  the highest review class anywhere in a PR even when unlisted.
+- A `GUARD_MUST_PASS` rule that reads `@workflow:VAR` needs an uncommented `VAR='...'` line.
+- Changes to logging, monitoring, telemetry or the error tracker are no longer merged unattended.
+- The full list is in CHANGELOG.md, "Upgrading from v0.1.7".
+
 #### Upgrading to v0.1.7 from v0.1.6
 
 - Pin: set `ref` in `.claude/settings.json` to the v0.1.7 release commit and
