@@ -467,5 +467,40 @@ class ClosedSectionRound2(unittest.TestCase):
             self.assertTrue(cs(f"# C\n\n{line}\n\nx\n", "template", "0.2.0"), repr(line))
 
 
+    def test_only_a_newline_ends_a_line(self) -> None:
+        cs = release_tag.closed_section
+        for sep in ("\f", "\v", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            text = f"# C\n\nsome prose{sep}## 0.2.0 (2026-12-01)\n\nx\n"
+            self.assertFalse(cs(text, "template", "0.2.0"), repr(sep))
+        for text in ("# C\r\n\r\n## 0.2.0 (2026-12-01)\r\n\r\nx\r\n", "# C\n\n## 0.2.0 (2026-12-01)"):
+            self.assertTrue(cs(text, "template", "0.2.0"), repr(text))
+
+    def test_a_comment_opener_inside_inline_code_hides_nothing(self) -> None:
+        cs = release_tag.closed_section
+        shown = ["# C\n\nWrite `<!--` to start a comment.\n\n## 0.2.0 (2026-12-01)\n",
+                 "# C\n\nUse ``a ` <!-- b`` here.\n\n## 0.2.0 (2026-12-01)\n"]
+        for text in shown:
+            self.assertTrue(cs(text, "template", "0.2.0"), repr(text))
+        hidden = ["# C\n\nan unclosed ` <!--\n\n## 0.2.0 (2026-12-01)\n",
+                  "# C\n\n`a` <!--\n## 0.2.0\n-->\n"]
+        for text in hidden:
+            self.assertFalse(cs(text, "template", "0.2.0"), repr(text))
+
+    def test_a_heading_inside_an_html_block_is_not_a_heading(self) -> None:
+        cs = release_tag.closed_section
+        hidden = ["# C\n\n<pre>\n\n## 0.2.0 (2026-12-01)\n\n</pre>\n",
+                  "# C\n\n<PRE class=x>\n## 0.2.0 (2026-12-01)\n</PRE>\n",
+                  "# C\n\n<div>\n## 0.2.0 (2026-12-01)\n</div>\n",
+                  "# C\n\n<details><summary>old</summary>\n## 0.2.0\n",
+                  "# C\n\n<script>\n\n## 0.2.0\n"]
+        for text in hidden:
+            self.assertFalse(cs(text, "template", "0.2.0"), repr(text))
+        shown = ["# C\n\n<pre>\nx\n</pre>\n## 0.2.0 (2026-12-01)\n",
+                 "# C\n\n<div>\nx\n</div>\n\n## 0.2.0 (2026-12-01)\n",
+                 "# C\n\n<pre>x</pre>\n## 0.2.0 (2026-12-01)\n"]
+        for text in shown:
+            self.assertTrue(cs(text, "template", "0.2.0"), repr(text))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -228,35 +228,95 @@ def blob_at(repo: Path, sha: str, path: str) -> bytes | None:
     return blob.stdout if blob.returncode == 0 else None
 
 
+def _code_span_end(line: str, at: int) -> int:
+    """At a run of backticks starting at `at`: the index just past the run of exactly as many
+    backticks that closes it on the same line, or -1 when none does (the run is then literal)."""
+    n = len(line) - len(line[at:].lstrip("`"))
+    run = line[at:n]
+    i = n
+    while True:
+        i = line.find(run, i)
+        if i < 0:
+            return -1
+        j = i + len(run)
+        if j < len(line) and line[j] == "`":  # a longer run: skip all of it
+            i = len(line) - len(line[j:].lstrip("`"))
+            continue
+        return j
+
+
+def _scan_comments(line: str, in_comment: bool, code_spans: bool) -> tuple[str, bool]:
+    """(the part of the line outside HTML comments, whether a comment is still open after it).
+    `<!--` opens a comment only outside an inline code span (when code_spans: Markdown text, not
+    raw HTML), and a span is only one closed on the same line."""
+    rest, shown = line, ""
+    while True:
+        if in_comment:
+            end = rest.find("-->")
+            if end < 0:
+                return shown, True
+            rest, in_comment = rest[end + 3:], False
+            continue
+        start = rest.find("<!--")
+        tick = rest.find("`") if code_spans else -1
+        if 0 <= tick and (start < 0 or tick < start):
+            close = _code_span_end(rest, tick)
+            if close < 0:  # literal backticks
+                close = len(rest) - len(rest[tick:].lstrip("`"))
+            shown, rest = shown + rest[:close], rest[close:]
+            continue
+        if start < 0:
+            return shown + rest, False
+        shown, rest, in_comment = shown + rest[:start], rest[start + 4:], True
+
+
+# CommonMark HTML blocks: type 1 (<pre>, <script>, <style>, <textarea>) runs to the line holding
+# its closing tag; any other tag at the line start (types 6 and 7, read wider than the spec: an
+# extra hidden heading only refuses) runs to a blank line; types 3-5 (<?, <!X, <![CDATA[) run to
+# their end marker.
+HTML_RAW = re.compile(r" {0,3}<(pre|script|style|textarea)(?=[\s>]|$)", re.I)
+HTML_TAG = re.compile(r" {0,3}</?[A-Za-z]")
+HTML_OTHER = ((re.compile(r" {0,3}<\?"), "?>"), (re.compile(r" {0,3}<!\[CDATA\["), "]]>"),
+              (re.compile(r" {0,3}<![A-Za-z]"), ">"))
+
+
 def headings(text: str):
-    """The `## ` lines a reader sees: none inside a fenced code block (``` or ~~~, closed by
-    the same character at least as long, nothing after it) or an HTML comment (`<!-- -->`,
-    across lines; an unclosed one hides the rest); a comment inside a heading is cut out."""
-    fence, in_comment = None, False
-    for line in text.splitlines():
+    """The `## ` lines a reader sees. Lines end at a newline only (`\\r\\n` counts as one; a form
+    feed, U+2028 or other separator stays inside its line, which then holds no heading or one
+    closed_section refuses). None inside a fenced code block (``` or ~~~, closed by the same
+    character at least as long, nothing after it), an HTML comment (`<!-- -->`, across lines; an
+    unclosed one hides the rest; `<!--` inside an inline code span is text) or an HTML block
+    (above); a comment inside a heading is cut out."""
+    fence, in_comment, block = None, False, None
+    for line in text.replace("\r\n", "\n").split("\n"):
         if fence:
             m = FENCE.match(line)
             if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
                 fence = None
             continue
-        began_hidden, rest, shown = in_comment, line, ""
-        while True:
-            if in_comment:
-                end = rest.find("-->")
-                if end < 0:
-                    break
-                rest, in_comment = rest[end + 3:], False
-            else:
-                start = rest.find("<!--")
-                if start < 0:
-                    shown += rest
-                    break
-                shown, rest, in_comment = shown + rest[:start], rest[start + 4:], True
+        began_hidden = in_comment
+        shown, in_comment = _scan_comments(line, in_comment, code_spans=block is None and not began_hidden)
+        if block is not None:  # inside an HTML block: raw HTML, never a heading
+            if (block == "" and not line.strip()) or (block and block in line.lower()):
+                block = None
+            continue
         if began_hidden:
             continue
         m = FENCE.match(line)
         if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
             fence = m.group(1)
+            continue
+        raw = HTML_RAW.match(line)
+        if raw:
+            close = f"</{raw.group(1).lower()}>"
+            block = None if close in line.lower()[raw.end():] else close
+            continue
+        other = next((end for pat, end in HTML_OTHER if pat.match(line)), None)
+        if other is not None:
+            block = None if other in line[line.index("<") + 2:] else other
+            continue
+        if HTML_TAG.match(line):
+            block = "" if line.strip() else None
             continue
         if line.startswith("## "):
             yield shown
