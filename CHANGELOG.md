@@ -101,7 +101,9 @@ Upgrading from v0.1.7, in the pin-bump PR:
 4. A plan or story file that is a symlink, is not UTF-8 or is over the size cap now fails the
    lint. `generators` doc keys must be paths inside the repository.
 5. Review classes rise: an unlisted `package.json`, lockfile, `requirements*.txt`,
-   `pyproject.toml`, `go.mod`, `Cargo.toml` or `Gemfile` anywhere in a PR is class D. List each
+   `constraints*.txt`, `setup.py`, `setup.cfg`, `pyproject.toml`, `pnpm-workspace.yaml`,
+   `npm-shrinkwrap.json`, `go.mod`, `Cargo.toml`, `Gemfile` or `composer.json` anywhere in a PR is
+   class D. List each
    component's dependency files in `GUARD_STOP_<name>_DEPS_ERE` (check-conf warns when it is
    empty).
 6. A `GUARD_MUST_PASS` rule that reads `@workflow:VAR` needs a real `VAR='...'` line in that

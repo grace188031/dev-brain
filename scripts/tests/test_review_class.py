@@ -213,6 +213,22 @@ class Classify(unittest.TestCase):
             with self.subTest(p=p):
                 self.expect("B", [p], self.counted([p], 900), extra=self.dependabot(ok))
 
+    def test_more_manifest_names_are_d(self):
+        # Review round 2: Python setup files and constraints, npm-shrinkwrap, bun, the pnpm
+        # workspace and composer.
+        for p in ["backend/apps/python-api/setup.py", "backend/apps/python-api/setup.cfg",
+                  "frontend/app/npm-shrinkwrap.json", "frontend/app/bun.lock", "frontend/app/x/bun.lockb",
+                  "frontend/app/pnpm-workspace.yaml", "backend/apps/python-api/constraints.txt",
+                  "backend/apps/python-api/constraints-dev.txt", "frontend/app/php/composer.json",
+                  "frontend/app/php/composer.lock", "pnpm-workspace.yaml", "setup.py"]:
+            with self.subTest(p=p):
+                out = self.expect("D", [p], self.counted([p]))
+                self.assertTrue("dependency" in out, out)
+        for p in ["backend/apps/python-api/app/setup.py.txt", "backend/apps/python-api/app/constraints.py",
+                  "frontend/app/lib/composer.json.ts", "backend/apps/python-api/app/my_setup.py"]:
+            with self.subTest(p=p):
+                self.expect("C", [p], self.counted([p]))
+
     def test_names_that_only_contain_a_manifest_name_are_not_dependency_files(self):
         for p in ["frontend/app/lib/package.json.ts", "frontend/app/lib/mypackage.json",
                   "backend/apps/python-api/app/requirements.py", "frontend/app/lib/go.model.ts"]:

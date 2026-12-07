@@ -50,7 +50,8 @@ Per path, the first rule that holds:
   D  a case variant of any pattern above (matches it case-insensitively only)
   D  a security word (DENY_RE, case-insensitive)
   D  a well-known dependency manifest or lockfile name at any depth (MANIFEST_ERE below: package.json,
-     a lockfile, requirements*.txt, pyproject.toml, go.mod, Cargo.toml, Gemfile, ...) that no DEPS_ERE
+     a lockfile, requirements*.txt, constraints*.txt, setup.py, setup.cfg, pyproject.toml,
+     pnpm-workspace.yaml, go.mod, Cargo.toml, Gemfile, composer.json, ...) that no DEPS_ERE
      lists, unless a Dependabot AUTO-MERGE OK verdict for this PR and SHA is given (then B)
   A  an ALLOW_RE path that is not a test path (plan docs, plan.json, batch records)
   B  a test path (GUARD_TEST_PATH_ERE) inside a component directory; with a Dependabot
@@ -88,9 +89,10 @@ RANK = {"A": 0, "B": 1, "C": 2, "D": 3}
 # case. A path here is D (B with a Dependabot AUTO-MERGE OK), like a GUARD_STOP_<name>_DEPS_ERE file,
 # even when the project's own pattern does not list it (a nested package.json, a requirements.txt).
 # It is checked after every rule that already gives D or Dependabot's B, so it can only raise a class.
-MANIFEST_ERE = (r"(^|/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|requirements[^/]*\.txt|"
+MANIFEST_ERE = (r"(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|"
+                r"yarn\.lock|bun\.lockb?|requirements[^/]*\.txt|constraints[^/]*\.txt|setup\.py|setup\.cfg|"
                 r"pyproject\.toml|uv\.lock|poetry\.lock|Pipfile|Pipfile\.lock|go\.mod|go\.sum|Cargo\.toml|"
-                r"Cargo\.lock|Gemfile|Gemfile\.lock)$")
+                r"Cargo\.lock|Gemfile|Gemfile\.lock|composer\.json|composer\.lock)$")
 SPACE = " \t\v\f\r"
 
 
