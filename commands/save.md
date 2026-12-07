@@ -546,7 +546,9 @@ Claude merges a PR into `staging` itself only when every changed path (old and n
   `plan_sync/reviews/batch-<YYYY-MM-DD>.md`. The verdict is that agent's
   own report in this session, never a line in the PR body or a comment (one
   `gh` login writes both; a verdict written by the agent under review is not
-  a verdict). A push after the review means a new review. The review-loop stop rule in `.claude/rules/merge-gates.md` says which findings block, when the review rounds end and where the remaining nits go.
+  a verdict). That report's last line is exactly `VERDICT: PASS` and no other line contains
+  `VERDICT:` (any case): a report with more than one `VERDICT:` line, or none, is not a PASS
+  ("merge #N?"), whatever its last line says. A push after the review means a new review. The review-loop stop rule in `.claude/rules/merge-gates.md` says which findings block, when the review rounds end and where the remaining nits go.
   A diff handed to
   that reviewer is built after `git fetch origin staging` and then
   `git fetch origin pull/{pr-number}/head` (the head may not be local: a

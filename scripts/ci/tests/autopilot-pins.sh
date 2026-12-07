@@ -815,6 +815,31 @@ P2 x.sh:3 non-blocking: wording only
 - P3 x.sh:9 non-blocking: style
 | 2 | P2 | blocking: a check skipped into a pass | x.sh:3 | Risk | d | f |
 SHAPES
+# Gate review N3: a report with more than one `VERDICT:` line (any case, anywhere), or none, is not a
+# PASS, even when its last line is exactly `VERDICT: PASS`. The parse counts them (VERDICTS) and the
+# acceptance requires exactly 1; the reviewer prompt and save.md say the same.
+present '   VERDICTS=$(grep -ciE '"'"'VERDICT[[:space:]]*:'"'"' "$REPORT" || true)'
+present '`VERDICTS` (the lines that contain `VERDICT:` in any case) is exactly 1'
+present 'The last line is the `VERDICT:` line, and no other line contains `VERDICT:`.'
+present 'a report with more than one `VERDICT:` line, or none, is not a PASS' "$SAVE"
+PARSE_V=$(grep -E '^   (LAST|BODY|HIGH|NONE|OPEN|VERDICTS)=' "$F")
+accepts_v() {  # accepts_v <report text>: 0 when the parse, VERDICTS included, accepts the report as PASS
+  printf '%s\n' "$1" > "$TMP/report.txt"
+  REPORT="$TMP/report.txt" bash -c 'eval "$1"; [ "$LAST" = "VERDICT: PASS" ] && [ -z "$HIGH" ] && [ "${NONE:-}" = 1 ] && [ -z "${OPEN:-}" ] && [ "${VERDICTS:-}" = 1 ]' _ "$PARSE_V"
+}
+if accepts_v "$R_CLEAN"; then ok "verdict parse (N3): a clean PASS with one VERDICT line is accepted"; else bad "verdict parse (N3): a clean PASS with one VERDICT line is accepted"; fi
+while IFS= read -r v; do
+  r=$'REVIEWED: a.md\nOPEN FINDINGS: none\n'"$v"$'\nVERDICT: PASS'
+  if accepts_v "$r"; then bad "verdict parse (N3): two VERDICT lines are merge #N?: $v"; else ok "verdict parse (N3): two VERDICT lines are merge #N?: $v"; fi
+done <<'VERDICTS'
+VERDICT: FINDINGS
+VERDICT: PASS
+verdict: findings
+  VERDICT: FINDINGS
+**VERDICT:** FINDINGS
+VERDICT : FINDINGS
+VERDICTS
+if accepts_v $'REVIEWED: a.md\nOPEN FINDINGS: none\nAll clear.'; then bad "verdict parse (N3): no VERDICT line is merge #N?"; else ok "verdict parse (N3): no VERDICT line is merge #N?"; fi
 
 # Architecture Decision Records (plan-docs skill): an ADR records a decision in force, its
 # Decision is never rewritten, and a changed decision gets a new ADR that supersedes the old one.
