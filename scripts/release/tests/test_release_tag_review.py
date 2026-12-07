@@ -498,6 +498,33 @@ class UnitReview(unittest.TestCase):
         for url in bad:
             self.assertIsNone(release_config.origin_slug(url), url)
 
+    def test_g_origin_slug_ssh_port_forms(self) -> None:
+        ok = {"ssh://git@github.com:22/o/r.git": "o/r", "ssh://git@github.com:22/O/R": "o/r",
+              "ssh://git@ssh.github.com:443/o/r.git": "o/r", "ssh://git@ssh.github.com:443/o/r": "o/r",
+              "git@ssh.github.com:o/r.git": "o/r", "git@ssh.github.com:o/r": "o/r"}
+        bad = ["ssh://git@github.com:2222/o/r.git", "ssh://git@github.com:443/o/r", "ssh://git@ssh.github.com:22/o/r",
+               "ssh://git@ssh.github.com/o/r", "ssh://git@github.com:/o/r", "ssh://git@github.com:22o/r",
+               "ssh://github.com@evil.com/o/r", "ssh://git@github.com@evil.com:22/o/r", "ssh://git@evil.com:22/o/r",
+               "git@ssh.github.com:443/o/r", "git@ssh.github.com:o/r/x", "git@ssh.github.com.evil:o/r",
+               "ssh://git@github.com:22/-o/r", "ssh://git@github.com:22/o/..", "ssh://git@github.com:22/o/r\n",
+               "git@ssh.github.com:o/r\n", "git@gh-alias:o/r", "ssh://git@ssh.github.com:443/o"]
+        for url, slug in ok.items():
+            self.assertEqual(release_config.origin_slug(url), slug, url)
+        for url in bad:
+            self.assertIsNone(release_config.origin_slug(url), repr(url))
+        tmp = Path(__import__("tempfile").mkdtemp(prefix="g_"))
+        try:
+            subprocess.run(["git", "-C", str(tmp), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(tmp), "remote", "add", "origin", "https://gitlab.com/o/r.git"], check=True)
+            with self.assertRaises(release_config.ConfigError) as ctx:
+                release_config.origin_repo(tmp)
+            for form in ("https://github.com/<owner>/<repo>", "ssh://git@github.com:22/<owner>/<repo>",
+                         "ssh://git@ssh.github.com:443/<owner>/<repo>", "git@ssh.github.com:<owner>/<repo>"):
+                self.assertIn(form, str(ctx.exception))
+            self.assertNotIn("gitlab", str(ctx.exception))
+        finally:
+            __import__("shutil").rmtree(tmp, ignore_errors=True)
+
     def test_t5_closed_section_reads_only_real_headings(self) -> None:
         cs = release_tag.closed_section
         closed = ["## 0.2.0 (2026-12-01): fixes the unreleased-notes bug", "## [0.2.0] - 2026-12-01", "## [template-v0.2.0]",

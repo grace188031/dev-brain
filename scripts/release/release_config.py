@@ -88,9 +88,15 @@ EXAMPLE = "the dev-brain plugin's scripts/release/release.config.example.json"
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SAFE_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 # <owner>/<name> of a GitHub repository: the plugin's scripts/lib/plugin-install.sh
-# PI_SLUG_STRICT_RE, and origin_slug below accepts the URL forms its origin_slug does.
+# PI_SLUG_STRICT_RE. origin_slug below accepts the URL forms its origin_slug does plus GitHub's
+# documented ssh ports (22 on github.com, 443 on ssh.github.com); no host alias, no other port.
 SLUG_STRICT = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*")
-GITHUB_PREFIXES = ("https://github.com/", "ssh://github.com/", "git@github.com:")
+# Matched after strip_userinfo (ssh://git@github.com:22/... is ssh://github.com:22/... then).
+GITHUB_PREFIXES = ("https://github.com/", "ssh://github.com/", "ssh://github.com:22/", "ssh://ssh.github.com:443/",
+                   "git@github.com:", "git@ssh.github.com:")
+GITHUB_FORMS = ("https://github.com/<owner>/<repo>", "ssh://git@github.com/<owner>/<repo>",
+                "ssh://git@github.com:22/<owner>/<repo>", "ssh://git@ssh.github.com:443/<owner>/<repo>",
+                "git@github.com:<owner>/<repo>", "git@ssh.github.com:<owner>/<repo>")
 
 
 TEMPLATE_KEYS = ("series", "version_file", "changelog")
@@ -269,8 +275,8 @@ def strip_userinfo(url: str) -> str:
 
 
 def origin_slug(url: str) -> Optional[str]:
-    """<owner>/<name> (lower case) of a GitHub https, ssh or scp-like (git@github.com:) URL, or
-    None: plugin-install.sh's origin_slug. The URL itself is never printed."""
+    """<owner>/<name> (lower case) of a GitHub URL of one of the GITHUB_FORMS, or None:
+    plugin-install.sh's origin_slug plus the ssh port forms. The URL itself is never printed."""
     u = strip_userinfo(url)
     u = u[:-1] if u.endswith("/") else u
     u = u[:-4] if u.endswith(".git") else u
@@ -291,8 +297,9 @@ def origin_repo(root: Path) -> str:
         raise ConfigError(f"cannot run git to read origin's URL ({type(exc).__name__})") from exc
     slug = origin_slug(run.stdout.rstrip("\n")) if run.returncode == 0 else None
     if not slug:
-        raise ConfigError(f"{root}: origin is missing or not a GitHub https, ssh or git@github.com: URL "
-                          "(the URL is not printed); the release scripts name origin's <owner>/<repo> in every gh call")
+        raise ConfigError(f"{root}: origin is missing or not a GitHub URL of an accepted form "
+                          f"({', '.join(GITHUB_FORMS)}, each optionally ending .git; the URL is not printed); "
+                          "the release scripts name origin's <owner>/<repo> in every gh call")
     return slug
 
 
