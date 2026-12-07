@@ -845,10 +845,17 @@ SHAPES
 # Gate review N3: a report with more than one `VERDICT:` line (any case, anywhere), or none, is not a
 # PASS, even when its last line is exactly `VERDICT: PASS`. The parse counts them (VERDICTS) and the
 # acceptance requires exactly 1; the reviewer prompt and save.md say the same.
-present '   VERDICTS=$(grep -ciE '"'"'VERDICT[[:space:]]*:'"'"' "$REPORT" || true)'
-present '`VERDICTS` (the lines that contain `VERDICT:` in any case) is exactly 1'
-present 'The last line is the `VERDICT:` line, and no other line contains `VERDICT:`.'
-present 'a report with more than one `VERDICT:` line, or none, is not a PASS' "$SAVE"
+# Review round 2: every line holding the word `verdict` (any case, a whole word) counts, so
+# `**VERDICT**: FINDINGS`, `Verdict - FINDINGS` and `VERDICT= FINDINGS` are second verdicts too; the
+# narrower N3 wording (a `VERDICT:` with a colon) must not come back.
+present '   VERDICTS=$(grep -ciE '"'"'(^|[^[:alnum:]_])verdict([^[:alnum:]_]|$)'"'"' "$REPORT" || true)'
+present '`VERDICTS` (the lines that contain the word `verdict`, in any case, as a whole word) is exactly 1'
+present 'The last line is the `VERDICT:` line, and no other line contains the word VERDICT, in any case.'
+present 'a report with more than one line containing the word verdict (any case), or none, is not a PASS' "$SAVE"
+present 'that line replaces the `**Verdict:**` line of the format above, and no other line of the report contains the word verdict' "$PLUGIN/agents/security-reviewer.md"
+absent '   VERDICTS=$(grep -ciE '"'"'VERDICT[[:space:]]*:'"'"' "$REPORT" || true)'
+absent 'no other line contains `VERDICT:`.'
+absent_in 'a report with more than one `VERDICT:` line, or none, is not a PASS' "$SAVE"
 PARSE_V=$(grep -E '^   (LAST|BODY|HIGH|NONE|OPEN|VERDICTS)=' "$F")
 accepts_v() {  # accepts_v <report text>: 0 when the parse, VERDICTS included, accepts the report as PASS
   printf '%s\n' "$1" > "$TMP/report.txt"
@@ -865,7 +872,13 @@ verdict: findings
   VERDICT: FINDINGS
 **VERDICT:** FINDINGS
 VERDICT : FINDINGS
+**VERDICT**: FINDINGS
+Verdict - FINDINGS
+VERDICT= FINDINGS
+**Verdict:** PASS
+My verdict stands.
 VERDICTS
+if accepts_v $'REVIEWED: a.md\nOPEN FINDINGS: none\nNo verdicts or verdictive words here.\nVERDICT: PASS'; then ok "verdict parse: a longer word holding verdict is not the word"; else bad "verdict parse: a longer word holding verdict is not the word"; fi
 if accepts_v $'REVIEWED: a.md\nOPEN FINDINGS: none\nAll clear.'; then bad "verdict parse (N3): no VERDICT line is merge #N?"; else ok "verdict parse (N3): no VERDICT line is merge #N?"; fi
 
 # Architecture Decision Records (plan-docs skill): an ADR records a decision in force, its

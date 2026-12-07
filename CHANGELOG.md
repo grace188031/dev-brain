@@ -62,7 +62,10 @@ Review gates (the nits of the v0.1.7 gate review):
 - `review_class.py round` prints `HIGHEST`, and the commands record it, so the review level
   never drops within a PR. A `Review round:` line read from a PR comment (`--floor-class`) can
   only raise the review.
-- Phase 2e accepts PASS only from a report with exactly one `VERDICT:` line.
+- Phase 2e accepts PASS only from a report with exactly one line holding the word `verdict` (any
+  case, a whole word: `**VERDICT**: FINDINGS`, `Verdict - FINDINGS`, `VERDICT= FINDINGS` and a
+  prose mention count). The security reviewer's plain-lines format drops its `**Verdict:**` line
+  when the prompt asks for its own `VERDICT:` line.
 - `guard_rule_paths_ere` reads only an uncommented `VAR='...'` assignment of a plain identifier;
   two different values, or a commented line only, are unreadable (fail closed). Text after the
   closing quote other than spaces or a ` #` comment makes the reference unreadable.
