@@ -101,9 +101,9 @@ cp -R "$PLUGIN/scripts/tests/fixtures/consumer"/. "$C"/
 cp "$PLUGIN/hooks/guard.conf.example" "$C/.claude/guard.conf"
 mkdir -p "$C/frontend/app" "$C/backend/apps/python-api" "$C/.github/workflows"
 # The example conf's must-pass rules read these workflows.
-printf "name: Frontend CI\n# FRONTEND_RE='^frontend/'\n" > "$C/.github/workflows/ci.yml"
-printf "name: Backend CI\n# BACKEND_RE='^backend/'\n" > "$C/.github/workflows/backend-ci.yml"
-printf "name: Locked Core\n# LOCKED_RE='^frontend/app/lib/auth\\\\.ts$'\n" > "$C/.github/workflows/locked-core.yml"
+printf "name: Frontend CI\nFRONTEND_RE='^frontend/'\n" > "$C/.github/workflows/ci.yml"
+printf "name: Backend CI\nBACKEND_RE='^backend/'\n" > "$C/.github/workflows/backend-ci.yml"
+printf "name: Locked Core\nLOCKED_RE='^frontend/app/lib/auth\\\\.ts$'\n" > "$C/.github/workflows/locked-core.yml"
 # settings <ref> [source] [repo-or-url] [autoUpdate json]: the local bare repo
 # is a "git" source with its url; the GitHub cases use "github" + "owner/repo".
 settings() {

@@ -325,10 +325,9 @@ guard_expected_rows() { guard_conf_all GUARD_EXPECTED_ROW; }
 # cannot be read; the caller fails closed.
 # VAR is a plain identifier. Only an assignment line counts: optional leading
 # whitespace, optional `export `, then exactly VAR='...' (a longer name that
-# ends in VAR, or VAR mid-line, is not it). Lines whose first non-space
-# character is `#` count only when the file has no such uncommented line (the
-# self-test fixtures write `# VAR='...'`), so a commented decoy never beats the
-# real line. More than one distinct value among the lines that count: return 1.
+# ends in VAR, or VAR mid-line, is not it). A line whose first non-space
+# character is `#` never counts, so a commented line is neither a decoy nor a
+# value. More than one distinct value among the lines that count: return 1.
 guard_rule_paths_ere() {
   local lhs=$2 f var v n
   case $lhs in
@@ -339,7 +338,6 @@ guard_rule_paths_ere() {
       case $var in *[!A-Za-z0-9_]*) return 1 ;; esac
       [ -r "$1/$f" ] || return 1
       v=$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?${var}='([^']*)'.*\$/\\2/p" "$1/$f" 2>/dev/null | LC_ALL=C sort -u) || return 1
-      [ -n "$v" ] || v=$(sed -nE "s/^[[:space:]]*#[[:space:]]*(export[[:space:]]+)?${var}='([^']*)'.*\$/\\2/p" "$1/$f" 2>/dev/null | LC_ALL=C sort -u) || return 1
       n=$(printf '%s\n' "$v" | grep -c '')
       [ -n "$v" ] && [ "$n" -eq 1 ] || return 1
       printf '%s' "$v" ;;

@@ -150,6 +150,12 @@ check "rule paths: a commented decoy before the real line never wins (two values
 wf "    # FOO_RE='^never\$'" "          FOO_RE='^real/'"
 rpe FOO_RE
 check "rule paths: an indented commented decoy never wins" '[ "$RPE_RC" -ne 0 ] || [ "$RPE" = "^real/" ]' "rc=$RPE_RC '$RPE'"
+wf "# FOO_RE='^only/'"
+rpe FOO_RE
+check "rule paths: a file whose only assignment is commented out is unreadable" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+wf "      #   export FOO_RE='^only/'"
+rpe FOO_RE
+check "rule paths: an indented commented export is unreadable" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
 wf "          XFOO_RE='^x/'" "          MY_FOO_RE='^m/'" "          FOO_RE='^real/'"
 rpe FOO_RE
 check "rule paths: a longer-named variable containing the name is not the variable" '[ "$RPE_RC" -eq 0 ] && [ "$RPE" = "^real/" ]' "rc=$RPE_RC '$RPE'"

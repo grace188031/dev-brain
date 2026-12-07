@@ -44,9 +44,9 @@ mkrepo() {
   [ "$conf" = none ] || cp "$conf" "$d/.claude/guard.conf"
   # The workflows the fixture conf's GUARD_MUST_PASS rules read their path
   # regexes from (@.github/workflows/<file>:<VAR>).
-  printf "name: Frontend CI\n# FRONTEND_RE='%s'\n" "$FIXTURE_FRONTEND_RE" > "$d/.github/workflows/ci.yml"
-  printf "name: Backend CI\n# BACKEND_RE='%s'\n" "$FIXTURE_BACKEND_RE" > "$d/.github/workflows/backend-ci.yml"
-  printf "name: Locked Core\n# LOCKED_RE='%s'\n" "$FIXTURE_LOCKED_RE" > "$d/.github/workflows/locked-core.yml"
+  printf "name: Frontend CI\nFRONTEND_RE='%s'\n" "$FIXTURE_FRONTEND_RE" > "$d/.github/workflows/ci.yml"
+  printf "name: Backend CI\nBACKEND_RE='%s'\n" "$FIXTURE_BACKEND_RE" > "$d/.github/workflows/backend-ci.yml"
+  printf "name: Locked Core\nLOCKED_RE='%s'\n" "$FIXTURE_LOCKED_RE" > "$d/.github/workflows/locked-core.yml"
   g -C "$d" add -A && g -C "$d" commit -q -m init
   g -C "$d" update-ref refs/remotes/origin/main HEAD
   g -C "$d" update-ref refs/remotes/origin/staging HEAD
