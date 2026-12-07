@@ -708,6 +708,17 @@ class _Enough(Exception):
     pass
 
 
+DOC_IPV4_NETS = {(192, 0, 2), (198, 51, 100), (203, 0, 113)}   # RFC 5737, reserved for examples
+
+
+def _doc_ipv4(groups: tuple) -> bool:
+    """True only for four canonical decimal octets (0-255, no leading zero) in a documentation /24."""
+    if len(groups) != 4 or not all(re.fullmatch(r"0|[1-9][0-9]{0,2}", g) for g in groups):
+        return False
+    octets = [int(g) for g in groups]
+    return all(o <= 255 for o in octets) and tuple(octets[:3]) in DOC_IPV4_NETS
+
+
 def shape_findings(text: str) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     try:
@@ -855,12 +866,16 @@ def _shape(text: str, found: list[tuple[str, str]]) -> None:
         for m in list(re.finditer(r, rest, re.I)):
             take("account or org id", _redact(m.group(0)), m.group(0))
     # IPv4: always refused, except a version-like number (every octet under 100) right
-    # after "version ", "v" or "@"; a sentence-final period is not part of the number
+    # after "version ", "v" or "@", and an address in a documentation range (RFC 5737:
+    # 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) written in canonical form (no leading
+    # zero in any octet); a sentence-final period is not part of the number
     src = rest
     for m in list(re.finditer(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?!\w|\.\d)", src)):
         octets = [int(g) for g in m.groups()]
         pre = src[max(0, m.start() - 16):m.start()]
         if all(o < 100 for o in octets) and re.search(r"(?:\bversion |(?<![A-Za-z])v|@)$", pre, re.I):
+            continue
+        if _doc_ipv4(m.groups()):
             continue
         if all(o <= 255 for o in octets):
             take("ip address", m.group(0), m.group(0))

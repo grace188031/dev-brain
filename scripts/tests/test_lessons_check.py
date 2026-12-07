@@ -476,6 +476,24 @@ class ShapeTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.refused(text)
 
+    def test_documentation_ipv4_ranges_are_accepted(self) -> None:
+        """Gate review N8: RFC 5737 TEST-NET-1/2/3 are reserved for examples."""
+        for text in ["Bind the example host to 192.0.2.1 in the doc.", "The sample client is 198.51.100.23 here.",
+                     "Point it at 203.0.113.255:8080 for the demo.", "Allow 192.0.2.0/24 in the example rule.",
+                     "Use 192.0.2.10 and 203.0.113.7 as the two example hosts.", "The example ends at 198.51.100.0."]:
+            with self.subTest(text=text):
+                rc, out = self.shape(text)
+                self.assertEqual(rc, 0, f"{text}: {out}")
+
+    def test_other_ipv4_addresses_stay_refused(self) -> None:
+        for text in ["The cache listens on 10.0.0.1 only.", "Bind 127.0.0.1 locally.", "The link is 169.254.1.1 there.",
+                     "The router is 192.168.1.1 there.", "Use 172.16.0.1 inside.", "The bastion is 34.117.59.81 today.",
+                     "Use 192.0.3.1 there.", "Use 198.51.101.1 there.", "Use 203.0.114.1 there.", "Use 192.0.1.255 there.",
+                     "Use 192.0.2.01 there.", "Use 192.000.002.001 there.", "Use 198.051.100.1 there.", "Use 203.0.113.007 there.",
+                     "Use 192.0.2.1 and 10.1.2.3 there."]:
+            with self.subTest(text=text):
+                self.refused(text, "ip address")
+
     def test_every_class_is_reported(self) -> None:
         rc, out = self.shape("Fixes #3 and cc @torvalds.")
         self.assertEqual(rc, 1)
