@@ -168,6 +168,20 @@ check "rule paths: two different assignments: unreadable (fail closed)" '[ "$RPE
 wf "          FOO_RE='^a/'" "  FOO_RE='^a/'"
 rpe FOO_RE
 check "rule paths: the same value twice is read" '[ "$RPE_RC" -eq 0 ] && [ "$RPE" = "^a/" ]' "rc=$RPE_RC '$RPE'"
+# Gate review round 2: after the closing quote only spaces and a ` #` comment; anything else on
+# the line (a concatenation, a second statement, `#` glued to the quote) makes it unreadable.
+for line in "          FOO_RE='^a/'\"|^b/\"" "          FOO_RE='^a/'; FOO_RE='^b/'" "          FOO_RE='^a/'#x" \
+            "          FOO_RE='^a/' && echo hi" "          FOO_RE='^a/'x" "          export FOO_RE='^a/'|cat"; do
+  wf "$line"
+  rpe FOO_RE
+  check "rule paths: text after the closing quote ($line) is unreadable" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+done
+wf "          FOO_RE='^a/'" "          FOO_RE='^a/'\"|^b/\""
+rpe FOO_RE
+check "rule paths: a clean line plus one with text after the quote: unreadable" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+wf "          FOO_RE='^a/'   # the paths" "          export FOO_RE='^a/'  "
+rpe FOO_RE
+check "rule paths: trailing spaces or a spaced # comment after the quote are read" '[ "$RPE_RC" -eq 0 ] && [ "$RPE" = "^a/" ]' "rc=$RPE_RC '$RPE'"
 wf "          FOO_RE='^r/'"
 for v in 'FOO.RE' 'F.*' '1FOO_RE' 'FOO_RE[x]' 'FOO RE' '-FOO_RE'; do
   rpe "$v"

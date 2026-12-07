@@ -325,7 +325,9 @@ guard_expected_rows() { guard_conf_all GUARD_EXPECTED_ROW; }
 # cannot be read; the caller fails closed.
 # VAR is a plain identifier. Only an assignment line counts: optional leading
 # whitespace, optional `export `, then exactly VAR='...' (a longer name that
-# ends in VAR, or VAR mid-line, is not it). A line whose first non-space
+# ends in VAR, or VAR mid-line, is not it), then nothing but spaces or a
+# spaced `#` comment; a line that starts the assignment and has anything else
+# after the closing quote makes the reference unreadable. A line whose first non-space
 # character is `#` never counts, so a commented line is neither a decoy nor a
 # value. More than one distinct value among the lines that count: return 1.
 guard_rule_paths_ere() {
@@ -337,7 +339,12 @@ guard_rule_paths_ere() {
       case $var in [A-Za-z_]*) ;; *) return 1 ;; esac
       case $var in *[!A-Za-z0-9_]*) return 1 ;; esac
       [ -r "$1/$f" ] || return 1
-      v=$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?${var}='([^']*)'.*\$/\\2/p" "$1/$f" 2>/dev/null | LC_ALL=C sort -u) || return 1
+      # Every line that starts the assignment must be exactly that assignment: after the closing
+      # quote only spaces, or spaces and a `#` comment (`'...'"x"`, `'...'; VAR=...`, `'...'#x`
+      # would change or add to the value in the shell).
+      n=$(LC_ALL=C grep -cE "^[[:space:]]*(export[[:space:]]+)?${var}='" "$1/$f" 2>/dev/null) || return 1
+      [ "$n" -eq "$(LC_ALL=C grep -cE "^[[:space:]]*(export[[:space:]]+)?${var}='[^']*'([[:space:]]*|[[:space:]]+#.*)\$" "$1/$f" 2>/dev/null)" ] || return 1
+      v=$(LC_ALL=C sed -nE "s/^[[:space:]]*(export[[:space:]]+)?${var}='([^']*)'([[:space:]]*|[[:space:]]+#.*)\$/\\2/p" "$1/$f" 2>/dev/null | LC_ALL=C sort -u) || return 1
       n=$(printf '%s\n' "$v" | grep -c '')
       [ -n "$v" ] && [ "$n" -eq 1 ] || return 1
       printf '%s' "$v" ;;

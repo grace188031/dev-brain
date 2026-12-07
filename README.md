@@ -283,7 +283,9 @@ a release.
 - Dependency files: list each component's manifest and lockfile in
   `GUARD_STOP_<name>_DEPS_ERE`. Well-known names (`package.json`, `requirements*.txt`, ...) are
   the highest review class anywhere in a PR even when unlisted.
-- A `GUARD_MUST_PASS` rule that reads `@workflow:VAR` needs an uncommented `VAR='...'` line.
+- A `GUARD_MUST_PASS` rule that reads `@workflow:VAR` needs an uncommented `VAR='...'` line of
+  its own (after optional spaces or `export `), with nothing after the closing quote but a
+  comment.
 - Changes to logging, monitoring, telemetry or the error tracker are no longer merged unattended.
 - The full list is in CHANGELOG.md, "Upgrading from v0.1.7".
 

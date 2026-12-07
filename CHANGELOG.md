@@ -64,7 +64,8 @@ Review gates (the nits of the v0.1.7 gate review):
   only raise the review.
 - Phase 2e accepts PASS only from a report with exactly one `VERDICT:` line.
 - `guard_rule_paths_ere` reads only an uncommented `VAR='...'` assignment of a plain identifier;
-  two different values, or a commented line only, are unreadable (fail closed).
+  two different values, or a commented line only, are unreadable (fail closed). Text after the
+  closing quote other than spaces or a ` #` comment makes the reference unreadable.
 - The autopilot deny list gains loggers, logs, monitors, telemetry, observability and the error
   tracker (file paths, any case).
 
@@ -99,7 +100,9 @@ Upgrading from v0.1.7, in the pin-bump PR:
    component's dependency files in `GUARD_STOP_<name>_DEPS_ERE` (check-conf warns when it is
    empty).
 6. A `GUARD_MUST_PASS` rule that reads `@workflow:VAR` needs a real `VAR='...'` line in that
-   workflow; a commented one is no longer read.
+   workflow: uncommented, on its own line (after optional spaces or `export `), with nothing after
+   the closing quote but spaces or a ` #` comment. A commented line is no longer read, and a line
+   with anything else after the quote (`'...'"..."`, `; ...`) makes the rule unreadable.
 7. Stories whose files touch logging, monitoring, telemetry or the error tracker are no longer
    merged unattended.
 8. A template repository only: add a `template` block to `scripts/release/release.config.json`
