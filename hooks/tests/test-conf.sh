@@ -134,6 +134,45 @@ check "check-conf warns (exit 0) when a component has no GUARD_STOP_<name>_DEPS_
   '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "^check-conf: WARNING: component backend has no GUARD_STOP_backend_DEPS_ERE" && ! printf "%s" "$OUT" | grep -q "GUARD_STOP_frontend_DEPS_ERE" && printf "%s" "$OUT" | grep -q "check-conf: OK"' "rc=$RC: $OUT"
 conf_set "$K" GUARD_STOP_backend_DEPS_ERE "$DEPS_BACKEND"
 
+echo "## guard_rule_paths_ere: the VAR='...' assignment of a workflow (gate review N7)"
+RP="$TMPROOT/rpe"; mkdir -p "$RP/.github/workflows"
+wf() { printf '%s\n' "$@" > "$RP/.github/workflows/w.yml"; }
+rpe() { RPE_RC=0; RPE=$( . "$HOOKS/lib/guard.sh"; guard_rule_paths_ere "$RP" "@.github/workflows/w.yml:$1") || RPE_RC=$?; }
+wf 'jobs:' '  changes:' '    steps:' '      - run: |' "          FOO_RE='^a/|^b/'" '          echo "$FOO_RE"'
+rpe FOO_RE
+check "rule paths: an assignment indented in a YAML run: block is read" '[ "$RPE_RC" -eq 0 ] && [ "$RPE" = "^a/|^b/" ]' "rc=$RPE_RC '$RPE'"
+wf '      - run: |' "          export FOO_RE='^e/'"
+rpe FOO_RE
+check "rule paths: an export assignment is read" '[ "$RPE_RC" -eq 0 ] && [ "$RPE" = "^e/" ]' "rc=$RPE_RC '$RPE'"
+wf "# FOO_RE='^never\$'" "          FOO_RE='^real/'"
+rpe FOO_RE
+check "rule paths: a commented decoy before the real line never wins (two values: unreadable)" '[ "$RPE_RC" -ne 0 ] || [ "$RPE" = "^real/" ]' "rc=$RPE_RC '$RPE'"
+wf "    # FOO_RE='^never\$'" "          FOO_RE='^real/'"
+rpe FOO_RE
+check "rule paths: an indented commented decoy never wins" '[ "$RPE_RC" -ne 0 ] || [ "$RPE" = "^real/" ]' "rc=$RPE_RC '$RPE'"
+wf "          XFOO_RE='^x/'" "          MY_FOO_RE='^m/'" "          FOO_RE='^real/'"
+rpe FOO_RE
+check "rule paths: a longer-named variable containing the name is not the variable" '[ "$RPE_RC" -eq 0 ] && [ "$RPE" = "^real/" ]' "rc=$RPE_RC '$RPE'"
+wf "          XFOO_RE='^x/'" "          echo FOO_RE='^y/'"
+rpe FOO_RE
+check "rule paths: only longer names or a mid-line mention: unreadable" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+wf "          FOO_RE='^a/'" "          FOO_RE='^b/'"
+rpe FOO_RE
+check "rule paths: two different assignments: unreadable (fail closed)" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+wf "          FOO_RE='^a/'" "  FOO_RE='^a/'"
+rpe FOO_RE
+check "rule paths: the same value twice is read" '[ "$RPE_RC" -eq 0 ] && [ "$RPE" = "^a/" ]' "rc=$RPE_RC '$RPE'"
+wf "          FOO_RE='^r/'"
+for v in 'FOO.RE' 'F.*' '1FOO_RE' 'FOO_RE[x]' 'FOO RE' '-FOO_RE'; do
+  rpe "$v"
+  check "rule paths: a non-identifier VAR ('$v') is unreadable" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+done
+for pair in ci.yml:FRONTEND_RE backend-ci.yml:BACKEND_RE locked-core.yml:LOCKED_RE; do
+  EXP=$(sed -nE "s/^[[:space:]]+${pair#*:}='([^']*)'.*/\\1/p" "$PLUGIN/template/.github/workflows/${pair%%:*}")
+  RPE_RC=0; RPE=$( . "$HOOKS/lib/guard.sh"; guard_rule_paths_ere "$PLUGIN/template" "@.github/workflows/$pair") || RPE_RC=$?
+  check "rule paths: the template's $pair is read unchanged" '[ "$RPE_RC" -eq 0 ] && [ -n "$EXP" ] && [ "$RPE" = "$EXP" ]' "rc=$RPE_RC"
+done
+
 echo "## the plugin layout"
 check "plugin.json names the plugin"              '[ "$(jq -r .name "$PLUGIN/.claude-plugin/plugin.json")" = dev-brain ]'
 check "marketplace.json lists the plugin at ./"   '[ "$(jq -r ".plugins[0].name" "$PLUGIN/.claude-plugin/marketplace.json")" = dev-brain ] && [ "$(jq -r ".plugins[0].source" "$PLUGIN/.claude-plugin/marketplace.json")" = "./" ]'

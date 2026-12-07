@@ -323,16 +323,25 @@ guard_expected_rows() { guard_conf_all GUARD_EXPECTED_ROW; }
 # a literal, or `@<workflow file>:<VAR>` read from the workflow under <root>
 # (the VAR='...' line) so the two cannot drift. Returns 1 when the reference
 # cannot be read; the caller fails closed.
+# VAR is a plain identifier. Only an assignment line counts: optional leading
+# whitespace, optional `export `, then exactly VAR='...' (a longer name that
+# ends in VAR, or VAR mid-line, is not it). Lines whose first non-space
+# character is `#` count only when the file has no such uncommented line (the
+# self-test fixtures write `# VAR='...'`), so a commented decoy never beats the
+# real line. More than one distinct value among the lines that count: return 1.
 guard_rule_paths_ere() {
-  local lhs=$2 f var v
+  local lhs=$2 f var v n
   case $lhs in
     @*)
       lhs=${lhs#@}; f=${lhs%%:*}; var=${lhs#*:}
       [ -n "$f" ] && [ -n "$var" ] && [ "$f" != "$lhs" ] || return 1
-      v=$(grep -oE "$var='[^']*'" "$1/$f" 2>/dev/null | head -1) || true
-      [ -n "$v" ] || return 1
-      v=${v#"$var='"}; v=${v%\'}
-      [ -n "$v" ] || return 1
+      case $var in [A-Za-z_]*) ;; *) return 1 ;; esac
+      case $var in *[!A-Za-z0-9_]*) return 1 ;; esac
+      [ -r "$1/$f" ] || return 1
+      v=$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?${var}='([^']*)'.*\$/\\2/p" "$1/$f" 2>/dev/null | LC_ALL=C sort -u) || return 1
+      [ -n "$v" ] || v=$(sed -nE "s/^[[:space:]]*#[[:space:]]*(export[[:space:]]+)?${var}='([^']*)'.*\$/\\2/p" "$1/$f" 2>/dev/null | LC_ALL=C sort -u) || return 1
+      n=$(printf '%s\n' "$v" | grep -c '')
+      [ -n "$v" ] && [ "$n" -eq 1 ] || return 1
       printf '%s' "$v" ;;
     *) [ -n "$lhs" ] || return 1; printf '%s' "$lhs" ;;
   esac
