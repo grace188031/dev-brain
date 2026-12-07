@@ -198,6 +198,11 @@ if [ "${INIT_RM_TEMPLATE:-0}" = 1 ]; then
   jq 'del(.template)' scripts/release/release.config.json > t.json && mv t.json scripts/release/release.config.json
 fi
 [ "${INIT_FAIL:-0}" = 1 ] && { echo "init: could not rename"; exit 3; }
+if [ "${INIT_HIBYTE:-0}" = 1 ]; then
+  printf '\351t\351 (latin-1, at the line start: BSD sed aborts on it in a UTF-8 locale)\n'
+  i=0; while [ "$i" -lt 4000 ]; do echo "init: more work, line $i, padding padding padding padding"; i=$((i + 1)); done
+  touch "$NEWAPP_STATE/init-finished"
+fi
 exit 0
 INIT
     [ "$FIX_INIT" = symlink ] && ln -s real-init.sh "$d/scripts/init-app.sh"
@@ -515,6 +520,10 @@ check "--run-init: its own numbered step, and the summary says the changes are u
 check "--run-init: the script made no commit" '[ "$(git -C "$C" rev-list --count HEAD)" -eq 1 ] && [ -n "$(git -C "$C" status --porcelain)" ]'
 run_case INIT_FAIL=1 -- o/app-one --template o/app-template --run-init
 check "--run-init, the script fails: exit 1 at step 5, Done includes the sync check, recovery = the init script only" '[ "$RC" -eq 1 ] && has "FAILED at step 5" && has "exit 3" && grep -qF "sync-brain check passed" <<< "$(done_line)" && nd_has "bash scripts/init-app.sh" && ! nd_has "sync-brain.sh --check" && ! nd_has "claude plugin install" && ! nd_has "bootstrap.sh"'
+# A non-UTF-8 byte in its output (under a UTF-8 locale) must not close the output pipe: BSD sed
+# aborts on an illegal byte sequence unless LC_ALL=C, and the init script then dies of SIGPIPE.
+run_case INIT_HIBYTE=1 LC_ALL=en_US.UTF-8 -- o/app-one --template o/app-template --run-init
+check "--run-init, a 0xE9 byte in its output: the script runs to the end, exit 0, later lines shown" '[ "$RC" -eq 0 ] && [ -e "$P/state/init-finished" ] && LC_ALL=C grep -qaF "$(printf "  | \351t\351 (latin-1")" <<< "$OUT" && has "  | init: more work, line 3999," && ! has "illegal byte"'
 FIX_INIT=symlink
 run_case -- o/app-one --template o/app-template --run-init
 check "--run-init, a symlinked script: not run, left for you with the reason, exit 0" '[ "$RC" -eq 0 ] && [ ! -e "$P/state/init-ran" ] && has "symlink" && has "Left for you"'

@@ -515,7 +515,7 @@ fi
 # Best-effort confirmation. UNVERIFIED: whether `claude plugin list` has a machine-readable
 # (--json) form is not checked, so the plain output is shown and only a name match is tested.
 LIST=$(claude plugin list 2>&1); RC=$?
-printf '%s\n' "$LIST" | sed 's/^/  | /'
+printf '%s\n' "$LIST" | LC_ALL=C sed 's/^/  | /'
 if [ "$RC" -ne 0 ]; then say "WARNING: claude plugin list exited $RC; confirm the install by hand"
 elif ! grep -qF -- "$PLUG" <<< "$LIST" && ! grep -qF -- "${PLUG%@*}" <<< "$LIST"; then
   say "WARNING: claude plugin list does not name ${PLUG%@*}; confirm the install by hand"
@@ -580,7 +580,7 @@ if [ "$RUN_INIT" = yes ]; then
     show_cmd bash "$INIT"
     # Run by bash (never sourced, never through its shebang or exec bit), from the clone's root,
     # stdin from /dev/null; its output with control characters other than tab and newline removed.
-    bash "$INIT" < /dev/null 2>&1 | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/^/  | /'
+    bash "$INIT" < /dev/null 2>&1 | LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C sed 's/^/  | /'
     RC=${PIPESTATUS[0]}
     [ "$RC" -eq 0 ] || fail "the template's init script ($INIT) exit $RC (see its output above); its changes so far are uncommitted in the clone"
     INITED=yes
