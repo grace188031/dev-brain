@@ -84,13 +84,21 @@ BIN="$TMP/bin"; ST="$TMP/stub"
 mkdir -p "$BIN" "$ST"
 cat > "$BIN/curl" <<'EOS'
 #!/usr/bin/env bash
-out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && { out=$2; shift; }; shift; done
-echo "curl" >> "$STUB/log"
+out=""; url=""
+while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift ;; http*) url=$1 ;; esac; shift; done
+page=$(printf '%s' "$url" | sed -nE 's/.*[?&]page=([0-9]+).*/\1/p'); page=${page:-1}
+echo "curl page=$page" >> "$STUB/log"
 case ${STUB_CURL:-ok} in
   fail) echo "curl: (22) The requested URL returned error: 403" >&2; exit 22 ;;
+  fail2) [ "$page" -ge 2 ] && { echo "curl: (22) The requested URL returned error: 502" >&2; exit 22; } ;;
   garbage) printf '{"message": "API rate limit exceeded"}' > "$out"; exit 0 ;;
-  *) cat "$STUB/pulls-rest.json" > "$out" ;;
 esac
+# STUB_REST=<name>: page N is $STUB/<name>-N.json, an empty array past the last file.
+if [ -n "${STUB_REST:-}" ]; then
+  if [ -f "$STUB/$STUB_REST-$page.json" ]; then cat "$STUB/$STUB_REST-$page.json" > "$out"; else printf '[]' > "$out"; fi
+else
+  cat "$STUB/pulls-rest.json" > "$out"
+fi
 EOS
 cat > "$BIN/gh" <<'EOS'
 #!/usr/bin/env bash
@@ -102,7 +110,10 @@ case "$1 $2" in
     if [ "${STUB_GH_PR:-ok}" = fail ]; then
       printf '{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest","status":"403"}'; exit 1
     fi
-    cat "$STUB/pulls-gh.json" ;;
+    # --limit is honoured as gh does: at most that many PRs (STUB_GH_PULLS picks the fixture).
+    limit=30; prev=""; for a in "$@"; do [ "$prev" = --limit ] && limit=$a; prev=$a; done
+    python3 -I -c 'import json, sys; json.dump(json.load(open(sys.argv[1]))[:int(sys.argv[2])], sys.stdout)' \
+      "$STUB/${STUB_GH_PULLS:-pulls-gh}.json" "$limit" ;;
   "issue list")
     if [ "${STUB_GH_FAIL:-}" = list ]; then
       printf '{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest","status":"403"}'; exit 1
@@ -120,7 +131,7 @@ EOS
 chmod +x "$BIN/curl" "$BIN/gh"
 # Open dev-brain PRs as gh prints them, and as the REST API does (fallback).
 GLOSSARY=$(cat "$SRC/README.md" "$SRC/skills/lessons/LESSONS.md" 2>/dev/null | tr -s '[:space:]' '\n' | sort -u | tr '\n' ' ')
-python3 -I - "$ST" "$GLOSSARY" <<'PY'
+python3 -I - "$ST" "$GLOSSARY" "$MISSED_LINE" <<'PY'
 import json, sys
 st, glossary = sys.argv[1], sys.argv[2]
 own = {"number": 12, "title": "docs(lessons): promote P9 from o/app", "headRefName": "lesson/app-2026-12-01-zsh",
@@ -135,6 +146,21 @@ def rest(p, fork_repo):
             "base": {"ref": "main", "repo": {"full_name": "o/dev-brain"}}}
 json.dump([rest(own, "o/dev-brain"), rest(fork, "evil/dev-brain"), rest(other, "o/dev-brain")],
           open(f"{st}/pulls-rest.json", "w"))
+# More than one page: 150 open PRs, oldest first, where #130 (past the first 100) is the
+# dev-brain lesson PR that holds the consumer's missed line.
+missed = sys.argv[3]
+def feat(n):
+    return {"number": n, "title": f"feat: change {n}", "headRefName": f"feat/x-{n}", "isCrossRepository": False, "body": "x"}
+lesson = {"number": 130, "title": "docs(lessons): promote P2 from o/app", "headRefName": "lesson/app-2026-12-01-rotate",
+          "isCrossRepository": False, "body": "## Lesson\n" + missed + "\n\n## Source\napp.\n"}
+many = [lesson if n == 130 else feat(n) for n in range(1, 151)]
+json.dump(many, open(f"{st}/many-gh.json", "w"))
+json.dump([rest(p, "o/dev-brain") for p in many[:100]], open(f"{st}/many-1.json", "w"))
+json.dump([rest(p, "o/dev-brain") for p in many[100:]], open(f"{st}/many-2.json", "w"))
+# A list that never ends: every page full (the page cap), and a gh list of 1000 (its limit).
+for page in range(1, 13):
+    json.dump([rest(feat(1000 + page * 100 + i), "o/dev-brain") for i in range(100)], open(f"{st}/full-{page}.json", "w"))
+json.dump([feat(n) for n in range(1, 1201)], open(f"{st}/huge-gh.json", "w"))
 PY
 
 # run [VAR=value ...]: the script from the consumer root, with the stubs and a clean job environment.
@@ -181,6 +207,34 @@ check "... and no PR title reaches the issue or the summary" '! grep -q "IGNORE 
 run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail
 check "gh refused: the unauthenticated REST list is used, and the fork PR still holds nothing" \
   '[ "$RC" -eq 0 ] && grep -q "^curl" <<< "$LOG" && grep -qF "plan_sync/LESSONS.md:4" "$ST/last-body.md"' "$OUT"
+
+INCOMPLETE_LINE='the open-PR list may be incomplete: some lessons below may already be proposed'
+check "one page (3 PRs): one REST call, and no 'may be incomplete' line" \
+  '[ "$(grep -c "^curl" <<< "$LOG")" -eq 1 ] && ! grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && ! grep -qF "$INCOMPLETE_LINE" "$ST/last-body.md"' "$LOG"
+run DEV_BRAIN_ROOT="$P"
+check "gh: no 'may be incomplete' line for a short list" '! grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && ! grep -qF "$INCOMPLETE_LINE" "$ST/last-body.md"' "$SUM"
+
+echo "## more than 100 open PRs"
+printf '%s' "$NONE" > "$ST/issues.json"
+run DEV_BRAIN_ROOT="$P" STUB_GH_PULLS=many-gh
+check "gh: 150 open PRs, the lesson PR is #130: its lesson is recognised, not listed as missed" \
+  '[ "$RC" -eq 0 ] && ! grep -qF "plan_sync/LESSONS.md:4" <<< "$SUM" && no_issue_write && ! grep -qF "$INCOMPLETE_LINE" <<< "$SUM"' "$OUT $SUM"
+run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_REST=many
+check "REST: 150 open PRs on two pages, the lesson PR #130 on page 2: recognised" \
+  '[ "$RC" -eq 0 ] && ! grep -qF "plan_sync/LESSONS.md:4" <<< "$SUM" && no_issue_write && ! grep -qF "$INCOMPLETE_LINE" <<< "$SUM"' "$OUT $SUM"
+check "... page 1 and page 2 were read, and no third page (page 2 was short)" \
+  '[ "$(grep -c "^curl" <<< "$LOG")" -eq 2 ] && grep -q "^curl page=2$" <<< "$LOG"' "$LOG"
+run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_REST=full
+check "REST: a list that never ends stops at 10 pages (1000 PRs)" \
+  '[ "$RC" -eq 0 ] && [ "$(grep -c "^curl" <<< "$LOG")" -eq 10 ] && ! grep -q "^curl page=11$" <<< "$LOG"' "$LOG"
+check "... and says the list may be incomplete, in the summary and in the issue" \
+  'grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && grep -qF "$INCOMPLETE_LINE" "$ST/last-body.md" && grep -q "::warning::" <<< "$OUT"' "$OUT"
+run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_REST=full STUB_CURL=fail2
+check "REST: page 2 fails: the sweep still runs on page 1 (exit 0) and says the list may be incomplete" \
+  '[ "$RC" -eq 0 ] && grep -q "^curl page=2$" <<< "$LOG" && grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && grep -qF "$INCOMPLETE_LINE" "$ST/last-body.md" && grep -q "^gh issue create" <<< "$LOG"' "$OUT $LOG"
+run DEV_BRAIN_ROOT="$P" STUB_GH_PULLS=huge-gh
+check "gh: a list that fills gh's limit says the list may be incomplete" \
+  '[ "$RC" -eq 0 ] && grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && grep -qF "$INCOMPLETE_LINE" "$ST/last-body.md"' "$OUT $SUM"
 
 echo "## lessons missed: one issue, opened or updated"
 printf '%s' "$NONE" > "$ST/issues.json"

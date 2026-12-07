@@ -25,8 +25,9 @@
 #     GITHUB_TOKEN (sent only to GitHub's API, like the issue calls). GitHub's docs
 #     limit that token's permissions to the repository that contains the workflow
 #     and do not say whether it may READ another public repository's pull requests,
-#     so when that call is refused, one unauthenticated REST call reads the same
-#     public list (60 an hour per runner address).
+#     so when that call is refused, unauthenticated REST calls read the same public
+#     list page by page (at most 10 pages of 100; 60 calls an hour per runner
+#     address). A list that may be cut short is said so in the report and the issue.
 # A failure to obtain either input, or a sweep that does not produce a valid
 # result, means the sweep could not run: a warning in the job summary, a
 # comment on the open sweep issue when there is one, and exit 0, never a false
@@ -98,15 +99,60 @@ git -C "$PLUGIN" show "refs/remotes/upstream/$BRANCH:skills/lessons/LESSONS.md" 
 
 # dev-brain's open PRs: the job token through gh first (whether it may read another
 # public repository is not documented), the unauthenticated REST call when gh is refused;
-# both are reduced to number, headRefName, isCrossRepository, body.
-if gh pr list --repo "$SLUG" --state open --limit 100 --json number,title,headRefName,isCrossRepository,body \
+# both are reduced to number, headRefName, isCrossRepository, body. Both read up to
+# MAX_PRS: gh with that --limit, REST page by page until a short page, at most
+# MAX_PAGES pages (a broken or hostile server cannot loop it). A list that may be
+# cut short (the limit or the cap reached, a later page failed) still runs the sweep,
+# whose report then says so (a lesson already proposed may be listed as missed).
+PER_PAGE=100; MAX_PAGES=10; MAX_PRS=$((PER_PAGE * MAX_PAGES))
+INCOMPLETE=''
+# add_page <page file> <list file>: append a page (a JSON array of PRs) to the list and
+# print the page's length; exit 1 when the page is not such an array.
+add_page() {
+  python3 -I - "$1" "$2" <<'PY'
+import json, sys
+try:
+    page = json.load(open(sys.argv[1], encoding="utf-8"))
+    acc = json.load(open(sys.argv[2], encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit(1)
+if not isinstance(page, list) or not isinstance(acc, list) \
+        or not all(isinstance(p, dict) and isinstance(p.get("number"), int) for p in page):
+    sys.exit(1)
+json.dump(acc + page, open(sys.argv[2], "w", encoding="utf-8"))
+print(len(page))
+PY
+}
+if gh pr list --repo "$SLUG" --state open --limit "$MAX_PRS" --json number,title,headRefName,isCrossRepository,body \
      > "$T/pulls.json" 2> "$T/gh-pr.err"; then
   SHAPE=gh
-elif curl -fsS --max-time 30 -H 'Accept: application/vnd.github+json' \
-       "$API/repos/$SLUG/pulls?state=open&per_page=100" -o "$T/pulls.json" 2> "$T/curl.err"; then
-  SHAPE=rest
+  N=$(python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print(len(d) if isinstance(d, list) else 0)' "$T/pulls.json" 2>/dev/null) || N=0
+  [ "$N" -ge "$MAX_PRS" ] && INCOMPLETE="gh pr list returned $N PRs, its limit"
 else
-  cannot "could not list dev-brain's open PRs (gh: $(head -c 150 "$T/gh-pr.err" | tr '\n' ' '); unauthenticated API: $(head -c 150 "$T/curl.err" | tr '\n' ' '))"
+  SHAPE=rest
+  printf '[]' > "$T/pulls.json"
+  page=1
+  while :; do
+    if ! curl -fsS --max-time 30 -H 'Accept: application/vnd.github+json' \
+         "$API/repos/$SLUG/pulls?state=open&per_page=$PER_PAGE&page=$page" -o "$T/page.json" 2> "$T/curl.err"; then
+      [ "$page" -eq 1 ] && cannot "could not list dev-brain's open PRs (gh: $(head -c 150 "$T/gh-pr.err" | tr '\n' ' '); unauthenticated API: $(head -c 150 "$T/curl.err" | tr '\n' ' '))"
+      INCOMPLETE="page $page of the unauthenticated list failed"
+      break
+    fi
+    if ! N=$(add_page "$T/page.json" "$T/pulls.json"); then
+      [ "$page" -eq 1 ] && cannot "dev-brain's open PR list is not a JSON array of pull requests"
+      INCOMPLETE="page $page of the unauthenticated list is not a JSON array of pull requests"
+      break
+    fi
+    [ "$N" -lt "$PER_PAGE" ] && break
+    if [ "$page" -ge "$MAX_PAGES" ]; then
+      INCOMPLETE="the unauthenticated list stopped at $MAX_PAGES pages ($MAX_PRS PRs)"
+      break
+    fi
+    page=$((page + 1))
+  done
 fi
 python3 -I - "$T/pulls.json" "$T/prs.json" "$SHAPE" <<'PY' || cannot "dev-brain's open PR list is not a JSON array of pull requests"
 import json, sys
@@ -156,6 +202,11 @@ PY
 case $STATE in
   bad) cannot "lessons_check.py sweep did not produce a result (rc=$RC: $(head -c 300 "$T/sweep.err" | tr '\n' ' '))" ;;
 esac
+if [ -n "$INCOMPLETE" ]; then
+  echo "::warning::lessons sweep: the open-PR list may be incomplete ($INCOMPLETE)"
+  { printf '**Note:** the open-PR list may be incomplete: some lessons below may already be proposed (%s).\n\n' "$INCOMPLETE"
+    cat "$T/report.md"; } > "$T/report.tmp" && mv "$T/report.tmp" "$T/report.md"
+fi
 cat "$T/report.md" >> "$SUMMARY"
 
 ISSUE=$(find_issue) || fail "gh issue list failed or did not return a JSON array of issues: $(head -c 300 "$T/issues.json" "$T/gh.err" | tr '\n' ' ')"
