@@ -85,7 +85,16 @@ sys.path.insert(0, str(HERE))
 import release_bump  # noqa: E402  (version_span, non_release_changes, --check)
 import release_config  # noqa: E402  (the consumer's config and guard.conf branches)
 
-RECORD_HEAD = re.compile(r"^- HEAD_SHA[^`\n]*`([0-9a-f]{7,40})`", re.M)
+# The review record's reviewed head: a list line `- HEAD_SHA ...: \`<id>\``, or a table row
+# `| HEAD_SHA | <id> ... |` (the id bare or in backticks, first in its cell). A record that keeps
+# several versions lists the current one first: the first such line in the file counts.
+RECORD_HEAD = re.compile(r"^(?:- HEAD_SHA[^`\n]*`([0-9a-f]{7,40})`"
+                         r"|\|[ \t]*HEAD_SHA[ \t]*\|[ \t]*`?([0-9a-f]{7,40})`?(?![0-9A-Za-z])[^\n]*\|[ \t]*$)", re.M)
+
+
+def record_head(text: str) -> str | None:
+    m = RECORD_HEAD.search(text)
+    return (m.group(1) or m.group(2)) if m else None
 # X.Y.Z with ASCII digits and 1 to 9 per part: a version read from a file or a tag name on
 # origin (anything longer or another script's digits is no version, never an int() of it).
 VERSION = re.compile(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}")
@@ -482,11 +491,11 @@ def pre_merge(repo: Path, slug: str, config: dict, pr: int, branches: tuple, con
     require_committed_config(repo, config_file, config_rel, head, "the PR head")
     record_path = release_config.record_path(config, pr)
     record = show(repo, head, record_path)
-    m = RECORD_HEAD.search(record or "")
-    if not m:
+    named = record_head(record or "")
+    if not named:
         raise Refused(f"{record_path} is not on {integration} or names no HEAD_SHA "
                       f"(run /dev-brain:release-review {pr}, Step 12d)")
-    reviewed = resolve_commit(repo, m.group(1), f"{record_path}'s HEAD_SHA")
+    reviewed = resolve_commit(repo, named, f"{record_path}'s HEAD_SHA")
     moved = [f for f in git(repo, "diff", "-z", "--name-only", "--no-renames", reviewed, head).split("\0") if f]
     if template:  # the components' version files and CHANGELOG are content here
         other = template_changes(config, moved, pr)
@@ -644,11 +653,11 @@ def tag_release(repo: Path, slug: str, config: dict, pr: int, release_sha: str, 
         require_committed_config(repo, config_file or Path(), config_rel, sha, "the merge commit")
     if past:  # the release was reviewed: its record is at the merge commit (what --pre-merge read at the head)
         record_path = release_config.record_path(config, pr)
-        m = RECORD_HEAD.search((blob_at(repo, sha, record_path) or b"").decode("utf-8", "replace"))
-        if not m:
+        named = record_head((blob_at(repo, sha, record_path) or b"").decode("utf-8", "replace"))
+        if not named:
             raise Refused(f"{record_path} at the merge commit {sha[:8]} is missing, not a regular file or names no "
                           "HEAD_SHA: --past tags only a reviewed release; ask the user")
-        reviewed = resolve_commit(repo, m.group(1), f"{record_path}'s HEAD_SHA at the merge commit {sha[:8]}")
+        reviewed = resolve_commit(repo, named, f"{record_path}'s HEAD_SHA at the merge commit {sha[:8]}")
         if not is_ancestor(repo, reviewed, sha):
             raise Refused(f"{record_path}'s HEAD_SHA {reviewed[:8]} is not an ancestor of the merge commit {sha[:8]}: "
                           "that review is not of this release; ask the user")

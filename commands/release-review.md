@@ -150,6 +150,10 @@ The `severity` cell carries the reviewer's blocking mark with it when there is o
 
 Header fields: PR number and URL, date (UTC), BASE_SHA, HEAD_SHA, `origin/main...origin/staging`, files changed, review
 level (`high`), verifier model, finding count `n`, and the release decision from Step 5.
+`release_tag.py` reads the reviewed head from this header: write it as the list line
+``- HEAD_SHA (origin/staging = PR head): `<40 hex>` `` or as the table row `| HEAD_SHA | <40 hex> |`.
+A re-run adds its version ABOVE the earlier ones and keeps them: the first `HEAD_SHA` line in the
+file is the current one, and it is the one the tagger reads.
 
 The record holds `file:line` references and finding text only. Never paste a secret, token, DSN, email address or other
 personal data from the diff; paraphrase the line instead.

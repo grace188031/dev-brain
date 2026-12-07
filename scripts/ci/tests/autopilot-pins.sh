@@ -940,5 +940,9 @@ present "doc from it needs the user's approval" "$PLUGIN/skills/plan-docs/SKILL.
 present 'have the user confirm it is disposable, before reaching for `--force`' "$PLUGIN/skills/ci/WORKTREES.md"
 present '`archDocs`' "$PLUGIN/skills/plan-docs/SKILL.md"
 
+# v0.1.8: the record's HEAD_SHA line format is stated where the record is written (the tagger reads it).
+present 'or as the table row `| HEAD_SHA | <40 hex> |`' "$RR"
+present 'the first `HEAD_SHA` line in the' "$RR"
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

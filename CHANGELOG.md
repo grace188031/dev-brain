@@ -57,6 +57,8 @@ Releases:
   refused by `release_tag.py` and `dependabot_check.py`, which read the repository from
   `remote.origin.url` instead of letting `gh` resolve it; `update-plugin.sh` and `new-app.sh`
   still accept only the three plain github.com forms.
+- The review record's `HEAD_SHA` may be a list line or a table row (`| HEAD_SHA | <id> |`); with
+  several versions in one record the first counts (`/dev-brain:release-review` says so).
 - The tagger reads full ref names (`refs/remotes/origin/<branch>`), requires the committed
   release config to equal the working-tree one, and names origin's repository on every `gh`
   call, and reads the repository's `is_template` flag in every mode (a failed read is a
