@@ -230,10 +230,15 @@ no doc is owed. A matched doc that is neither named nor waived by its own `None:
 check, and the error names the path and the doc (HTML comments and lines without a word do not
 count):
 
+Run these as two separate Bash calls, never one: a call that both writes a file (`>`) and names a
+path under `.github/scripts/` is denied by the guard as a write to an approval-gated directory.
+
 ```bash
-F=$(mktemp)
-git -c core.quotepath=off diff --cached --no-renames --name-only > "$F"
-python3 .github/scripts/pr-body-check.py --owed --files "$F"   # one "doc <- paths" line per doc owed (the consumer's checker)
+F=$(mktemp); git -c core.quotepath=off diff --cached --no-renames --name-only > "$F"; echo "$F"
+```
+
+```bash
+python3 .github/scripts/pr-body-check.py --owed --files "PATH_THE_FIRST_CALL_PRINTED"   # one "doc <- paths" line per doc owed (the consumer's checker)
 ```
 
 **Lessons recorded.** Answer one question for this cycle and record the answer under
