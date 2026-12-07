@@ -564,6 +564,13 @@ def first_parent(repo: Path, sha: str) -> str | None:
     return out if proc.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", out) else None
 
 
+def component_listed(changelog: str, tag: str, pr: int) -> bool:
+    """A real `## ` heading (headings(): none in a fence, comment or HTML block) that names `tag`
+    as a whole token (not `admin-<tag>`, `<tag>-rc1` or `<tag>.1`) and ends `(..., release #N)`."""
+    section = re.compile(rf"## .*(?<![\w.-]){re.escape(tag)}(?![\w.-]).*\(.*release #{pr}\)\s*$")
+    return any(section.match(line) for line in headings(changelog))
+
+
 def plan_tags(repo: Path, config: dict, pr: int, sha: str, past: bool = False, default: str = "") -> list[str]:
     changelog = show(repo, sha, config["changelog"]) or ""
     parent = first_parent(repo, sha) if past else None
@@ -580,7 +587,7 @@ def plan_tags(repo: Path, config: dict, pr: int, sha: str, past: bool = False, d
                           key=lambda n: vtuple(n[len(app) + 2:]), reverse=True)
         latest = existing[0][len(app) + 2:] if existing else None
         tag = f"{app}-v{version}"
-        listed = re.search(rf"^## .*\b{re.escape(tag)}\b.*\(.*release #{pr}\)\s*$", changelog, re.M)
+        listed = component_listed(changelog, tag, pr)
         if past:
             if parent and versions_at(repo, comp, parent) == {version}:
                 print(f"{app}: {version} did not move in this release (the same at the merge commit's first parent "

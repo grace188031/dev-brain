@@ -238,6 +238,58 @@ class ComponentReview(Helpers, unittest.TestCase):
         self.assertEqual(self.calls(), [])
 
 
+class ComponentListed(Helpers, unittest.TestCase):
+    """Component mode: the release #N section is read from real headings (headings()), and the
+    tag is a whole token in it (review round 2)."""
+
+    INTEGRATION, DEFAULT = "staging", "main"
+    guard_conf = base.ReleaseTagTest.guard_conf
+    setUp = base.ReleaseTagTest.setUp
+    tearDown = base.ReleaseTagTest.tearDown
+    git = base.ReleaseTagTest.git
+    add_origin = base.ReleaseTagTest.add_origin
+    merge_into = base.ReleaseTagTest.merge_into
+    prep = base.ReleaseTagTest.prep
+    pr = base.ReleaseTagTest.pr
+    ruleset = base.ReleaseTagTest.ruleset
+    run_tag = base.ReleaseTagTest.run_tag
+    origin_tags = base.ReleaseTagTest.origin_tags
+
+    def merge_with_changelog(self, edit) -> subprocess.CompletedProcess:
+        self.git("checkout", "-q", self.DEFAULT)
+        self.git("merge", "-q", "--no-ff", self.INTEGRATION, "-m",
+                 f"Merge pull request #200 from owner/{self.INTEGRATION}\n\nrelease")
+        path = self.repo / "CHANGELOG.md"
+        log = path.read_text(encoding="utf-8")
+        real = "## frontend-v0.2.0 (2026-11-20, release #200)"
+        self.assertIn(real + "\n", log)
+        path.write_text(edit(log, real), encoding="utf-8")
+        self.git("commit", "-q", "-am", "changelog edit")
+        self.git("push", "-q", "origin", self.DEFAULT)
+        self.pr(state="MERGED", merge=self.git("rev-parse", "HEAD").strip())
+        return self.run_tag("--tag", "--release-sha", self.head)
+
+    def test_the_section_must_be_a_real_heading_naming_the_whole_tag(self) -> None:
+        cases = {
+            "in a code fence": lambda log, real: log.replace(real, f"```\n{real}\n```"),
+            "in an HTML comment": lambda log, real: log.replace(real, f"<!--\n{real}\n-->"),
+            "another component's tag": lambda log, real: log.replace(real, "## admin-frontend-v0.2.0 (2026-11-20, release #200)"),
+            "a pre-release tag": lambda log, real: log.replace(real, "## frontend-v0.2.0-rc1 (2026-11-20, release #200)"),
+            "a longer version": lambda log, real: log.replace(real, "## frontend-v0.2.0.1 (2026-11-20, release #200)"),
+        }
+        for label, edit in cases.items():
+            self.tearDown()
+            self.setUp()
+            result = self.merge_with_changelog(edit)
+            self.assertEqual(result.returncode, 2, f"{label}: {result.stdout}{result.stderr}")
+            self.assertIn("has no section for frontend-v0.2.0 and release #200", result.stdout, label)
+        self.tearDown()
+        self.setUp()
+        ok = self.merge_with_changelog(lambda log, real: log.replace(real, "## frontend-v0.2.0, backend-v9.9.9 (2026-11-20, release #200)"))
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("would tag (dry run; --push to create): frontend-v0.2.0", ok.stdout)
+
+
 class ComponentReviewOtherBranchNames(ComponentReview):
     INTEGRATION, DEFAULT = "develop", "trunk"
 
