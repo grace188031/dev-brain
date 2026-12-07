@@ -42,7 +42,7 @@ ALLOW_LINE=$(cat <<'PIN'
 PIN
 )
 DENY_LINE=$(cat <<'PIN'
-DENY_RE='auth|login|sign-?in|jwt|token|secret|passw|credential|api-?key|payment|checkout|stripe|webhook|coupon|refund|claim|presign|plt_|upload|account|layout\.tsx|middleware|protected-routes|settings|config|database-url|(^|/)(main|db|dependencies)\.py$|cors|csp|turnstile|admin|tenant|redact|(^|/)e2e/|security|consent|claude\.md|(^|/)\.|\.\.'
+DENY_RE='auth|login|sign-?in|jwt|token|secret|passw|credential|api-?key|payment|checkout|stripe|webhook|coupon|refund|claim|presign|plt_|upload|account|layout\.tsx|middleware|protected-routes|settings|config|database-url|(^|/)(main|db|dependencies)\.py$|cors|csp|turnstile|admin|tenant|redact|logging|monitoring|sentry|(^|/)e2e/|security|consent|claude\.md|(^|/)\.|\.\.'
 PIN
 )
 # What the template must produce for a two-component consumer (the old literal allow-list).
@@ -372,7 +372,8 @@ if [ "$N_ALLOW" = 1 ] && [ "$N_DENY" = 1 ] && [ -n "$LIVE_ALLOW" ] && [ -n "$LIV
   for p in backend/backend_plan/epics/epic-58-unattended-pipeline-and-release-control.md \
            frontend/frontend_plan/epics/epic-56-plan-hygiene.md \
            backend/backend_plan/stories/story-1-1-x.md plan_sync/reviews/batch-2026-11-16.md \
-           backend/apps/python-api/tests/test_x.py frontend/app/tests/unit/x.test.ts; do
+           backend/apps/python-api/tests/test_x.py frontend/app/tests/unit/x.test.ts \
+           backend/backend_plan/stories/story-9-14-results-page-copy.md; do
     if in_allow "$p" && ! in_deny "$p"; then ok "unattended: $p"; else bad "unattended: $p"; fi
   done
   # The allow-list ALONE must reject these: a widening cannot hide behind DENY_RE.
@@ -398,6 +399,15 @@ if [ "$N_ALLOW" = 1 ] && [ "$N_DENY" = 1 ] && [ -n "$LIVE_ALLOW" ] && [ -n "$LIV
   for p in backend/backend_plan/epics/epic-12-auth-and-payments.md backend/backend_plan/stories/story-9-9-payment-webhook.md \
            frontend/app/tests/e2e/bypass.ts frontend/app/tests/e2e/results.smoke.ts; do   # release-1966 F1
     if in_allow "$p" && in_deny "$p"; then ok "allow-listed, security list stops it: $p"; else bad "allow-listed, security list stops it: $p"; fi
+  done
+  # Logging, monitoring and error-tracker changes decide what leaves the app (redaction, what a
+  # vendor receives): the security list stops them, in any case. It matches anywhere in the path,
+  # with no word boundary, so a look-alike word is stopped too (fail closed).
+  for p in backend/backend_plan/stories/story-9-10-logging-redaction.md backend/backend_plan/stories/story-9-13-pii-redaction.md \
+           backend/backend_plan/stories/story-9-12-monitoring-alerts.md frontend/frontend_plan/stories/story-9-11-Sentry-release-tags.md \
+           frontend/frontend_plan/bugs/bug-9-15-LOGGING-drops-events.md backend/apps/python-api/tests/test_logging.py \
+           frontend/app/tests/unit/sentry.test.ts backend/backend_plan/stories/story-9-16-blogging-page.md; do
+    if in_allow "$p" && in_deny "$p"; then ok "allow-listed, security list stops it (logging, monitoring, error tracker): $p"; else bad "allow-listed, security list stops it (logging, monitoring, error tracker): $p"; fi
   done
 else
   bad "story-58-13: need exactly one ALLOW_RE and one DENY_RE line in $F (got $N_ALLOW and $N_DENY)"
