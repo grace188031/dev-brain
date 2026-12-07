@@ -15,8 +15,9 @@ or /dev-brain:autopilot may merge unattended (that is the Phase 2e allow-list al
               merge of the base. The level is the highest class the PR has had; any doubt is the
               whole PR at `high` with exit 2.
 
-Inputs (nothing is a list of this script's own; every pattern comes from the project or from
-/dev-brain:autopilot Phase 2e, which passes its ALLOW_RE and DENY_RE as arguments):
+Inputs (no path list of this script's own except MANIFEST_ERE, the dependency file names that can
+only raise a class; every other pattern comes from the project or from /dev-brain:autopilot Phase
+2e, which passes its ALLOW_RE and DENY_RE as arguments):
   --files F        the PR's paths, one per line (stdin when omitted)
   --numstat F      `git -c core.quotePath=false diff --numstat --no-renames <base>...<head>`
   --allow-re ERE   Phase 2e ALLOW_RE (the routine allow-list), matched like `grep -E`
@@ -44,6 +45,9 @@ Per path, the first rule that holds:
      unless a Dependabot AUTO-MERGE OK verdict for this PR and SHA is given (then B)
   D  a case variant of any pattern above (matches it case-insensitively only)
   D  a security word (DENY_RE, case-insensitive)
+  D  a well-known dependency manifest or lockfile name at any depth (MANIFEST_ERE below: package.json,
+     a lockfile, requirements*.txt, pyproject.toml, go.mod, Cargo.toml, Gemfile, ...) that no DEPS_ERE
+     lists, unless a Dependabot AUTO-MERGE OK verdict for this PR and SHA is given (then B)
   A  an ALLOW_RE path that is not a test path (plan docs, plan.json, batch records)
   B  a test path (GUARD_TEST_PATH_ERE) inside a component directory; with a Dependabot
      AUTO-MERGE OK verdict for this PR and SHA, every path that is not D
@@ -74,6 +78,13 @@ GUARD_SH = PLUGIN / "hooks" / "lib" / "guard.sh"
 LINE_LIMIT = 400                         # merge-gates.md: "under 400 changed lines outside tests"
 DEFAULT_TEST_ERE = r"(^|/)(tests|__tests__)/|\.(test|spec)\.[A-Za-z]+$"   # guard.sh's default
 RANK = {"A": 0, "B": 1, "C": 2, "D": 3}
+# Gate review N1: well-known dependency manifests and lockfiles, by basename at any depth and in any
+# case. A path here is D (B with a Dependabot AUTO-MERGE OK), like a GUARD_STOP_<name>_DEPS_ERE file,
+# even when the project's own pattern does not list it (a nested package.json, a requirements.txt).
+# It is checked after every rule that already gives D or Dependabot's B, so it can only raise a class.
+MANIFEST_ERE = (r"(^|/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|requirements[^/]*\.txt|"
+                r"pyproject\.toml|uv\.lock|poetry\.lock|Pipfile|Pipfile\.lock|go\.mod|go\.sum|Cargo\.toml|"
+                r"Cargo\.lock|Gemfile|Gemfile\.lock)$")
 SPACE = " \t\v\f\r"
 
 
@@ -270,6 +281,7 @@ def classify(args) -> tuple:
     denied = grep(args.deny_re, paths, True, "a security word (Phase 2e DENY_RE)")
     allow = grep(args.allow_re, paths, what="Phase 2e ALLOW_RE")
     tests = grep(test_ere, paths, what="GUARD_TEST_PATH_ERE")
+    manifests = grep(MANIFEST_ERE, paths, True, "the built-in dependency manifest names")
     dep = dependabot_ok(args.dependabot_verdict, args.pr, args.sha) if args.dependabot_verdict else False
     rows = read_numstat(args.numstat) if args.numstat else None
     if rows is not None and set(rows) != set(paths):
@@ -297,6 +309,8 @@ def classify(args) -> tuple:
             per.append(("D", p, "a security word (Phase 2e DENY_RE)"))
         elif dep:
             per.append(("B", p, "Dependabot minor/patch (dependabot_check.py AUTO-MERGE OK for this PR and SHA)"))
+        elif p in manifests:
+            per.append(("D", p, "a dependency file (a well-known manifest or lockfile name, not in a DEPS_ERE)"))
         elif p in allow and p not in tests:
             per.append(("A", p, "a routine allow-list doc (Phase 2e ALLOW_RE)"))
         elif p in tests and in_component(p):

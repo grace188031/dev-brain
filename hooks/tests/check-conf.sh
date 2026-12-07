@@ -3,7 +3,8 @@
 # against the plugin that will read it. Run by the consumer's CI (through
 # .github/scripts/plan-lint-ci.sh) with the pinned plugin, and by hand.
 #   - the file parses and names the keys the guards need (GUARD_EXPECTED_ROW);
-#   - every GUARD_STOP_COMPONENT has a DIR that exists;
+#   - every GUARD_STOP_COMPONENT has a DIR that exists (and a component with no
+#     DEPS_ERE prints a WARNING, never a problem);
 #   - every GUARD_MUST_PASS rule's paths can be read (a literal ERE, or a
 #     @workflow:VAR reference that resolves in this checkout);
 #   - every ERE compiles;
@@ -69,6 +70,10 @@ else
     for k in TOUCH_ERE LINT_ERE DEPS_ERE FORMAT_ERE SCOPE_ERE; do
       val=$(guard_component "$c" "$k"); [ -z "$val" ] || ere_ok "$val" || problem "GUARD_STOP_${c}_$k is not a valid ERE: $val"
     done
+    # A warning, not a problem: scripts/review_class.py still makes the well-known manifests and
+    # lockfiles class D at any depth, but the project's own dependency files are not listed.
+    [ -n "$(guard_component "$c" DEPS_ERE)" ] \
+      || echo "check-conf: WARNING: component $c has no GUARD_STOP_${c}_DEPS_ERE: list its dependency files (manifest, lockfile) there so the stop gate and the review class know them; only the built-in manifest names are class D without it"
   done
   while IFS= read -r rule; do
     [ -n "$rule" ] || continue

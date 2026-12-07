@@ -123,6 +123,16 @@ check "check-conf rejects an unquoted GUARD_PROJECT_NICKNAME with a trailing com
 conf_del "$K" GUARD_PROJECT_NICKNAME
 ( . "$HOOKS/lib/guard.sh"; guard_load_conf "$K"; printf '%s\n' "$GUARD_LOCKED_TEXT_ERE" ) > "$TMPROOT/dirs.ere" 2>"$TMPROOT/dirs.err"
 check "the derived command ERE compiles"           'printf "" | grep -qE -- "$(cat "$TMPROOT/dirs.ere")"; [ $? -ne 2 ] && [ ! -s "$TMPROOT/dirs.err" ]'
+# Gate review N1: a component with no GUARD_STOP_<name>_DEPS_ERE is a WARNING naming the component and
+# the key (exit 0: its manifests still classify by review_class.py's built-in list), never a problem.
+OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+check "check-conf: the shipped example gets no DEPS_ERE warning" '[ "$RC" -eq 0 ] && ! printf "%s" "$OUT" | grep -q "DEPS_ERE"' "rc=$RC: $OUT"
+DEPS_BACKEND=$(sed -nE "s/^GUARD_STOP_backend_DEPS_ERE='(.*)'\$/\\1/p" "$K/.claude/guard.conf")
+conf_del "$K" GUARD_STOP_backend_DEPS_ERE
+OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+check "check-conf warns (exit 0) when a component has no GUARD_STOP_<name>_DEPS_ERE, naming the component and the key" \
+  '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "^check-conf: WARNING: component backend has no GUARD_STOP_backend_DEPS_ERE" && ! printf "%s" "$OUT" | grep -q "GUARD_STOP_frontend_DEPS_ERE" && printf "%s" "$OUT" | grep -q "check-conf: OK"' "rc=$RC: $OUT"
+conf_set "$K" GUARD_STOP_backend_DEPS_ERE "$DEPS_BACKEND"
 
 echo "## the plugin layout"
 check "plugin.json names the plugin"              '[ "$(jq -r .name "$PLUGIN/.claude-plugin/plugin.json")" = dev-brain ]'

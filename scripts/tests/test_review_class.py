@@ -184,6 +184,41 @@ class Classify(unittest.TestCase):
             with self.subTest(p=p):
                 self.expect("B", [p], self.counted([p], 900), extra=self.dependabot(ok))
 
+    # --- gate review N1: a well-known dependency manifest or lockfile at any depth is D even when the
+    # project's GUARD_STOP_<name>_DEPS_ERE does not list it (a nested package.json, a requirements.txt) ---
+    UNLISTED_DEPS = ["frontend/app/packages/ui/package.json", "frontend/app/package-lock.json",
+                     "frontend/app/yarn.lock", "frontend/app/x/pnpm-lock.yaml",
+                     "backend/apps/python-api/requirements.txt", "backend/apps/python-api/requirements-dev.txt",
+                     "backend/apps/python-api/sub/pyproject.toml", "backend/apps/python-api/x/uv.lock",
+                     "backend/apps/python-api/poetry.lock", "backend/apps/python-api/Pipfile",
+                     "backend/apps/python-api/Pipfile.lock", "frontend/app/tools/go.mod", "frontend/app/tools/go.sum",
+                     "frontend/app/native/Cargo.toml", "frontend/app/native/Cargo.lock", "frontend/app/Gemfile",
+                     "frontend/app/a/b/c/Gemfile.lock", "frontend/app/tests/fixtures/package.json",
+                     "frontend/app/sub/Package.JSON", "requirements.txt", "tools/go.mod"]
+
+    def test_unlisted_dependency_manifests_are_d(self):
+        for p in self.UNLISTED_DEPS:
+            with self.subTest(p=p):
+                out = self.expect("D", [p], self.counted([p]))
+                self.assertTrue("dependency" in out, out)
+
+    def test_unlisted_dependency_manifest_among_tests_is_d(self):
+        f = ["frontend/app/tests/a.test.ts", "frontend/app/tests/fixtures/package.json"]
+        self.expect("D", f, self.counted(f))
+
+    def test_unlisted_dependency_manifests_in_an_accepted_dependabot_pr_are_b(self):
+        # The same class a DEPS_ERE file gets with the verdict: never higher, never lower.
+        ok = f"AUTO-MERGE OK for #7 at {'a' * 40}; x\n"
+        for p in ["frontend/app/packages/ui/package.json", "backend/apps/python-api/requirements.txt"]:
+            with self.subTest(p=p):
+                self.expect("B", [p], self.counted([p], 900), extra=self.dependabot(ok))
+
+    def test_names_that_only_contain_a_manifest_name_are_not_dependency_files(self):
+        for p in ["frontend/app/lib/package.json.ts", "frontend/app/lib/mypackage.json",
+                  "backend/apps/python-api/app/requirements.py", "frontend/app/lib/go.model.ts"]:
+            with self.subTest(p=p):
+                self.expect("C", [p], self.counted([p]))
+
     def test_dockerfile_and_migrations_follow_the_project_patterns(self):
         # No new word list: in a component directory they are C unless the project's locked paths
         # or DENY_RE cover them (the fixture covers neither); at the root they fit no class (D).
@@ -294,6 +329,27 @@ class Classify(unittest.TestCase):
 
     def test_missing_guard_conf_is_d(self):
         self.expect("D", ["backend/backend_plan/plan.json"], conf=self.tmp / "none.conf", ok=False)
+
+    def test_unusable_guard_conf_is_d(self):
+        # Gate review N2: a guard.conf that names no component directory (empty, comments only, a failed
+        # `git show` that left an empty file, or only other keys) is no project configuration: every
+        # path is D, even an allow-list doc, with a message that says so.
+        conf = self.tmp / "guard.conf"
+        for text in ["", "\n", "# a comment only\n",
+                     "GUARD_LOCKED_PATHS_ERE='^x/'\nGUARD_TEST_PATH_ERE='(^|/)tests/'\n",
+                     "GUARD_STOP_COMPONENT=frontend\n",
+                     "GUARD_STOP_COMPONENT=frontend\nGUARD_STOP_frontend_DIR=''\n",
+                     "GUARD_STOP_frontend_DIR=frontend/app\n"]:
+            with self.subTest(text=text):
+                conf.write_text(text, encoding="utf-8")
+                out = self.expect("D", ["backend/backend_plan/plan.json"], conf=conf, ok=False)
+                self.assertIn("configuration is missing", out)
+
+    def test_one_component_is_a_usable_guard_conf(self):
+        conf = self.tmp / "guard.conf"
+        conf.write_text("GUARD_STOP_COMPONENT=frontend\nGUARD_STOP_frontend_DIR=frontend/app\n", encoding="utf-8")
+        self.expect("A", ["backend/backend_plan/plan.json"], conf=conf)
+        self.expect("C", ["frontend/app/lib/x.ts"], self.counted(["frontend/app/lib/x.ts"]), conf=conf)
 
     def test_unreadable_locked_re_is_d(self):
         wf = self.tmp / "locked-core.yml"
