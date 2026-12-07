@@ -400,6 +400,21 @@ check "origin-only branch with a commit: refused, exit 1, no local branch made" 
 PREP='git checkout -q -b tmp && echo x > x.txt && git add x.txt && git commit -qm x && git push -q origin tmp:refs/heads/chore/root/dev-brain-v0.1.7 && git fetch -q origin && git checkout -q staging && git branch -q -D tmp && git branch chore/root/dev-brain-v0.1.7'
 run_case -- --prepare
 check "local (at the start) and origin (a commit) at different tips: refused, exit 1, still on staging" '[ "$RC" -eq 1 ] && has "different commits" && [ -z "$LOG" ] && [ "$(branch)" = staging ] && [ "$(git -C "$C" rev-parse "$BR")" = "$BASE" ]'
+# U4 (review round): the decision reads origin's LIVE tip (git ls-remote), never a
+# remote-tracking ref this run did not refresh; a branch behind the base is not "commits of its own".
+PREP='git checkout -q -b tmp && echo x > x.txt && git add x.txt && git commit -qm x && git push -q origin tmp:refs/heads/chore/root/dev-brain-v0.1.7 && git update-ref -d refs/remotes/origin/chore/root/dev-brain-v0.1.7 && git checkout -q staging && git branch -q -D tmp && git branch chore/root/dev-brain-v0.1.7'
+run_case -- --prepare
+check "U4 local at the start, origin moved on and never fetched (no tracking ref): refused, no claude call, still on staging" '[ "$RC" -eq 1 ] && has "different commits" && [ -z "$LOG" ] && [ "$(branch)" = staging ] && ! git -C "$C" rev-parse -q --verify "refs/remotes/origin/$BR" >/dev/null'
+PREP='git push -q origin staging:refs/heads/chore/root/dev-brain-v0.1.7 && git fetch -q origin && git checkout -q -b tmp && echo x > x.txt && git add x.txt && git commit -qm x && git push -q -f origin tmp:refs/heads/chore/root/dev-brain-v0.1.7 && git update-ref refs/remotes/origin/chore/root/dev-brain-v0.1.7 staging && git checkout -q staging && git branch -q -D tmp'
+run_case -- --prepare
+check "U4 a stale tracking ref at the start, origin moved on: refused (the live tip decides), nothing written" '[ "$RC" -eq 1 ] && has "already exists" && [ -z "$LOG" ] && nothing_written'
+PREP='git branch chore/root/dev-brain-v0.1.7 && echo y > y.txt && git add y.txt && git commit -qm y && git push -q origin staging'
+run_case -- --prepare
+check "U4 a local branch behind the base (an ancestor, no commits of its own): refused with delete-it, nothing deleted" '[ "$RC" -eq 1 ] && has "behind" && has "delete it" && ! has "has commits of its own" && [ -z "$LOG" ] && [ "$(branch)" = staging ] && [ "$(git -C "$C" rev-parse "$BR")" = "$BASE" ]'
+PREP='git branch chore/root/dev-brain-v0.1.7 && printf "#!/bin/sh\nif [ \"\$(git symbolic-ref -q HEAD)\" = refs/heads/chore/root/dev-brain-v0.1.7 ]; then git update-ref --no-deref HEAD \"\$(git rev-parse HEAD)\"; fi\nexit 0\n" > .git/hooks/post-checkout && chmod +x .git/hooks/post-checkout'
+run_case -- --prepare
+check "U4 a reused branch whose checkout leaves HEAD detached: fails before any edit or claude call" '[ "$RC" -eq 1 ] && has "not on the branch" && [ -z "$LOG" ] && [ -z "$(git -C "$C" status --porcelain)" ]'
+PREP=""
 PREP=""
 
 # 6. the dev-brain checkout: dirty, untagged, off origin/main, version argument
@@ -494,6 +509,18 @@ CONS_PLAN=nodoc
 run_case -- --prepare
 check "plan lint, a required doc missing: one counted FAIL, the linter item shown, fix-in-the-consumer line, exit 1" '[ "$RC" -eq 1 ] && has "FAIL  python3 $FP/scripts/plan_lint.py --root $C (exit 1)" && has "plan_sync/ARCHITECTURE.md is missing" && has "1 check(s) failed" && has "fixed in the consumer" && has "UPG-017-A" && settings_is "$REF7"'
 check "plan lint, a required doc missing: the zero-count lines are not shown" '! has "story.malformed_id                     0"'
+# U5 (review round): the generator checks CI runs are named (not run) when the config enables them.
+CONS_PLAN=pass
+PREP='jq ". + {generators: {schema: \"prisma/schema.prisma\", apiDir: \"api\"}}" plan_sync/board.config.json > g.json && mv g.json plan_sync/board.config.json && git commit -qam generators && git push -q origin staging'
+run_case -- --prepare
+check "U5 generators enabled: one informational line names both generator checks CI runs, they are not run" '[ "$(grep -c "not run here" <<< "$OUT" | tr -d " ")" -ge 1 ] && has "prisma_to_mermaid.py --root $C --check" && has "openapi_to_table.py --root $C --offline-check" && ! logged prisma_to_mermaid'
+PREP=""
+CONS_PLAN=""
+# U5: no board config, and consumer CI runs plan-lint-ci.sh plans (it fails there without the file): a counted FAIL.
+PREP='mkdir -p .github/workflows && printf "jobs:\n  x:\n    steps:\n      - run: bash .github/scripts/plan-lint-ci.sh plans\n" > .github/workflows/locked-core.yml && git add -A && git commit -qm wf && git push -q origin staging'
+run_case -- --prepare
+check "U5 no plan_sync/board.config.json while CI runs the plan lint: one counted FAIL naming the file, exit 1" '[ "$RC" -eq 1 ] && has "FAIL  plan_sync/board.config.json is missing" && has ".github/workflows/locked-core.yml" && has "1 check(s) failed"'
+PREP=""
 CONS_PLAN=""
 
 # 11. guard.conf styles
@@ -595,6 +622,36 @@ check "default: user-level settings unreadable as JSON: refused (as before: coun
 USER_SETTINGS='{"extraKnownMarketplaces": {"other": {}}}'
 run_case --
 check "default: user-level settings without the entry: unchanged run, exit 0" '[ "$RC" -eq 0 ] && has "(good)" && ! has "WARNING"'
+# U1 (review round): a ref with a trailing newline is NOT the pin (compared inside jq).
+USER_SETTINGS='{"extraKnownMarketplaces": {"dev-brain": {"source": {"source": "github", "repo": "grace188031/dev-brain", "ref": "'"$REF7"'\n"}}}}'
+run_case --
+check "U1 a user-level ref with a trailing newline: refused (not at the pin), no claude call" '[ "$RC" -eq 1 ] && has "FAILED at step 0" && has "not a commit SHA" && [ -z "$LOG" ] && user_fixed'
+# U2: an empty or whitespace-only file has no entry; a dangling symlink or a directory is unreadable.
+USER_SETTINGS='   '
+run_case --
+check "U2 a whitespace-only user settings file: no entry, exit 0" '[ "$RC" -eq 0 ] && has "(good)" && ! has "could not be read"'
+USER_SETTINGS=""
+PREP='mkdir -p "$P/config" && : > "$P/config/settings.json"'
+run_case --
+check "U2 an empty user settings file: no entry, exit 0" '[ "$RC" -eq 0 ] && has "(good)" && ! has "could not be read"'
+PREP='mkdir -p "$P/config" && ln -s "$P/nowhere.json" "$P/config/settings.json"'
+run_case --
+check "U2 a dangling symlink as the user settings: refused as unreadable, no claude call" '[ "$RC" -eq 1 ] && has "could not be read" && [ -z "$LOG" ]'
+PREP='mkdir -p "$P/config/settings.json"'
+run_case --
+check "U2 a directory as the user settings: refused as unreadable, no claude call" '[ "$RC" -eq 1 ] && has "could not be read" && [ -z "$LOG" ]'
+# U3: the consumer's untracked .claude/settings.local.json is read the same way.
+PREP='echo .claude/settings.local.json >> .git/info/exclude && printf "{\"extraKnownMarketplaces\": {\"dev-brain\": {\"source\": {\"source\": \"github\", \"repo\": \"grace188031/dev-brain\", \"ref\": \"%s\"}}}}\n" "$REF6" > .claude/settings.local.json'
+run_case --
+check "U3 settings.local.json with an entry off the pin: refused naming that file, may, the fix removes it from there" '[ "$RC" -eq 1 ] && has "FAILED at step 0" && has "$C/.claude/settings.local.json" && has "may" && fix_ok 5 "remove the extraKnownMarketplaces.dev-brain entry from $C/.claude/settings.local.json" "claude plugin marketplace update dev-brain" "claude plugin update dev-brain@dev-brain --scope project" "update-plugin.sh --check" "restart the Claude Code session" && [ -z "$LOG" ]'
+CONS_REF=$REF6; CONS_VER=0.1.6
+run_case -- --prepare
+check "U3 --prepare: settings.local.json at the old pin: refused at step 0, nothing written" '[ "$RC" -eq 1 ] && has "settings.local.json" && nothing_written && [ -z "$LOG" ]'
+CONS_REF=$REF7; CONS_VER=0.1.7
+PREP='echo .claude/settings.local.json >> .git/info/exclude && printf "{\"permissions\": {}}\n" > .claude/settings.local.json'
+run_case --
+check "U3 settings.local.json without the entry: the run goes on, exit 0" '[ "$RC" -eq 0 ] && ! has "WARNING"'
+PREP=""
 USER_SETTINGS=""
 REC_AT="0.1.7 $REF7"
 run_case -- --check

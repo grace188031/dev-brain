@@ -171,13 +171,21 @@ cd <consumer checkout> && bash <dev-brain clone>/scripts/update-plugin.sh --prep
 
 `--prepare` refuses a dev-brain checkout that is dirty, not exactly on its `v<version>` tag, or
 not on `origin/main` (the facts consumer CI checks), and a consumer whose working tree is not
-clean or whose pin does not validate. It then does the hand steps below in the working tree: a
+clean or whose pin does not validate. Every mode first reads `~/.claude/settings.json` and the
+consumer's untracked `.claude/settings.local.json`: a dev-brain `extraKnownMarketplaces` entry
+off the target pin (or a file it cannot read) refuses, naming the file and the fix (below). A
+branch `chore/root/dev-brain-v<version>` that already exists is reused only when its tip, local
+and on origin (read live with `git ls-remote`), is the base commit; one behind the base is
+refused with "delete it", and nothing is ever deleted or forced. It then does the hand steps below in the working tree: a
 branch `chore/root/dev-brain-v<version>` from the integration branch, the one `ref` string in
 `.claude/settings.json` and the `DEV_BRAIN_VERSION` line in `.claude/guard.conf` edited in
 place, the local plugin updated (and `.claude/settings.json` settled against that edit, as in
 "The settings.json rewrite" below), the install record verified, `sync-brain.sh --check` and
 the sync from the release checkout, the synced self-tests and `check-conf.sh` (one PASS or FAIL
-line each; `--full` adds `plan-lint-ci.sh guards`, the whole hook suite), and the "Upgrading
+line each; `--full` adds `plan-lint-ci.sh guards`, the whole hook suite), the sync-brain check
+again after the sync (drift left is a FAIL), the new version's plan lint (`plan_lint.py`, as CI
+runs it; a missing `plan_sync/board.config.json` is a FAIL when a consumer workflow runs
+`plan-lint-ci.sh plans`; the generator checks CI runs are named, not run), and the "Upgrading
 from" notes of every release since the pin, oldest first. It stops before any commit: the
 upgrade notes' hand edits, the review, the commit and PR (`/dev-brain:save` or by hand), your
 review label, the merge and the session restart stay yours. `--dry-run` prints every edit and
@@ -208,10 +216,13 @@ loaded". On the machine that ran `--prepare` this is usually already true. `--ch
 same reads without running `claude` (exit 0 in step, 1 not), and also says whether the dev-brain
 checkout it runs from is a newer release than the pin.
 
-Do not keep a dev-brain `extraKnownMarketplaces` entry in `~/.claude/settings.json`; the
-project's `.claude/settings.json` is the only pin. A user-level copy goes stale at the next bump
-(observed: `claude plugin update` then reported an old version as the latest). The script warns
-when it finds one and never edits that file.
+Do not keep a dev-brain `extraKnownMarketplaces` entry in `~/.claude/settings.json` or in the
+project's `.claude/settings.local.json`; the project's `.claude/settings.json` is the only pin. A
+user-level copy goes stale at the next bump (observed: `claude plugin update` then reported an old
+version as the latest; whether Claude Code reads the key from `settings.local.json` is not
+verified, so it may). Every mode refuses at step 0 while such an entry is off the target pin (one
+at the pin is a WARNING), and prints the fix: remove the entry by hand, then the plugin commands,
+`--check` and a restart. The script never edits those files.
 
 **Rollout order.** Bump the canary app first, and the other apps after the canary's bump PR is
 green. A security release may skip the wait. An app may skip a release and take a later one:

@@ -24,15 +24,19 @@
 #      be it (credentials stripped first), unless --allow-other-marketplace.
 #      The working copy of .claude/settings.json must equal HEAD's.
 #      Then the USER-LEVEL CHECK (every mode, before any claude command, branch
-#      or edit): ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json is read,
-#      read-only. An extraKnownMarketplaces entry for the same marketplace whose
-#      ref is not the target pin (the committed pin here, the new release in
-#      --prepare), or is not a 40-hex SHA, or a file that cannot be read as JSON,
-#      REFUSES (exit 1) with the fix in order: remove that entry by hand (this
+#      or edit): ${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json and the
+#      consumer's untracked .claude/settings.local.json are read, read-only.
+#      An extraKnownMarketplaces entry for the same marketplace whose ref is
+#      not the target pin (the committed pin here, the new release in
+#      --prepare; compared inside jq, so a trailing newline is not the pin), or
+#      is not a 40-hex SHA, or a file that is not a regular readable file or
+#      cannot be read as JSON (an empty or whitespace-only file has no entry),
+#      REFUSES (exit 1) naming the file, with the fix in order: remove that entry by hand (this
 #      script never edits that file), claude plugin marketplace update, claude
 #      plugin update --scope project, update-plugin.sh --check, restart the
 #      session (in --prepare: remove it, run --prepare again, restart). Such an
-#      entry can make claude install its ref instead of the pin. An entry AT the
+#      entry can make claude install its ref instead of the pin (from
+#      settings.local.json it may: not verified). An entry AT the
 #      target pin is a WARNING (it goes stale at the next bump). Only that ref is
 #      ever printed from the file.
 #   1. claude plugin marketplace update <marketplace>; when it fails (the
@@ -86,10 +90,13 @@
 #      than the pin: stop unless --allow-downgrade.
 #   2. git checkout --no-track -b chore/root/dev-brain-v<version> <base>. A
 #      branch of that name with no commits of its own is reused: a local one
-#      whose tip is <base>'s commit is checked out; one only on origin at that
-#      commit gets a local branch made as above. A branch (local or on origin)
-#      at any other commit, or local and origin at different commits, refuses;
-#      nothing is deleted or forced. Then the one ref string of
+#      whose tip is <base>'s commit is checked out (then HEAD must be that
+#      branch, symbolic-ref, at <base>); one only on origin at that commit gets
+#      a local branch made as above. Origin's side is its live tip (git
+#      ls-remote), never a stale remote-tracking ref. A branch behind <base>
+#      (an ancestor) refuses with "delete it"; one at any other commit, or
+#      local and origin at different commits, refuses; nothing is deleted,
+#      moved or forced. Then the one ref string of
 #      .claude/settings.json replaced in place (checked: jq -S of the result
 #      equals jq -S of the original with only that value set); every
 #      DEV_BRAIN_VERSION line of .claude/guard.conf rewritten in place with
@@ -120,7 +127,11 @@
 #      a failed check with its non-zero lines shown: the consumer must be
 #      fixed (the docs or config the new version requires) before or with the
 #      bump PR, or CI fails on the next PR that touches a plan directory.
-#      Without that file, one line says it is skipped. A failing check undoes
+#      Without that file: a failed check when a consumer workflow runs
+#      plan-lint-ci.sh plans (or all), which fails without it; otherwise one
+#      line says it is skipped. The generator checks CI runs when the config
+#      enables them (generators.schema, generators.apiDir) are named in one
+#      line, not run. A failing check undoes
 #      nothing: it is work for the PR.
 #   5. git status --short, git diff --stat, the "Upgrading from" block of
 #      every CHANGELOG.md entry after the pinned version up to the target,
@@ -383,32 +394,63 @@ read_pin() {
   LABEL=$(conf_get "$2" GUARD_REVIEW_LABEL); LABEL=${LABEL:-security-reviewed}
   say "the consumer pins $MREPO at $OLD_REF (plugin $PLUG), DEV_BRAIN_VERSION=${OLD_VER:-<unset>}"
 }
-# user_gate <target pin>: the user-level settings, read-only, before any claude command, branch
-# or edit. An entry for this marketplace off <target pin> (or not a 40-hex SHA, or a file that
-# cannot be read as JSON: then whether it has one is unknown) refuses with the fix in order; an
-# entry at <target pin> is a WARNING. Only that ref is ever printed from the file.
-user_gate() {
-  local f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" has ref why
-  [ -f "$f" ] || { say "user-level settings: no $f"; return 0; }
-  # shellcheck disable=SC2016  # jq variable
-  has=$(jq -r --arg k "$MKT" 'if (.extraKnownMarketplaces | type) == "object" and (.extraKnownMarketplaces | has($k)) then "yes" else "no" end' "$f" 2>/dev/null) \
-    || has=unreadable
-  case $has in
-    no) say "user-level settings: no extraKnownMarketplaces.$MKT entry in $f (good)"; return 0 ;;
-    yes)
-      # shellcheck disable=SC2016
-      ref=$(jq -r --arg k "$MKT" '.extraKnownMarketplaces[$k].source.ref | if type == "string" then . else "" end' "$f" 2>/dev/null) || ref=""
-      [[ $ref =~ $PI_HEX_RE ]] || ref=""
-      if [ "$ref" = "$1" ]; then
-        say "WARNING: $f has an extraKnownMarketplaces.$MKT entry (at the target pin today). Remove it by hand: the project's $S is the only pin, and a user-level copy goes stale at the next bump. (This script never edits that file.)"
-        return 0
-      fi
-      why="has an extraKnownMarketplaces.$MKT entry at ${ref:-a ref that is not a commit SHA}, not the target pin $1: it can make claude install that ref instead of the pin, and the installed plugin is then never verified" ;;
-    *) why="could not be read as JSON, so whether it has an extraKnownMarketplaces.$MKT entry (which can make claude install another ref than the pin) is unknown" ;;
+# settings_entry <file> <target pin>: what <file> says about extraKnownMarketplaces.$MKT, decided
+# inside jq (a ref is compared and shape-checked there, so a trailing newline is not stripped
+# into a match). Sets SE to absent (no such path) | none (no entry; an empty or whitespace-only
+# file is none) | at (the entry is at <target pin>) | off (another ref; SE_REF is it when it is a
+# 40-hex SHA, else empty) | unreadable (not a regular readable file, invalid JSON, more than one
+# JSON value or a top level that is not an object).
+settings_entry() {
+  local f=$1 out
+  SE=""; SE_REF=""
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then SE=absent; return 0; fi
+  if [ ! -f "$f" ] || [ ! -r "$f" ]; then SE=unreadable; return 0; fi
+  # shellcheck disable=SC2016  # jq variables and program
+  out=$(jq -rs --arg k "$MKT" --arg pin "$2" '
+    if length == 0 then "none"
+    elif length > 1 then "unreadable"
+    else .[0] as $d
+      | if ($d | type) == "null" then "none"
+        elif ($d | type) != "object" then "unreadable"
+        elif ($d.extraKnownMarketplaces | type) == "object" and ($d.extraKnownMarketplaces | has($k)) then
+          ($d.extraKnownMarketplaces[$k].source.ref) as $r
+          | if ($r | type) == "string" and ($r | test("\\A[0-9a-f]{40}\\z")) then
+              (if $r == $pin then "at" else "off " + $r end)
+            else "off" end
+        else "none" end
+    end' "$f" 2>/dev/null) || { SE=unreadable; return 0; }
+  case $out in
+    none|at|unreadable) SE=$out ;;
+    off) SE=off ;;
+    "off "*) SE=off; SE_REF=${out#off }; [[ $SE_REF =~ $PI_HEX_RE ]] || SE_REF="" ;;
+    *) SE=unreadable ;;
   esac
-  say "the user-level settings $f $why."
+}
+# user_gate <target pin>: the user-level settings and the consumer's untracked
+# .claude/settings.local.json, read-only, before any claude command, branch or edit. An entry for
+# this marketplace off <target pin> (or not a 40-hex SHA, or a file that cannot be read: then
+# whether it has one is unknown) refuses with the fix in order; an entry at <target pin> is a
+# WARNING. Only that ref is ever printed from a file. (Whether Claude Code reads
+# extraKnownMarketplaces from settings.local.json is not verified: the message says "may".)
+user_gate() {
+  local u="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" l="$CONS/.claude/settings.local.json" f what can bad=""
+  for f in "$u" "$l"; do
+    if [ "$f" = "$u" ]; then what="the user-level settings $f"; can="it can make claude install"
+    else what="the project's local settings $f (untracked)"; can="Claude Code may read it there and install"; fi
+    settings_entry "$f" "$1"
+    case $SE in
+      absent) [ "$f" != "$u" ] || say "user-level settings: no $f" ;;
+      none) say "$what: no extraKnownMarketplaces.$MKT entry (good)" ;;
+      at) say "WARNING: $what has an extraKnownMarketplaces.$MKT entry (at the target pin today). Remove it by hand: the project's $S is the only pin, and a copy there goes stale at the next bump. (This script never edits that file.)" ;;
+      off) say "$what has an extraKnownMarketplaces.$MKT entry at ${SE_REF:-a ref that is not a commit SHA}, not the target pin $1: $can that ref instead of the pin, and the installed plugin is then never verified."
+        bad="$bad${bad:+ and from }$f" ;;
+      *) say "$what could not be read as JSON (or is not a regular readable file), so whether it has an extraKnownMarketplaces.$MKT entry (which $can another ref than the pin) is unknown."
+        bad="$bad${bad:+ and from }$f" ;;
+    esac
+  done
+  [ -n "$bad" ] || return 0
   say "The fix, in this order (this script never edits that file):"
-  printf '  1. remove the extraKnownMarketplaces.%s entry from %s by hand (if the file is not JSON, repair it first)\n' "$MKT" "$f"
+  printf '  1. remove the extraKnownMarketplaces.%s entry from %s by hand (if a file is not JSON, repair it first)\n' "$MKT" "$bad"
   if [ "$MODE" = prepare ]; then
     printf '  2. $ bash %s --prepare   (run this again: it updates the marketplace and the plugin to v%s itself)\n' "$(q "$PLUGIN/scripts/update-plugin.sh")" "$VER"
     printf '  3. after the bump: restart the Claude Code session; SessionStart must read "dev-brain plugin %s loaded"\n' "$VER"
@@ -418,7 +460,7 @@ user_gate() {
     printf '  4. $ bash %s --check\n' "$(q "$PLUGIN/scripts/update-plugin.sh")"
     printf '  5. restart the Claude Code session; SessionStart must read "dev-brain plugin %s loaded"\n' "${OLD_VER:-<version>}"
   fi
-  refuse "the user-level settings $f hold an extraKnownMarketplaces.$MKT entry off the target pin $1, or cannot be read (above); fix it by hand as listed"
+  refuse "$bad: an extraKnownMarketplaces.$MKT entry off the target pin $1, or a file that cannot be read (above); fix it by hand as listed"
 }
 # record_check <version> <sha>: every install record entry of this project, and the
 # user-level ones; sets REC_OK yes only when pi_verify_record says ok and no user-level entry
@@ -727,19 +769,30 @@ if [ "$DIR" = same ]; then
 fi
 
 # branch_state: BR_MODE new | local (reuse the local branch) | origin (make it from $START) | taken,
-# with BR_WHY for taken. A branch with no commits of its own is one whose tip is $START.
+# with BR_WHY for taken. A branch with no commits of its own is one whose tip is $START. Origin's
+# side is its LIVE tip (git ls-remote through git_remote), never a remote-tracking ref this run
+# did not refresh; a consumer without an origin remote has none.
 branch_state() {
-  local l o
+  local l o t
   l=$(git rev-parse -q --verify "refs/heads/$BR^{commit}" 2>/dev/null) || l=""
-  o=$(git rev-parse -q --verify "refs/remotes/origin/$BR^{commit}" 2>/dev/null) || o=""
-  BR_WHY=""
+  o=""
+  if git config --get remote.origin.url >/dev/null 2>&1; then
+    git_remote "git ls-remote origin $BR in the consumer" ls-remote --heads origin "refs/heads/$BR" > "$TMP/ls-remote" \
+      || refuse "git ls-remote origin failed in the consumer (message above): whether $BR exists on origin is unknown"
+    o=$(awk -v r="refs/heads/$BR" '$2 == r { print $1 }' "$TMP/ls-remote")
+    [ -z "$o" ] || [[ $o =~ $PI_HEX_RE ]] || refuse "git ls-remote origin printed an unexpected line for $BR"
+  fi
+  BR_WHY=""; t=${l:-$o}
   if [ -z "$l" ] && [ -z "$o" ]; then BR_MODE=new
   elif [ -n "$l" ] && [ -n "$o" ] && [ "$l" != "$o" ]; then
     BR_MODE=taken; BR_WHY="the branch $BR already exists locally and on origin at different commits: reconcile or delete it, or finish the bump there"
-  elif [ "${l:-$o}" != "$START" ]; then
-    BR_MODE=taken; BR_WHY="the branch $BR already exists (locally or on origin) and has commits of its own (it is not at $START_NAME's commit): delete it, or finish the bump there"
-  elif [ -n "$l" ]; then BR_MODE=local
-  else BR_MODE=origin; fi
+  elif [ "$t" = "$START" ]; then
+    if [ -n "$l" ]; then BR_MODE=local; else BR_MODE=origin; fi
+  elif git cat-file -e "$t^{commit}" 2>/dev/null && git merge-base --is-ancestor "$t" "$START" 2>/dev/null; then
+    BR_MODE=taken; BR_WHY="the branch $BR already exists (locally or on origin) behind $START_NAME (an older commit of it, no commits of its own): delete it (git branch -D $BR, and git push origin --delete $BR if it is on origin), then run this again; this script deletes and moves nothing"
+  else
+    BR_MODE=taken; BR_WHY="the branch $BR already exists (locally or on origin) and has commits of its own (it is not at $START_NAME's commit, nor behind it): delete it, or finish the bump there"
+  fi
 }
 branch_state
 case $BR_MODE in
@@ -770,6 +823,7 @@ if [ "$BR_MODE" = local ]; then
   say "$BR_SAY: reused"
   show_cmd git checkout "$BR"
   git checkout -q "$BR" || fail "git checkout $BR failed"
+  [ "$(git symbolic-ref -q HEAD)" = "refs/heads/$BR" ] || fail "after the checkout HEAD is not on the branch $BR (detached, or another branch: a hook?)"
   [ "$(git rev-parse HEAD)" = "$START" ] || fail "after the checkout $BR is not at $START (changed meanwhile?)"
 else
   [ "$BR_MODE" = new ] || say "$BR_SAY: a local branch is created from $START_NAME"
@@ -880,8 +934,15 @@ done < <(checks_list)
 # only the zero-count class lines are left out.
 LINT_FAILED=no
 LINT="$PLUGIN/scripts/plan_lint.py"
-if [ ! -f plan_sync/board.config.json ]; then
-  say "no plan_sync/board.config.json in the consumer: the plan lint of v$VER is skipped"
+# Consumer CI's plan-lint-ci.sh fails (exit 1) without the board config whenever it runs in
+# `plans` or `all` mode; a consumer workflow that runs it that way (the template's
+# locked-core.yml, on a PR that touches a plan path) makes a missing file a failed check here.
+CI_PLANS=$(grep -lE 'plan-lint-ci\.sh"?[[:space:]]+(plans|all)([[:space:]]|$)' .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null | head -1)
+if [ ! -f plan_sync/board.config.json ] && [ -n "$CI_PLANS" ]; then
+  CHECKS_FAILED=$((CHECKS_FAILED + 1)); LINT_FAILED=yes
+  printf 'FAIL  plan_sync/board.config.json is missing: %s runs plan-lint-ci.sh plans, which fails without it (every dev-brain consumer needs the file)\n' "$CI_PLANS"
+elif [ ! -f plan_sync/board.config.json ]; then
+  say "no plan_sync/board.config.json in the consumer (and no workflow here runs plan-lint-ci.sh plans): the plan lint of v$VER is skipped"
 elif ! command -v python3 >/dev/null 2>&1; then
   CHECKS_FAILED=$((CHECKS_FAILED + 1)); LINT_FAILED=yes
   printf 'FAIL  python3 %s --root %s: python3 is not on PATH, the plan lint did not run\n' "$LINT" "$CONS"
@@ -897,6 +958,19 @@ else
     printf 'FAIL  python3 %s --root %s (exit %s); the plan lint of v%s, its non-zero lines:\n' "$LINT" "$CONS" "$RC" "$VER"
     grep -vE '^[[:space:]]+[A-Za-z_.]+[[:space:]]+0$' "$log" | sed 's/^/      | /'
   fi
+fi
+# The generator checks consumer CI runs after the plan lint (plan-lint-ci.sh, `generators.schema`
+# and `generators.apiDir` of the board config): named, not run (they need the project's schema or
+# its API interpreter).
+if [ -f plan_sync/board.config.json ]; then
+  # shellcheck disable=SC2016  # jq program
+  GENS=$(jq -r 'def on: . != null and . != false and . != "" and . != 0 and . != [] and . != {};
+    (.generators // null) | if type == "object" then [(if (.schema | on) then "schema" else empty end), (if (.apiDir | on) then "api" else empty end)] | join(" ") else "" end' \
+    plan_sync/board.config.json 2>/dev/null) || GENS=""
+  GEN_CMDS=""
+  case " $GENS " in *" schema "*) GEN_CMDS="python3 $PLUGIN/scripts/docs/prisma_to_mermaid.py --root $CONS --check" ;; esac
+  case " $GENS " in *" api "*) GEN_CMDS="${GEN_CMDS:+$GEN_CMDS; }python3 $PLUGIN/scripts/docs/openapi_to_table.py --root $CONS --offline-check" ;; esac
+  [ -z "$GEN_CMDS" ] || say "consumer CI also runs the generator checks the board config enables (not run here: they need the project's schema or API interpreter): $GEN_CMDS"
 fi
 
 step 5 "Report"
