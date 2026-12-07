@@ -1000,7 +1000,8 @@ itself from the default branch).
 In a template repository it tags only `<series>-vX.Y.Z` from the template version file, never a component, behind a
 ruleset on `refs/tags/<series>-v*`, and refuses unless the API reads the repository as a GitHub template repository.
 `--tag --past` tags a release that was not tagged when it merged: its merge commit must be on `origin/main`'s first-parent history
-(not merely reachable through a side branch), the review record must be at that merge commit with its `HEAD_SHA`, every
+(not merely reachable through a side branch), the review record must be at that merge commit with its `HEAD_SHA` (a
+commit that is an ancestor of the merge commit), the release config is the one committed at `origin/main`'s tip today, every
 other gate reads the files at that commit, a component whose version did not move in that release is skipped (tagged or
 not), and a lower version goes only between the commits of its neighbouring tags, so tags rise along history; an
 existing tag is never moved.

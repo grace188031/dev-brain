@@ -39,7 +39,15 @@ Releases:
   series and a version file of kind `plain` (the whole file is `X.Y.Z`). It applies only where
   the repository is a GitHub template (`is_template`).
 - `release_tag.py --tag --past` tags a release that was not tagged when it merged; it needs the
-  release's review record.
+  release's review record, whose `HEAD_SHA` must be an ancestor of the merge commit, and reads
+  the release config committed at the default branch's tip on origin (so a `template` block added
+  later counts).
+- `release_tag.py --push` reads only `scripts/release/release.config.json`; another `--config` is
+  a dry run only. The changelog checks read only real headings (no fence, comment or HTML block,
+  newline-separated lines), refuse `unreleased` or `WIP` anywhere after the version, and a
+  component's section must name its tag as a whole token. The release scripts accept GitHub's ssh
+  port forms of origin (`ssh://git@github.com:22/`, `ssh://git@ssh.github.com:443/`,
+  `git@ssh.github.com:`).
 - The tagger reads full ref names (`refs/remotes/origin/<branch>`), requires the committed
   release config to equal the working-tree one, and names origin's repository on every `gh`
   call. `release_bump.py --apply` refuses the `template` series.
@@ -89,6 +97,8 @@ New app:
   inherited the template's release `template` block, and with `--run-init` runs the template's
   `scripts/init-app.sh` as a final step, leaving its changes uncommitted. Without the flag it
   only prints the command. The init script runs with the caller's environment: read it first.
+  Its output is shown byte for byte (a non-UTF-8 byte no longer stops the script half-way on
+  macOS).
 
 Upgrading from v0.1.7, in the pin-bump PR:
 
