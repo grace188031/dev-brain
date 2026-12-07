@@ -947,7 +947,8 @@ LINT="$PLUGIN/scripts/plan_lint.py"
 # Consumer CI's plan-lint-ci.sh fails (exit 1) without the board config whenever it runs in
 # `plans` or `all` mode; a consumer workflow that runs it that way (the template's
 # locked-core.yml, on a PR that touches a plan path) makes a missing file a failed check here.
-CI_PLANS=$(grep -lE 'plan-lint-ci\.sh"?[[:space:]]+(plans|all)([[:space:]]|$)' .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null | head -1)
+# A line whose first non-space character is `#` is a YAML comment and runs nothing.
+CI_PLANS=$(grep -lE '^[[:space:]]*([^#[:space:]].*)?plan-lint-ci\.sh"?[[:space:]]+(plans|all)([[:space:]]|$)' .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null | head -1)
 if [ ! -f plan_sync/board.config.json ] && [ -n "$CI_PLANS" ]; then
   CHECKS_FAILED=$((CHECKS_FAILED + 1)); LINT_FAILED=yes
   printf 'FAIL  plan_sync/board.config.json is missing: %s runs plan-lint-ci.sh plans, which fails without it (every dev-brain consumer needs the file)\n' "$CI_PLANS"

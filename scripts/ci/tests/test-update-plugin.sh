@@ -521,6 +521,11 @@ PREP='mkdir -p .github/workflows && printf "jobs:\n  x:\n    steps:\n      - run
 run_case -- --prepare
 check "U5 no plan_sync/board.config.json while CI runs the plan lint: one counted FAIL naming the file, exit 1" '[ "$RC" -eq 1 ] && has "FAIL  plan_sync/board.config.json is missing" && has ".github/workflows/locked-core.yml" && has "1 check(s) failed"'
 PREP=""
+# Review round 2: a commented-out workflow line does not run the plan lint.
+PREP='mkdir -p .github/workflows && printf "jobs:\n  x:\n    steps:\n      # - run: bash .github/scripts/plan-lint-ci.sh plans\n    #run: bash .github/scripts/plan-lint-ci.sh all\n" > .github/workflows/locked-core.yml && git add -A && git commit -qm wf && git push -q origin staging'
+run_case -- --prepare
+check "U5 a commented plan-lint-ci.sh plans line: not counted, the lint is skipped with the no-board-config line, exit 0" '[ "$RC" -eq 0 ] && ! has "FAIL  plan_sync/board.config.json is missing" && has "no plan_sync/board.config.json in the consumer"'
+PREP=""
 CONS_PLAN=""
 
 # 11. guard.conf styles
