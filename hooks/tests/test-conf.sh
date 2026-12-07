@@ -123,6 +123,75 @@ check "check-conf rejects an unquoted GUARD_PROJECT_NICKNAME with a trailing com
 conf_del "$K" GUARD_PROJECT_NICKNAME
 ( . "$HOOKS/lib/guard.sh"; guard_load_conf "$K"; printf '%s\n' "$GUARD_LOCKED_TEXT_ERE" ) > "$TMPROOT/dirs.ere" 2>"$TMPROOT/dirs.err"
 check "the derived command ERE compiles"           'printf "" | grep -qE -- "$(cat "$TMPROOT/dirs.ere")"; [ $? -ne 2 ] && [ ! -s "$TMPROOT/dirs.err" ]'
+# Gate review N1: a component with no GUARD_STOP_<name>_DEPS_ERE is a WARNING naming the component and
+# the key (exit 0: its manifests still classify by review_class.py's built-in list), never a problem.
+OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+check "check-conf: the shipped example gets no DEPS_ERE warning" '[ "$RC" -eq 0 ] && ! printf "%s" "$OUT" | grep -q "DEPS_ERE"' "rc=$RC: $OUT"
+DEPS_BACKEND=$(sed -nE "s/^GUARD_STOP_backend_DEPS_ERE='(.*)'\$/\\1/p" "$K/.claude/guard.conf")
+conf_del "$K" GUARD_STOP_backend_DEPS_ERE
+OUT=$(bash "$HOOKS/tests/check-conf.sh" "$K" 2>&1); RC=$?
+check "check-conf warns (exit 0) when a component has no GUARD_STOP_<name>_DEPS_ERE, naming the component and the key" \
+  '[ "$RC" -eq 0 ] && printf "%s" "$OUT" | grep -q "^check-conf: WARNING: component backend has no GUARD_STOP_backend_DEPS_ERE" && ! printf "%s" "$OUT" | grep -q "GUARD_STOP_frontend_DEPS_ERE" && printf "%s" "$OUT" | grep -q "check-conf: OK"' "rc=$RC: $OUT"
+conf_set "$K" GUARD_STOP_backend_DEPS_ERE "$DEPS_BACKEND"
+
+echo "## guard_rule_paths_ere: the VAR='...' assignment of a workflow (gate review N7)"
+RP="$TMPROOT/rpe"; mkdir -p "$RP/.github/workflows"
+wf() { printf '%s\n' "$@" > "$RP/.github/workflows/w.yml"; }
+rpe() { RPE_RC=0; RPE=$( . "$HOOKS/lib/guard.sh"; guard_rule_paths_ere "$RP" "@.github/workflows/w.yml:$1") || RPE_RC=$?; }
+wf 'jobs:' '  changes:' '    steps:' '      - run: |' "          FOO_RE='^a/|^b/'" '          echo "$FOO_RE"'
+rpe FOO_RE
+check "rule paths: an assignment indented in a YAML run: block is read" '[ "$RPE_RC" -eq 0 ] && [ "$RPE" = "^a/|^b/" ]' "rc=$RPE_RC '$RPE'"
+wf '      - run: |' "          export FOO_RE='^e/'"
+rpe FOO_RE
+check "rule paths: an export assignment is read" '[ "$RPE_RC" -eq 0 ] && [ "$RPE" = "^e/" ]' "rc=$RPE_RC '$RPE'"
+wf "# FOO_RE='^never\$'" "          FOO_RE='^real/'"
+rpe FOO_RE
+check "rule paths: a commented decoy before the real line never wins (two values: unreadable)" '[ "$RPE_RC" -ne 0 ] || [ "$RPE" = "^real/" ]' "rc=$RPE_RC '$RPE'"
+wf "    # FOO_RE='^never\$'" "          FOO_RE='^real/'"
+rpe FOO_RE
+check "rule paths: an indented commented decoy never wins" '[ "$RPE_RC" -ne 0 ] || [ "$RPE" = "^real/" ]' "rc=$RPE_RC '$RPE'"
+wf "# FOO_RE='^only/'"
+rpe FOO_RE
+check "rule paths: a file whose only assignment is commented out is unreadable" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+wf "      #   export FOO_RE='^only/'"
+rpe FOO_RE
+check "rule paths: an indented commented export is unreadable" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+wf "          XFOO_RE='^x/'" "          MY_FOO_RE='^m/'" "          FOO_RE='^real/'"
+rpe FOO_RE
+check "rule paths: a longer-named variable containing the name is not the variable" '[ "$RPE_RC" -eq 0 ] && [ "$RPE" = "^real/" ]' "rc=$RPE_RC '$RPE'"
+wf "          XFOO_RE='^x/'" "          echo FOO_RE='^y/'"
+rpe FOO_RE
+check "rule paths: only longer names or a mid-line mention: unreadable" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+wf "          FOO_RE='^a/'" "          FOO_RE='^b/'"
+rpe FOO_RE
+check "rule paths: two different assignments: unreadable (fail closed)" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+wf "          FOO_RE='^a/'" "  FOO_RE='^a/'"
+rpe FOO_RE
+check "rule paths: the same value twice is read" '[ "$RPE_RC" -eq 0 ] && [ "$RPE" = "^a/" ]' "rc=$RPE_RC '$RPE'"
+# Gate review round 2: after the closing quote only spaces and a ` #` comment; anything else on
+# the line (a concatenation, a second statement, `#` glued to the quote) makes it unreadable.
+for line in "          FOO_RE='^a/'\"|^b/\"" "          FOO_RE='^a/'; FOO_RE='^b/'" "          FOO_RE='^a/'#x" \
+            "          FOO_RE='^a/' && echo hi" "          FOO_RE='^a/'x" "          export FOO_RE='^a/'|cat"; do
+  wf "$line"
+  rpe FOO_RE
+  check "rule paths: text after the closing quote ($line) is unreadable" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+done
+wf "          FOO_RE='^a/'" "          FOO_RE='^a/'\"|^b/\""
+rpe FOO_RE
+check "rule paths: a clean line plus one with text after the quote: unreadable" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+wf "          FOO_RE='^a/'   # the paths" "          export FOO_RE='^a/'  "
+rpe FOO_RE
+check "rule paths: trailing spaces or a spaced # comment after the quote are read" '[ "$RPE_RC" -eq 0 ] && [ "$RPE" = "^a/" ]' "rc=$RPE_RC '$RPE'"
+wf "          FOO_RE='^r/'"
+for v in 'FOO.RE' 'F.*' '1FOO_RE' 'FOO_RE[x]' 'FOO RE' '-FOO_RE'; do
+  rpe "$v"
+  check "rule paths: a non-identifier VAR ('$v') is unreadable" '[ "$RPE_RC" -ne 0 ]' "rc=$RPE_RC '$RPE'"
+done
+for pair in ci.yml:FRONTEND_RE backend-ci.yml:BACKEND_RE locked-core.yml:LOCKED_RE; do
+  EXP=$(sed -nE "s/^[[:space:]]+${pair#*:}='([^']*)'.*/\\1/p" "$PLUGIN/template/.github/workflows/${pair%%:*}")
+  RPE_RC=0; RPE=$( . "$HOOKS/lib/guard.sh"; guard_rule_paths_ere "$PLUGIN/template" "@.github/workflows/$pair") || RPE_RC=$?
+  check "rule paths: the template's $pair is read unchanged" '[ "$RPE_RC" -eq 0 ] && [ -n "$EXP" ] && [ "$RPE" = "$EXP" ]' "rc=$RPE_RC"
+done
 
 echo "## the plugin layout"
 check "plugin.json names the plugin"              '[ "$(jq -r .name "$PLUGIN/.claude-plugin/plugin.json")" = dev-brain ]'

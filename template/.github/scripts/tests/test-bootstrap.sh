@@ -310,6 +310,15 @@ for b in '{"releaseTagPatterns": "frontend-v*"}' '{"releaseTagPatterns": [1]}' '
   check "board $b: exit 2" 2 "$RC"
   check "board $b: no gh call" 0 "$(calls)"
 done
+# A third series (a template repository's own `template-v*`, release_tag.py's template mode)
+# is one more pattern: the ruleset covers it, and --check reads it back.
+printf '{"releaseTagPatterns": ["frontend-v*", "backend-v*", "template-v*"]}\n' > "$REPO_DIR/plan_sync/board.config.json"
+reset; run
+check "three releaseTagPatterns: apply exits 0" 0 "$RC"
+check "three releaseTagPatterns: the ruleset includes all three" '["refs/tags/backend-v*","refs/tags/frontend-v*","refs/tags/template-v*"]' \
+  "$(jq -c '.rulesets[0].conditions.ref_name.include | sort' "$STATE")"
+run --check
+check "three releaseTagPatterns: --check reads them back" yes "$(has 'tag ruleset include: refs/tags/backend-v*, refs/tags/frontend-v*, refs/tags/template-v*')"
 printf '{"plans": []}\n' > "$REPO_DIR/plan_sync/board.config.json"
 reset; run
 check "no releaseTagPatterns: apply exits 0, no ruleset" yes "$(has 'no releaseTagPatterns')"

@@ -147,11 +147,11 @@ reset docs/x.md; rows checks.json skipping 'Secrets Scan|Secrets Scan=pass' 'PR 
 wg
 check "docs-only PR, gates skipping: still GREEN" '[ "$RC" -eq 0 ]'
 # The workflow regex changes: the rule follows it with no edit to guard.conf.
-printf "name: Frontend CI\n# FRONTEND_RE='^frontend/|^docs/'\n" > "$R/.github/workflows/ci.yml"
+printf "name: Frontend CI\nFRONTEND_RE='^frontend/|^docs/'\n" > "$R/.github/workflows/ci.yml"
 reset docs/x.md; rows checks.json pass 'Frontend CI|Quality Gate (frontend)=skipping'
 wg
 check "the workflow now lists docs/: Quality Gate (frontend) skipping on a docs PR is RED" '[ "$RC" -eq 1 ]'
-printf "name: Frontend CI\n# FRONTEND_RE='%s'\n" "$FIXTURE_FRONTEND_RE" > "$R/.github/workflows/ci.yml"
+printf "name: Frontend CI\nFRONTEND_RE='%s'\n" "$FIXTURE_FRONTEND_RE" > "$R/.github/workflows/ci.yml"
 # An unreadable reference fails closed.
 rm "$R/.github/workflows/backend-ci.yml"
 reset docs/x.md; rows checks.json pass
@@ -160,7 +160,7 @@ check "a @workflow:VAR rule whose file is missing: PENDING, no marker (fail clos
 printf "name: Backend CI\n# NOTHING_HERE=1\n" > "$R/.github/workflows/backend-ci.yml"
 wg
 check "a @workflow:VAR rule whose VAR line is missing: PENDING (fail closed)" '[ "$RC" -eq 2 ] && [ ! -f "$MARK" ]'
-printf "name: Backend CI\n# BACKEND_RE='%s'\n" "$FIXTURE_BACKEND_RE" > "$R/.github/workflows/backend-ci.yml"
+printf "name: Backend CI\nBACKEND_RE='%s'\n" "$FIXTURE_BACKEND_RE" > "$R/.github/workflows/backend-ci.yml"
 wg
 check "the reference restored: GREEN again" '[ "$RC" -eq 0 ]'
 

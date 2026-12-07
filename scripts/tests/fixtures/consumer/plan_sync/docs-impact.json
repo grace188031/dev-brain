@@ -1,0 +1,5 @@
+{
+  "rows": [
+    {"glob": "db/schema.prisma", "docs": ["plan_sync/DATABASE.md", "plan_sync/ARCHITECTURE.md"], "note": "schema"}
+  ]
+}

@@ -461,6 +461,11 @@ CM=$(mkrepo main); conf_set "$CM" GUARD_RELEASE_TAG_ERE '^(refs/tags/)?v[0-9]+\.
 expect_bash allow "custom release tags: on main push v1.2.3"        "git push origin v1.2.3" "$CM"
 expect_bash deny  "custom release tags: on main push frontend-v0.2.0" "git push origin frontend-v0.2.0" "$CM"
 expect_bash deny  "custom release tags: git tag -d v1.2.3"          "git tag -d v1.2.3" "$C"
+# A template repository's own series is one more alternative (release_tag.py template mode).
+conf_set "$CM" GUARD_RELEASE_TAG_ERE '^(refs/tags/)?(frontend|backend|template)-v[0-9A-Za-z._-]*$'
+expect_bash allow "third series: on main push template-v0.2.0"      "git push origin template-v0.2.0" "$CM"
+expect_bash deny  "third series: git tag -d template-v0.1.0"        "git tag -d template-v0.1.0" "$CM"
+expect_bash deny  "third series: push -f template-v0.2.0"           "git push -f origin template-v0.2.0" "$CM"
 conf_set "$C" GUARD_LOCKED_PATHS_ERE 'src/core/secrets\.py'
 conf_set "$C" GUARD_LOCKED_BASENAMES_ERE 'secrets\.py'
 expect_bash deny  "custom locked path: > src/core/secrets.py"       "echo x > src/core/secrets.py" "$C"

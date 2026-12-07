@@ -20,7 +20,7 @@ conventional ones (`staging` integration, `main` default); the project's are
 `GUARD_INTEGRATION_BRANCH` and `GUARD_DEFAULT_BRANCH` in `.claude/guard.conf`. Who merges, the
 gates, markers, guard behaviour, release and Dependabot rules are always loaded from the
 project's `.claude/rules/merge-gates.md` (refreshed by sync-brain); plan_lint in CI is in the
-`plan-docs` skill.
+`plan-docs` skill. Working stories in parallel git worktrees: `${CLAUDE_PLUGIN_ROOT}/skills/ci/WORKTREES.md`.
 
 - The release scripts are the plugin's (`${CLAUDE_PLUGIN_ROOT}/scripts/release/release_bump.py`,
   `release_tag.py`, `dependabot_check.py`, run from the project checkout); the project keeps only

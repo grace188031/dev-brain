@@ -42,7 +42,7 @@ ALLOW_LINE=$(cat <<'PIN'
 PIN
 )
 DENY_LINE=$(cat <<'PIN'
-DENY_RE='auth|login|sign-?in|jwt|token|secret|passw|credential|api-?key|payment|checkout|stripe|webhook|coupon|refund|claim|presign|plt_|upload|account|layout\.tsx|middleware|protected-routes|settings|config|database-url|(^|/)(main|db|dependencies)\.py$|cors|csp|turnstile|admin|tenant|redact|(^|/)e2e/|security|consent|claude\.md|(^|/)\.|\.\.'
+DENY_RE='auth|login|sign-?in|jwt|token|secret|passw|credential|api-?key|payment|checkout|stripe|webhook|coupon|refund|claim|presign|plt_|upload|account|layout\.tsx|middleware|protected-routes|settings|config|database-url|(^|/)(main|db|dependencies)\.py$|cors|csp|turnstile|admin|tenant|redact|logger|logging|(^|[-_./])logs?([-_./]|$)|monitor|telemetry|(^|[-_./])otel|tracing|observab|error[-_]?track|sentry|(^|/)e2e/|security|consent|claude\.md|(^|/)\.|\.\.'
 PIN
 )
 # What the template must produce for a two-component consumer (the old literal allow-list).
@@ -372,7 +372,8 @@ if [ "$N_ALLOW" = 1 ] && [ "$N_DENY" = 1 ] && [ -n "$LIVE_ALLOW" ] && [ -n "$LIV
   for p in backend/backend_plan/epics/epic-58-unattended-pipeline-and-release-control.md \
            frontend/frontend_plan/epics/epic-56-plan-hygiene.md \
            backend/backend_plan/stories/story-1-1-x.md plan_sync/reviews/batch-2026-11-16.md \
-           backend/apps/python-api/tests/test_x.py frontend/app/tests/unit/x.test.ts; do
+           backend/apps/python-api/tests/test_x.py frontend/app/tests/unit/x.test.ts \
+           backend/backend_plan/stories/story-9-14-results-page-copy.md; do
     if in_allow "$p" && ! in_deny "$p"; then ok "unattended: $p"; else bad "unattended: $p"; fi
   done
   # The allow-list ALONE must reject these: a widening cannot hide behind DENY_RE.
@@ -398,6 +399,39 @@ if [ "$N_ALLOW" = 1 ] && [ "$N_DENY" = 1 ] && [ -n "$LIVE_ALLOW" ] && [ -n "$LIV
   for p in backend/backend_plan/epics/epic-12-auth-and-payments.md backend/backend_plan/stories/story-9-9-payment-webhook.md \
            frontend/app/tests/e2e/bypass.ts frontend/app/tests/e2e/results.smoke.ts; do   # release-1966 F1
     if in_allow "$p" && in_deny "$p"; then ok "allow-listed, security list stops it: $p"; else bad "allow-listed, security list stops it: $p"; fi
+  done
+  # Logging, monitoring and error-tracker changes decide what leaves the app (redaction, what a
+  # vendor receives): the security list stops them, in any case. It matches anywhere in the path,
+  # with no word boundary, so a look-alike word is stopped too (fail closed).
+  for p in backend/backend_plan/stories/story-9-10-logging-redaction.md backend/backend_plan/stories/story-9-13-pii-redaction.md \
+           backend/backend_plan/stories/story-9-12-monitoring-alerts.md frontend/frontend_plan/stories/story-9-11-Sentry-release-tags.md \
+           frontend/frontend_plan/bugs/bug-9-15-LOGGING-drops-events.md backend/apps/python-api/tests/test_logging.py \
+           frontend/app/tests/unit/sentry.test.ts backend/backend_plan/stories/story-9-16-blogging-page.md; do
+    if in_allow "$p" && in_deny "$p"; then ok "allow-listed, security list stops it (logging, monitoring, error tracker): $p"; else bad "allow-listed, security list stops it (logging, monitoring, error tracker): $p"; fi
+  done
+  # Review round: loggers, logs, monitors, telemetry, observability and error trackers by any of
+  # those names (`sentry` is the one vendor name; a path naming only another vendor stays allowed).
+  for p in frontend/frontend_plan/stories/story-9-17-error-tracker-sampling.md backend/apps/python-api/tests/test_logger.py \
+           backend/backend_plan/stories/story-9-18-structured-logs.md backend/backend_plan/stories/story-9-19-uptime-monitor-alerts.md \
+           frontend/app/tests/unit/telemetry.test.ts backend/backend_plan/stories/story-9-22-observability.md \
+           backend/apps/python-api/tests/logs/test_x.py frontend/frontend_plan/bugs/bug-9-23-errortracking.md; do
+    if in_allow "$p" && in_deny "$p"; then ok "allow-listed, security list stops it (logger, logs, monitor, telemetry, error tracker): $p"; else bad "allow-listed, security list stops it (logger, logs, monitor, telemetry, error tracker): $p"; fi
+  done
+  # Review round 2: error_tracker / error_tracking, OpenTelemetry (`otel` at a word start) and tracing.
+  for p in frontend/frontend_plan/stories/story-9-26-error_tracker-sampling.md backend/apps/python-api/tests/test_error_tracking.py \
+           backend/apps/python-api/tests/test_otel_exporter.py frontend/app/tests/unit/otel.test.ts frontend/app/tests/unit/OTEL-setup.test.ts \
+           frontend/app/tests/unit/opentelemetry-setup.test.ts backend/backend_plan/stories/story-9-27-request-tracing.md \
+           backend/apps/python-api/tests/tracing/test_x.py frontend/app/tests/unit/Tracing.test.ts; do
+    if in_allow "$p" && in_deny "$p"; then ok "allow-listed, security list stops it (error tracker, otel, tracing): $p"; else bad "allow-listed, security list stops it (error tracker, otel, tracing): $p"; fi
+  done
+  # ... and `otel` inside another word is not OpenTelemetry.
+  for p in backend/backend_plan/stories/story-9-28-hotel-search.md frontend/app/tests/unit/hotels.test.ts; do
+    if in_allow "$p" && ! in_deny "$p"; then ok "unattended (otel inside a word): $p"; else bad "unattended (otel inside a word): $p"; fi
+  done
+  # ... while a vendor-only name, a word with `logs` inside it and a toggle stay unattended.
+  for p in backend/backend_plan/bugs/bug-9-21-datadog-events.md frontend/app/tests/unit/catalogs/x.test.ts \
+           frontend/app/tests/unit/dialogs.tsx frontend/app/tests/unit/toggle.test.ts backend/backend_plan/stories/story-9-24-blog-index.md; do
+    if in_allow "$p" && ! in_deny "$p"; then ok "unattended (not a logging word): $p"; else bad "unattended (not a logging word): $p"; fi
   done
 else
   bad "story-58-13: need exactly one ALLOW_RE and one DENY_RE line in $F (got $N_ALLOW and $N_DENY)"
@@ -473,6 +507,26 @@ else bad "branch switch and push in one block (the guard denies the whole call o
 START=$PLUGIN/commands/start.md
 present 'Push in a separate Bash call' "$START"
 present 'the guard hook judges the branch checked out when a call starts' "$START"
+# A new app may have no architecture docs yet: start.md checks which selected docs are tracked,
+# warns per missing doc (a WARNING, never a CONFLICT), and skips the Explore subagent when none exists.
+# A doc on disk but not committed yet is used, with a note; only a doc absent from disk is missing.
+present 'git ls-files --error-unmatch -- "<path>"' "$START"
+present '[ -f "<path>" ]' "$START"
+present '[NOTE]     <path> is not committed yet — used as it is on disk' "$START"
+present 'Only a doc absent from disk is missing' "$START"
+# Only the six docs with a starter get the "Create ... from <DOC>_TEMPLATE.md" line; a domain doc does not.
+present 'only for the six docs that have a starter (ARCHITECTURE, FLOWCHART, DATABASE, API_CONTRACT, SECURITY, LOGGING_CONTRACT)' "$START"
+present 'any other doc (a domain doc) gets the warning without a starter line' "$START"
+present '[WARNING]  plan_sync/<DOC>.md is missing — this story'"'"'s <routes|models|flows|architecture> cannot be checked against it' "$START"
+present 'Architecture pre-check skipped: no architecture doc exists yet' "$START"
+present 'never infer the content of a doc you were not given' "$START"
+# API_TYPES.md is retired (it duplicated the real type file and went stale in the origin project):
+# no command, skill or agent names it, and sync-plan.md reads the actual type files instead.
+n=$(cd "$PLUGIN" && grep -rlF -- 'API_TYPES' commands skills agents | paste -sd' ' -)
+if [ -z "$n" ]; then ok "API_TYPES.md named by no command, skill or agent"; else bad "API_TYPES.md still named in: $n"; fi
+SYNC_PLAN=$PLUGIN/commands/sync-plan.md
+present 'for the actual TypeScript type files' "$SYNC_PLAN"
+present 'The actual TypeScript type files found in Step 1' "$SYNC_PLAN"
 
 # app-template PR #2 (v0.1.6 F3): the review loop did not converge (4 rounds: 10, 6, 10, 9 findings,
 # important 2, 1, 1, 0). ONE stop rule, stated once in the synced merge-gates.md and referenced by the
@@ -536,6 +590,22 @@ present 'a P2 or P3 line then carries `blocking: <reason>` or `non-blocking: <re
 RR=$PLUGIN/commands/release-review.md
 present 'for every medium finding, `blocking: <reason>` or `non-blocking: <reason>`' "$RR"
 present 'severity medium marked `blocking`, or a medium with no mark' "$RR"
+# release_tag.py template mode and --past (save.md Steps 12e and 12g, release-review.md Step 6).
+present 'In a template repository (`template` in `scripts/release/release.config.json`) it runs no `release_bump.py --check`' "$SAVE"
+present 'tags only `<series>-vX.Y.Z` from the template version file, never a component' "$SAVE"
+present '`--tag --past` tags a release that was not tagged when it merged: its merge commit must be on `origin/main`'"'"'s first-parent history' "$SAVE"
+present 'In a template repository the prep PR bumps the template version file and changelog, not the components' "$RR"
+# The review round on release_tag.py (save.md Step 12a, 12b, 12d, 12e, 12g): the template branch of the prep PR, the
+# committed config, origin's repository, --past's review record and its skip of an unmoved component.
+present 'In a template repository there is no `release_bump.py` preview' "$SAVE"
+present '`--title "release: <series>-vX.Y.Z"`' "$SAVE"
+present 'In a template repository there is no `release_bump.py` (its `--apply` refuses a config with `template`)' "$SAVE"
+present 'byte for byte the one committed at the PR head' "$SAVE"
+present 'a template repository must use template mode' "$SAVE"
+present 'every `gh` call names `origin`'"'"'s `<owner>/<repo>`' "$SAVE"
+present 'the review record must be at that merge commit' "$SAVE"
+present 'a component whose version did not move in that release is skipped' "$SAVE"
+absent_in '(`## X.Y.Z (...)`, not Unreleased)' "$SAVE"
 # save.md Step 9: both review tiers on a code PR, never one in place of the other.
 absent_in 'the security-reviewer agent this session spawned (Step 4b) or' "$SAVE"
 present 'on a code PR both are required and neither replaces the other' "$SAVE"
@@ -658,6 +728,22 @@ if [ "$n" = 1 ]; then ok "fix-round scope: stated in exactly one file"; else bad
 present 'a lower class never lowers the level within one PR: the round runs at the highest class the PR has had' "$MG"
 present 'python3 <plugin root>/scripts/review_class.py round --class <class> --last-class <class of the last /code-review> --reviewed <last-reviewed-sha> --head <sha> --base origin/staging' "$MG"
 present '--dependabot-verdict "$S/dependabot.txt" --pr {pr-number} --sha "$SHA"' "$SAVE"
+# Gate review N5 and N6: each round records the HIGHEST class `round` prints (the maximum of every
+# earlier round, by default); a missing in-session record is the first round; a PR comment (anyone can
+# write one) is never an input that lowers the review: its classes go in --floor-class, which only raises.
+HIGHEST_LINE='HIGHEST=$(sed -n '"'"'s/^HIGHEST: \([ABCD]\)$/\1/p'"'"' <<<"$ROUND" | tail -n 1); [ -n "$HIGHEST" ] || HIGHEST=D'
+HIGHEST_REF='The class recorded for the round is `HIGHEST`, the highest class the PR has had, never `RCLASS`'
+for f in "$F" "$SAVE"; do
+  present "$HIGHEST_LINE" "$f"
+  present "$HIGHEST_REF" "$f"
+done
+present 'A missing `reviews` entry for the PR is the first round (`none` and `none`), an unreadable one is passed as it reads (the script then reviews the whole PR at `high`), and `LAST_CLASS` and `LAST_REVIEWED` are never read from a PR comment'
+present '`LAST_CLASS` and `LAST_REVIEWED` come only from this session'"'"'s own record of the rounds it ran on this PR' "$SAVE"
+present 'With no such record in this session they are `none` and `none`: the first round, the whole PR' "$SAVE"
+present 'a class or round number read from a PR comment never lowers the level, narrows the range or resets the round count' "$SAVE"
+present "$ROUND"' --floor-class "$FLOOR_CLASS"' "$SAVE"
+present 'FLOOR_CLASS=D' "$SAVE"
+present 'The class recorded is the `HIGHEST` that `round` prints' "$MG"
 if [ ! -f "$PLUGIN/scripts/review_class.py" ] || grep -nE "turnstile|coupon|presign" "$PLUGIN/scripts/review_class.py" >/dev/null; then bad "review_class.py carries a deny list of its own"; else ok "review_class.py carries no deny list of its own (Phase 2e passes DENY_RE)"; fi
 # Speed: both reviewers start in parallel when the PR opens; the session may start the next PR.
 present 'start the security reviewer and `/code-review` in parallel as soon as the PR is open, while CI runs' "$SAVE"
@@ -756,6 +842,107 @@ P2 x.sh:3 non-blocking: wording only
 - P3 x.sh:9 non-blocking: style
 | 2 | P2 | blocking: a check skipped into a pass | x.sh:3 | Risk | d | f |
 SHAPES
+# Gate review N3: a report with more than one `VERDICT:` line (any case, anywhere), or none, is not a
+# PASS, even when its last line is exactly `VERDICT: PASS`. The parse counts them (VERDICTS) and the
+# acceptance requires exactly 1; the reviewer prompt and save.md say the same.
+# Review round 2: every line holding the word `verdict` (any case, a whole word) counts, so
+# `**VERDICT**: FINDINGS`, `Verdict - FINDINGS` and `VERDICT= FINDINGS` are second verdicts too; the
+# narrower N3 wording (a `VERDICT:` with a colon) must not come back.
+present '   VERDICTS=$(grep -ciE '"'"'(^|[^[:alnum:]_])verdict([^[:alnum:]_]|$)'"'"' "$REPORT" || true)'
+present '`VERDICTS` (the lines that contain the word `verdict`, in any case, as a whole word) is exactly 1'
+present 'The last line is the `VERDICT:` line, and no other line contains the word VERDICT, in any case.'
+present 'a report with more than one line containing the word verdict (any case), or none, is not a PASS' "$SAVE"
+present 'that line replaces the `**Verdict:**` line of the format above, and no other line of the report contains the word verdict' "$PLUGIN/agents/security-reviewer.md"
+absent '   VERDICTS=$(grep -ciE '"'"'VERDICT[[:space:]]*:'"'"' "$REPORT" || true)'
+absent 'no other line contains `VERDICT:`.'
+absent_in 'a report with more than one `VERDICT:` line, or none, is not a PASS' "$SAVE"
+PARSE_V=$(grep -E '^   (LAST|BODY|HIGH|NONE|OPEN|VERDICTS)=' "$F")
+accepts_v() {  # accepts_v <report text>: 0 when the parse, VERDICTS included, accepts the report as PASS
+  printf '%s\n' "$1" > "$TMP/report.txt"
+  REPORT="$TMP/report.txt" bash -c 'eval "$1"; [ "$LAST" = "VERDICT: PASS" ] && [ -z "$HIGH" ] && [ "${NONE:-}" = 1 ] && [ -z "${OPEN:-}" ] && [ "${VERDICTS:-}" = 1 ]' _ "$PARSE_V"
+}
+if accepts_v "$R_CLEAN"; then ok "verdict parse (N3): a clean PASS with one VERDICT line is accepted"; else bad "verdict parse (N3): a clean PASS with one VERDICT line is accepted"; fi
+while IFS= read -r v; do
+  r=$'REVIEWED: a.md\nOPEN FINDINGS: none\n'"$v"$'\nVERDICT: PASS'
+  if accepts_v "$r"; then bad "verdict parse (N3): two VERDICT lines are merge #N?: $v"; else ok "verdict parse (N3): two VERDICT lines are merge #N?: $v"; fi
+done <<'VERDICTS'
+VERDICT: FINDINGS
+VERDICT: PASS
+verdict: findings
+  VERDICT: FINDINGS
+**VERDICT:** FINDINGS
+VERDICT : FINDINGS
+**VERDICT**: FINDINGS
+Verdict - FINDINGS
+VERDICT= FINDINGS
+**Verdict:** PASS
+My verdict stands.
+VERDICTS
+if accepts_v $'REVIEWED: a.md\nOPEN FINDINGS: none\nNo verdicts or verdictive words here.\nVERDICT: PASS'; then ok "verdict parse: a longer word holding verdict is not the word"; else bad "verdict parse: a longer word holding verdict is not the word"; fi
+if accepts_v $'REVIEWED: a.md\nOPEN FINDINGS: none\nAll clear.'; then bad "verdict parse (N3): no VERDICT line is merge #N?"; else ok "verdict parse (N3): no VERDICT line is merge #N?"; fi
+
+# Architecture Decision Records (plan-docs skill): an ADR records a decision in force, its
+# Decision is never rewritten, and a changed decision gets a new ADR that supersedes the old one.
+PLAN_DOCS=$PLUGIN/skills/plan-docs/SKILL.md
+present '## Architecture Decision Records' "$PLAN_DOCS"
+present '"docs/adr/**"' "$PLAN_DOCS"
+present 'An ADR records a decision already in force, never a proposal or a plan' "$PLAN_DOCS"
+present 'An accepted ADR'"'"'s Decision is never rewritten' "$PLAN_DOCS"
+present 'Superseded by NNNN' "$PLAN_DOCS"
+# The parallel-worktree workflow: a reference file beside the ci skill, linked from it in one line.
+WORKTREES=$PLUGIN/skills/ci/WORKTREES.md
+CI_SKILL=$PLUGIN/skills/ci/SKILL.md
+present '${CLAUDE_PLUGIN_ROOT}/skills/ci/WORKTREES.md' "$CI_SKILL"
+if [ -f "$WORKTREES" ]; then
+  present '# Parallel stories in git worktrees' "$WORKTREES"
+  present 'never stash in a worktree' "$WORKTREES"
+  present 'never `--theirs`' "$WORKTREES"
+  present 'a refused `git worktree remove` means work is still in the tree' "$WORKTREES"
+  n=$(grep -nE '(^|[^:[:alnum:]])/(start|save|autoloop|find-next|screenshot)([^[:alnum:]_-]|$)' "$WORKTREES" || true)
+  if [ -z "$n" ]; then ok "WORKTREES.md names every command with its dev-brain: prefix"; else bad "WORKTREES.md bare command: $n"; fi
+else
+  bad "missing skills/ci/WORKTREES.md"
+fi
+
+# Architecture doc starters (arch-docs skill): one starter per plan_sync doc, copied by a project
+# before its first feature story. The generated-block markers are read from the generators
+# themselves, so a renamed marker in a generator fails here until the starter follows it.
+ARCH=$PLUGIN/skills/arch-docs
+for d in ARCHITECTURE FLOWCHART DATABASE API_CONTRACT SECURITY LOGGING_CONTRACT; do
+  if [ -f "$ARCH/${d}_TEMPLATE.md" ]; then ok "arch-docs starter ${d}_TEMPLATE.md exists"; else bad "missing skills/arch-docs/${d}_TEMPLATE.md"; fi
+done
+for pair in "prisma_to_mermaid.py:DATABASE" "openapi_to_table.py:API_CONTRACT"; do
+  gen=$PLUGIN/scripts/docs/${pair%%:*}; starter=$ARCH/${pair#*:}_TEMPLATE.md
+  markers=$(grep -oE '<!-- generated:[a-z]+:(start|end) -->' "$gen" | sort -u)
+  if [ -z "$markers" ]; then bad "no generated-block marker found in ${pair%%:*}"; continue; fi
+  while IFS= read -r m; do
+    if [ -f "$starter" ] && [ "$(grep -cF -- "$m" "$starter")" -eq 1 ]; then ok "$(basename "$starter") has $m once"
+    else bad "$(basename "$starter") lacks $m (or has it twice; from ${pair%%:*})"; fi
+  done <<< "$markers"
+done
+present 'Written by the generator, never by hand.' "$ARCH/DATABASE_TEMPLATE.md"
+present 'Written by the generator, never by hand.' "$ARCH/API_CONTRACT_TEMPLATE.md"
+ARCH_SKILL=$ARCH/SKILL.md
+present 'name: arch-docs' "$ARCH_SKILL"
+present 'exists before the first feature story' "$ARCH_SKILL"
+present 'Generated blocks are never hand-edited' "$ARCH_SKILL"
+present 'no second copy in a component plan folder, and no separate API types doc' "$ARCH_SKILL"
+present '"plan_sync/ARCHITECTURE.md"' "$ARCH_SKILL"
+# start.md's missing-doc warning names the starter to copy.
+present 'Create plan_sync/<DOC>.md before the first feature story, from ${CLAUDE_PLUGIN_ROOT}/skills/arch-docs/<DOC>_TEMPLATE.md.`' "$START"
+# The doc set is a synced core rule, and plan_lint's arch-docs block enforces it (`archDocs`).
+present 'the architecture doc set in `plan_sync/` (ARCHITECTURE, FLOWCHART, DATABASE, API_CONTRACT, SECURITY, LOGGING_CONTRACT) exists before the first feature story' "$CORE"
+present 'plan-lint fails when a listed doc is missing' "$CORE"
+present 'plan-lint enforces the set' "$ARCH_SKILL"
+present 'never overwrite an existing doc' "$ARCH_SKILL"
+present 'if [ -e "plan_sync/$d.md" ] || [ -L "plan_sync/$d.md" ]; then continue; fi' "$ARCH_SKILL"
+present "doc from it needs the user's approval" "$PLUGIN/skills/plan-docs/SKILL.md"
+present 'have the user confirm it is disposable, before reaching for `--force`' "$PLUGIN/skills/ci/WORKTREES.md"
+present '`archDocs`' "$PLUGIN/skills/plan-docs/SKILL.md"
+
+# v0.1.8: the record's HEAD_SHA line format is stated where the record is written (the tagger reads it).
+present 'or as the table row `| HEAD_SHA | <40 hex> |`' "$RR"
+present 'the first `HEAD_SHA` line in the' "$RR"
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

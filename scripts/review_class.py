@@ -12,11 +12,16 @@ or /dev-brain:autopilot may merge unattended (that is the Phase 2e allow-list al
               (<base>...<head>) on the first round, when the class rose above the last
               review's, or when the last reviewed head is not an ancestor of the head (a rebase
               or force-push); otherwise the delta (<reviewed>..<head>), or `none` for a clean
-              merge of the base. The level is the highest class the PR has had; any doubt is the
-              whole PR at `high` with exit 2.
+              merge of the base. The level is the highest class the PR has had: `round` prints it
+              as HIGHEST, the class to record for the round, so the next round's --last-class is
+              the maximum of every earlier round (a list of classes is also read as its maximum);
+              --floor-class (classes read from PR comments, which anyone can write) only raises.
+              Any doubt, an unreadable earlier class included, is the whole PR at `high`
+              (HIGHEST: D) with exit 2.
 
-Inputs (nothing is a list of this script's own; every pattern comes from the project or from
-/dev-brain:autopilot Phase 2e, which passes its ALLOW_RE and DENY_RE as arguments):
+Inputs (no path list of this script's own except MANIFEST_ERE, the dependency file names that can
+only raise a class; every other pattern comes from the project or from /dev-brain:autopilot Phase
+2e, which passes its ALLOW_RE and DENY_RE as arguments):
   --files F        the PR's paths, one per line (stdin when omitted)
   --numstat F      `git -c core.quotePath=false diff --numstat --no-renames <base>...<head>`
   --allow-re ERE   Phase 2e ALLOW_RE (the routine allow-list), matched like `grep -E`
@@ -44,6 +49,10 @@ Per path, the first rule that holds:
      unless a Dependabot AUTO-MERGE OK verdict for this PR and SHA is given (then B)
   D  a case variant of any pattern above (matches it case-insensitively only)
   D  a security word (DENY_RE, case-insensitive)
+  D  a well-known dependency manifest or lockfile name at any depth (MANIFEST_ERE below: package.json,
+     a lockfile, requirements*.txt, constraints*.txt, setup.py, setup.cfg, pyproject.toml,
+     pnpm-workspace.yaml, go.mod, Cargo.toml, Gemfile, composer.json, ...) that no DEPS_ERE
+     lists, unless a Dependabot AUTO-MERGE OK verdict for this PR and SHA is given (then B)
   A  an ALLOW_RE path that is not a test path (plan docs, plan.json, batch records)
   B  a test path (GUARD_TEST_PATH_ERE) inside a component directory; with a Dependabot
      AUTO-MERGE OK verdict for this PR and SHA, every path that is not D
@@ -55,7 +64,9 @@ Dependabot) with 400 or more changed lines in its non-A paths is D, and a class-
 more changed lines in all its paths (tests included) is D; a B or C PR without a numstat is D.
 Dockerfiles and migrations are D only when the project's locked paths or DENY_RE cover them.
 
-Fail closed: an empty or unreadable list, an unreadable guard.conf or LOCKED_RE, an invalid
+Fail closed: an empty or unreadable list, an unreadable guard.conf or one that names no component
+directory (no GUARD_STOP_COMPONENT with a non-empty GUARD_STOP_<name>_DIR: empty, comments only or
+other keys only, so the project configuration is missing), an unreadable LOCKED_RE, an invalid
 ERE, an unparsable numstat, a numstat row git could not count (binary `-`, a rename), a
 numstat whose paths differ from the list, an unreadable Dependabot verdict, or any other error
 prints CLASS: D and exits 2. A decided class exits 0. The last line is always `CLASS: <X>`.
@@ -74,6 +85,14 @@ GUARD_SH = PLUGIN / "hooks" / "lib" / "guard.sh"
 LINE_LIMIT = 400                         # merge-gates.md: "under 400 changed lines outside tests"
 DEFAULT_TEST_ERE = r"(^|/)(tests|__tests__)/|\.(test|spec)\.[A-Za-z]+$"   # guard.sh's default
 RANK = {"A": 0, "B": 1, "C": 2, "D": 3}
+# Gate review N1: well-known dependency manifests and lockfiles, by basename at any depth and in any
+# case. A path here is D (B with a Dependabot AUTO-MERGE OK), like a GUARD_STOP_<name>_DEPS_ERE file,
+# even when the project's own pattern does not list it (a nested package.json, a requirements.txt).
+# It is checked after every rule that already gives D or Dependabot's B, so it can only raise a class.
+MANIFEST_ERE = (r"(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|"
+                r"yarn\.lock|bun\.lockb?|requirements[^/]*\.txt|constraints[^/]*\.txt|setup\.py|setup\.cfg|"
+                r"pyproject\.toml|uv\.lock|poetry\.lock|Pipfile|Pipfile\.lock|go\.mod|go\.sum|Cargo\.toml|"
+                r"Cargo\.lock|Gemfile|Gemfile\.lock|composer\.json|composer\.lock)$")
 SPACE = " \t\v\f\r"
 
 
@@ -120,7 +139,14 @@ def locked_re(path: Path) -> str:
         raise Fail(f"cannot read LOCKED_RE from {path}: {err}")
     # Assignments on non-comment lines only (a `# LOCKED_RE='^never$'` above the real line must not
     # win); more than one distinct value is a doubt, so fail closed.
-    values = {m.group(1) for m in re.finditer(r"^[ \t]*(?:export[ \t]+)?LOCKED_RE='([^']*)'", text, re.M)}
+    # The rule of hooks/lib/guard.sh guard_rule_paths_ere: every line that starts the assignment must
+    # be exactly it, followed only by spaces or a spaced `#` comment (`'...'"x"` or `'...'; LOCKED_RE=`
+    # would change the value in the shell), and the value sits on one line.
+    starts = [line for line in text.split("\n") if re.match(r"[ \t]*(?:export[ \t]+)?LOCKED_RE='", line)]
+    whole = [re.fullmatch(r"[ \t]*(?:export[ \t]+)?LOCKED_RE='([^'\r]*)'(?:[ \t]*|[ \t]+#.*)\r?", line) for line in starts]
+    if not all(whole):
+        raise Fail(f"a LOCKED_RE='...' line in {path} has text after the closing quote or spans lines")
+    values = {m.group(1) for m in whole}
     values.discard("")
     if not values:
         raise Fail(f"no LOCKED_RE='...' assignment on a non-comment line in {path}")
@@ -248,6 +274,12 @@ def classify(args) -> tuple:
     test_ere = conf_get(conf, "GUARD_TEST_PATH_ERE", DEFAULT_TEST_ERE)
     components = [norm_dir(conf_get(conf, f"GUARD_STOP_{c}_DIR")) for c in conf_all(conf, "GUARD_STOP_COMPONENT")]
     components = [c for c in components if c]
+    if not components:
+        # Gate review N2: without a component directory no path can be B or C, and an allow-list doc
+        # would be the only path below D: an empty file (a failed `git show`), comments only or other
+        # keys only is no project configuration, so nothing is class A either.
+        raise Fail(f"{conf_path} names no component directory (GUARD_STOP_COMPONENT with a non-empty "
+                   "GUARD_STOP_<name>_DIR): the project configuration is missing, so every path is class D")
     approval_dirs = [norm_dir(d) for d in conf_get(conf, "GUARD_APPROVAL_DIRS").split()]
     approval_dirs = [d for d in approval_dirs if d]
 
@@ -270,6 +302,7 @@ def classify(args) -> tuple:
     denied = grep(args.deny_re, paths, True, "a security word (Phase 2e DENY_RE)")
     allow = grep(args.allow_re, paths, what="Phase 2e ALLOW_RE")
     tests = grep(test_ere, paths, what="GUARD_TEST_PATH_ERE")
+    manifests = grep(MANIFEST_ERE, paths, True, "the built-in dependency manifest names")
     dep = dependabot_ok(args.dependabot_verdict, args.pr, args.sha) if args.dependabot_verdict else False
     rows = read_numstat(args.numstat) if args.numstat else None
     if rows is not None and set(rows) != set(paths):
@@ -297,6 +330,8 @@ def classify(args) -> tuple:
             per.append(("D", p, "a security word (Phase 2e DENY_RE)"))
         elif dep:
             per.append(("B", p, "Dependabot minor/patch (dependabot_check.py AUTO-MERGE OK for this PR and SHA)"))
+        elif p in manifests:
+            per.append(("D", p, "a dependency file (a well-known manifest or lockfile name, not in a DEPS_ERE)"))
         elif p in allow and p not in tests:
             per.append(("A", p, "a routine allow-list doc (Phase 2e ALLOW_RE)"))
         elif p in tests and in_component(p):
@@ -357,12 +392,31 @@ def merge_only(args) -> tuple:
 LEVEL = {"A": "none", "B": "low", "C": "medium", "D": "high"}
 
 
+def classes(value: str, what: str) -> str:
+    """The highest of a list of classes ("D", "C B", "B,D"), or "none" for exactly `none`.
+    Anything else (empty, a lower-case or unknown letter, `none` beside a class) raises Fail."""
+    words = [w for w in re.split(r"[\s,]+", value or "") if w]
+    if words == ["none"]:
+        return "none"
+    if not words or any(w not in RANK for w in words):
+        raise Fail(f"{what} must be `none` or one or more of A B C D (got {value!r})")
+    return max(words, key=lambda c: RANK[c])
+
+
 def review_round(args) -> tuple:
-    """(level, range, why) of this round's /code-review; raises Fail on any doubt."""
-    if args.cls not in RANK or (args.last_class != "none" and args.last_class not in RANK):
-        raise Fail("--class must be A-D and --last-class A-D or none")
-    if (args.last_class == "none") != (args.reviewed == "none"):
+    """(level, range, why, highest) of this round's /code-review; raises Fail on any doubt.
+
+    `highest` is the class to record for this round: the highest of this head's class, every
+    earlier round's class (--last-class, one recorded value or the list of them) and --floor-class.
+    Recording it makes the next round's --last-class the maximum without the caller computing it."""
+    if args.cls not in RANK:
+        raise Fail("--class must be A-D")
+    last = classes(args.last_class, "--last-class")
+    floor = classes(args.floor_class, "--floor-class")
+    if (last == "none") != (args.reviewed == "none"):
         raise Fail("--last-class none and --reviewed none go together (a first round)")
+    # The floor (classes read from attacker-writable PR comments) only ever raises this head's class.
+    cur = args.cls if floor == "none" else max(args.cls, floor, key=lambda c: RANK[c])
 
     def git(*a):
         return subprocess.run(["git", "-C", args.repo, *a], capture_output=True, text=True)
@@ -372,21 +426,21 @@ def review_round(args) -> tuple:
         raise Fail("the head or the base is not a commit here (fetch them first)")
     head = head.stdout.strip()
     whole = f"{args.base}...{head}"
-    if args.last_class == "none":
-        return LEVEL[args.cls], whole, "first review round: the whole PR"
-    top = max(args.cls, args.last_class, key=lambda c: RANK[c])
-    if RANK[args.cls] > RANK[args.last_class]:
-        return LEVEL[top], whole, f"the class rose from {args.last_class} to {args.cls}: the whole PR at the new level"
+    if last == "none":
+        return LEVEL[cur], whole, "first review round: the whole PR", cur
+    top = max(cur, last, key=lambda c: RANK[c])
+    if RANK[cur] > RANK[last]:
+        return LEVEL[top], whole, f"the class rose from {last} to {cur}: the whole PR at the new level", top
     rv = git("rev-parse", "--verify", "-q", f"{args.reviewed}^{{commit}}")
     if rv.returncode:
-        return LEVEL[top], whole, "the last reviewed head is not here (rewritten history): the whole PR"
+        return LEVEL[top], whole, "the last reviewed head is not here (rewritten history): the whole PR", top
     reviewed = rv.stdout.strip()
     if git("merge-base", "--is-ancestor", reviewed, head).returncode:
-        return LEVEL[top], whole, "the last reviewed head is not an ancestor (a rebase or force-push): the whole PR"
+        return LEVEL[top], whole, "the last reviewed head is not an ancestor (a rebase or force-push): the whole PR", top
     ok, _ = merge_only(argparse.Namespace(repo=args.repo, reviewed=reviewed, head=head, base=args.base))
     if ok:
-        return LEVEL[top], "none", "a clean merge of the base into the reviewed head: no new /code-review"
-    return LEVEL[top], f"{reviewed}..{head}", f"class {args.cls}, not above {args.last_class}: the delta at the PR's highest level"
+        return LEVEL[top], "none", "a clean merge of the base into the reviewed head: no new /code-review", top
+    return LEVEL[top], f"{reviewed}..{head}", f"class {cur}, not above {last}: the delta at the PR's highest level", top
 
 
 def main(argv=None) -> int:
@@ -410,7 +464,11 @@ def main(argv=None) -> int:
     m.add_argument("--repo", default=".")
     r = sub.add_parser("round", help="print the LEVEL and RANGE of this review round's /code-review")
     r.add_argument("--class", dest="cls", required=True, help="this head's class (classify)")
-    r.add_argument("--last-class", required=True, help="the class the last /code-review ran at, or none")
+    r.add_argument("--last-class", required=True,
+                   help="the HIGHEST the last round printed (or every earlier round's class, space- or "
+                        "comma-separated; the highest counts), or none on a first round")
+    r.add_argument("--floor-class", default="none",
+                   help="classes read from untrusted records (PR comments): they only raise this round")
     r.add_argument("--reviewed", required=True, help="the head the last /code-review covered, or none")
     r.add_argument("--head", required=True)
     r.add_argument("--base", required=True, help="for example origin/staging")
@@ -425,15 +483,17 @@ def main(argv=None) -> int:
         return 2
     if args.cmd == "round":
         try:
-            level, rng, why = review_round(args)
+            level, rng, why, highest = review_round(args)
         except Exception as err:  # noqa: BLE001  any doubt: the whole PR at high
             print(f"REASON: error: {err}")
             print("LEVEL: high")
             print(f"RANGE: {args.base}...{args.head}")
+            print("HIGHEST: D")
             return 2
         print(f"REASON: {why}")
         print(f"LEVEL: {level}")
         print(f"RANGE: {rng}")
+        print(f"HIGHEST: {highest}")
         return 0
     if args.cmd == "merge-only":
         try:

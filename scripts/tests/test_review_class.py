@@ -184,6 +184,57 @@ class Classify(unittest.TestCase):
             with self.subTest(p=p):
                 self.expect("B", [p], self.counted([p], 900), extra=self.dependabot(ok))
 
+    # --- gate review N1: a well-known dependency manifest or lockfile at any depth is D even when the
+    # project's GUARD_STOP_<name>_DEPS_ERE does not list it (a nested package.json, a requirements.txt) ---
+    UNLISTED_DEPS = ["frontend/app/packages/ui/package.json", "frontend/app/package-lock.json",
+                     "frontend/app/yarn.lock", "frontend/app/x/pnpm-lock.yaml",
+                     "backend/apps/python-api/requirements.txt", "backend/apps/python-api/requirements-dev.txt",
+                     "backend/apps/python-api/sub/pyproject.toml", "backend/apps/python-api/x/uv.lock",
+                     "backend/apps/python-api/poetry.lock", "backend/apps/python-api/Pipfile",
+                     "backend/apps/python-api/Pipfile.lock", "frontend/app/tools/go.mod", "frontend/app/tools/go.sum",
+                     "frontend/app/native/Cargo.toml", "frontend/app/native/Cargo.lock", "frontend/app/Gemfile",
+                     "frontend/app/a/b/c/Gemfile.lock", "frontend/app/tests/fixtures/package.json",
+                     "frontend/app/sub/Package.JSON", "requirements.txt", "tools/go.mod"]
+
+    def test_unlisted_dependency_manifests_are_d(self):
+        for p in self.UNLISTED_DEPS:
+            with self.subTest(p=p):
+                out = self.expect("D", [p], self.counted([p]))
+                self.assertTrue("dependency" in out, out)
+
+    def test_unlisted_dependency_manifest_among_tests_is_d(self):
+        f = ["frontend/app/tests/a.test.ts", "frontend/app/tests/fixtures/package.json"]
+        self.expect("D", f, self.counted(f))
+
+    def test_unlisted_dependency_manifests_in_an_accepted_dependabot_pr_are_b(self):
+        # The same class a DEPS_ERE file gets with the verdict: never higher, never lower.
+        ok = f"AUTO-MERGE OK for #7 at {'a' * 40}; x\n"
+        for p in ["frontend/app/packages/ui/package.json", "backend/apps/python-api/requirements.txt"]:
+            with self.subTest(p=p):
+                self.expect("B", [p], self.counted([p], 900), extra=self.dependabot(ok))
+
+    def test_more_manifest_names_are_d(self):
+        # Review round 2: Python setup files and constraints, npm-shrinkwrap, bun, the pnpm
+        # workspace and composer.
+        for p in ["backend/apps/python-api/setup.py", "backend/apps/python-api/setup.cfg",
+                  "frontend/app/npm-shrinkwrap.json", "frontend/app/bun.lock", "frontend/app/x/bun.lockb",
+                  "frontend/app/pnpm-workspace.yaml", "backend/apps/python-api/constraints.txt",
+                  "backend/apps/python-api/constraints-dev.txt", "frontend/app/php/composer.json",
+                  "frontend/app/php/composer.lock", "pnpm-workspace.yaml", "setup.py"]:
+            with self.subTest(p=p):
+                out = self.expect("D", [p], self.counted([p]))
+                self.assertTrue("dependency" in out, out)
+        for p in ["backend/apps/python-api/app/setup.py.txt", "backend/apps/python-api/app/constraints.py",
+                  "frontend/app/lib/composer.json.ts", "backend/apps/python-api/app/my_setup.py"]:
+            with self.subTest(p=p):
+                self.expect("C", [p], self.counted([p]))
+
+    def test_names_that_only_contain_a_manifest_name_are_not_dependency_files(self):
+        for p in ["frontend/app/lib/package.json.ts", "frontend/app/lib/mypackage.json",
+                  "backend/apps/python-api/app/requirements.py", "frontend/app/lib/go.model.ts"]:
+            with self.subTest(p=p):
+                self.expect("C", [p], self.counted([p]))
+
     def test_dockerfile_and_migrations_follow_the_project_patterns(self):
         # No new word list: in a component directory they are C unless the project's locked paths
         # or DENY_RE cover them (the fixture covers neither); at the root they fit no class (D).
@@ -213,6 +264,16 @@ class Classify(unittest.TestCase):
         wf = self.locked_core("  LOCKED_RE='^a/'\n  LOCKED_RE='^b/'\n")
         self.expect("D", ["backend/backend_plan/plan.json"], locked=wf, ok=False)
         wf = self.locked_core("  LOCKED_RE='^scripts/ci/'\n  LOCKED_RE='^scripts/ci/'\n")
+        self.expect("A", ["backend/backend_plan/plan.json"], locked=wf)
+
+    def test_text_after_the_closing_quote_of_locked_re_is_d(self):
+        """The same rule as hooks/lib/guard.sh guard_rule_paths_ere: only spaces or a ` #comment` may follow."""
+        for line in ("LOCKED_RE='^a$'\"x\"", "LOCKED_RE='^a$'; LOCKED_RE='^b$'", "LOCKED_RE='^a$'#x",
+                     "LOCKED_RE='^a$' && true", "LOCKED_RE='^a$' \\"):
+            with self.subTest(line=line):
+                wf = self.locked_core(f"          {line}\n")
+                self.expect("D", ["backend/backend_plan/plan.json"], locked=wf, ok=False)
+        wf = self.locked_core("          LOCKED_RE='^scripts/ci/'   # the locked paths\n")
         self.expect("A", ["backend/backend_plan/plan.json"], locked=wf)
 
     def test_app_code_without_numstat_is_d(self):
@@ -294,6 +355,27 @@ class Classify(unittest.TestCase):
 
     def test_missing_guard_conf_is_d(self):
         self.expect("D", ["backend/backend_plan/plan.json"], conf=self.tmp / "none.conf", ok=False)
+
+    def test_unusable_guard_conf_is_d(self):
+        # Gate review N2: a guard.conf that names no component directory (empty, comments only, a failed
+        # `git show` that left an empty file, or only other keys) is no project configuration: every
+        # path is D, even an allow-list doc, with a message that says so.
+        conf = self.tmp / "guard.conf"
+        for text in ["", "\n", "# a comment only\n",
+                     "GUARD_LOCKED_PATHS_ERE='^x/'\nGUARD_TEST_PATH_ERE='(^|/)tests/'\n",
+                     "GUARD_STOP_COMPONENT=frontend\n",
+                     "GUARD_STOP_COMPONENT=frontend\nGUARD_STOP_frontend_DIR=''\n",
+                     "GUARD_STOP_frontend_DIR=frontend/app\n"]:
+            with self.subTest(text=text):
+                conf.write_text(text, encoding="utf-8")
+                out = self.expect("D", ["backend/backend_plan/plan.json"], conf=conf, ok=False)
+                self.assertIn("configuration is missing", out)
+
+    def test_one_component_is_a_usable_guard_conf(self):
+        conf = self.tmp / "guard.conf"
+        conf.write_text("GUARD_STOP_COMPONENT=frontend\nGUARD_STOP_frontend_DIR=frontend/app\n", encoding="utf-8")
+        self.expect("A", ["backend/backend_plan/plan.json"], conf=conf)
+        self.expect("C", ["frontend/app/lib/x.ts"], self.counted(["frontend/app/lib/x.ts"]), conf=conf)
 
     def test_unreadable_locked_re_is_d(self):
         wf = self.tmp / "locked-core.yml"
@@ -533,6 +615,68 @@ class Round(MergeOnly):
     def test_class_a_needs_no_code_review(self):
         rc, level, rng, out = self.round("A", "none", reviewed="none", head=self.reviewed)
         self.assertEqual((rc, level), (0, "none"), out)
+
+    # --- gate review N5 and N6: the level is the maximum of every earlier round's class, by default ---
+    def round_out(self, *extra, head=None):
+        head = head or self.git("rev-parse", "HEAD")
+        p = subprocess.run([sys.executable, "-I", str(TOOL), "round", "--repo", str(self.repo), "--head", head,
+                            "--base", "staging", *extra], capture_output=True, text=True)
+        get = lambda k: (re.findall(rf"^{k}: (\S+)", p.stdout, re.M) or [None])[-1]  # noqa: E731
+        return p.returncode, get("LEVEL"), get("RANGE"), get("HIGHEST"), p.stdout + p.stderr
+
+    def test_round_prints_the_highest_class_to_record(self):
+        head = self.commit("g.txt", "fix\n", "fix")
+        rc, level, rng, top, out = self.round_out("--class", "B", "--last-class", "D", "--reviewed", self.reviewed, head=head)
+        self.assertEqual((rc, level, top), (0, "high", "D"), out)
+        rc, level, rng, top, out = self.round_out("--class", "C", "--last-class", "none", "--reviewed", "none",
+                                                  head=self.reviewed)
+        self.assertEqual((rc, level, top), (0, "medium", "C"), out)
+
+    def test_recording_highest_keeps_the_maximum_across_three_rounds(self):
+        # Round 1 at D, round 2 at B (recorded HIGHEST D), round 3 at C: still high, still the delta.
+        h2 = self.commit("g.txt", "fix\n", "fix 2")
+        rc, level, rng, top2, out = self.round_out("--class", "B", "--last-class", "D", "--reviewed", self.reviewed, head=h2)
+        self.assertEqual((rc, top2), (0, "D"), out)
+        h3 = self.commit("h.txt", "fix\n", "fix 3")
+        rc, level, rng, top3, out = self.round_out("--class", "C", "--last-class", top2, "--reviewed", h2, head=h3)
+        self.assertEqual((rc, level, rng, top3), (0, "high", f"{h2}..{h3}", "D"), out)
+
+    def test_last_class_may_list_every_earlier_round(self):
+        head = self.commit("g.txt", "fix\n", "fix")
+        for earlier in ["D B", "B,D", "B D C", " D "]:
+            with self.subTest(earlier=earlier):
+                rc, level, rng, top, out = self.round_out("--class", "C", "--last-class", earlier,
+                                                          "--reviewed", self.reviewed, head=head)
+                self.assertEqual((rc, level, rng, top), (0, "high", f"{self.reviewed}..{head}", "D"), out)
+
+    def test_unreadable_earlier_class_fails_toward_the_whole_pr_at_high(self):
+        head = self.commit("g.txt", "fix\n", "fix")
+        for earlier in ["", "D X", "none D", "d", ",", "DD", "E"]:
+            with self.subTest(earlier=earlier):
+                rc, level, rng, top, out = self.round_out("--class", "C", "--last-class", earlier,
+                                                          "--reviewed", self.reviewed, head=head)
+                self.assertNotEqual(rc, 0, out)
+                self.assertEqual((level, rng, top), ("high", f"staging...{head}", "D"), out)
+
+    def test_floor_class_only_raises(self):
+        # A class read from a PR comment (attacker-writable) is passed as --floor-class: it can raise the
+        # level and widen the range, never lower either.
+        head = self.commit("g.txt", "fix\n", "fix")
+        rc, level, rng, top, out = self.round_out("--class", "B", "--last-class", "none", "--reviewed", "none",
+                                                  "--floor-class", "D C", head=head)
+        self.assertEqual((rc, level, rng, top), (0, "high", f"staging...{head}", "D"), out)
+        rc, level, rng, top, out = self.round_out("--class", "C", "--last-class", "C", "--reviewed", self.reviewed,
+                                                  "--floor-class", "D", head=head)
+        self.assertEqual((rc, level, rng, top), (0, "high", f"staging...{head}", "D"), out)
+        for floor in ["A", "none", "A B"]:
+            with self.subTest(floor=floor):
+                rc, level, rng, top, out = self.round_out("--class", "D", "--last-class", "D", "--reviewed",
+                                                          self.reviewed, "--floor-class", floor, head=head)
+                self.assertEqual((rc, level, rng, top), (0, "high", f"{self.reviewed}..{head}", "D"), out)
+        rc, level, rng, top, out = self.round_out("--class", "C", "--last-class", "none", "--reviewed", "none",
+                                                  "--floor-class", "Q", head=head)
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual((level, top), ("high", "D"), out)
 
     def test_bad_input_fails_toward_the_whole_pr_at_high(self):
         rc, level, rng, out = self.round("X", "C")

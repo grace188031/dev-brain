@@ -150,6 +150,10 @@ The `severity` cell carries the reviewer's blocking mark with it when there is o
 
 Header fields: PR number and URL, date (UTC), BASE_SHA, HEAD_SHA, `origin/main...origin/staging`, files changed, review
 level (`high`), verifier model, finding count `n`, and the release decision from Step 5.
+`release_tag.py` reads the reviewed head from this header: write it as the list line
+``- HEAD_SHA (origin/staging = PR head): `<40 hex>` `` or as the table row `| HEAD_SHA | <40 hex> |`.
+A re-run adds its version ABOVE the earlier ones and keeps them: the first `HEAD_SHA` line in the
+file is the current one, and it is the one the tagger reads.
 
 The record holds `file:line` references and finding text only. Never paste a secret, token, DSN, email address or other
 personal data from the diff; paraphrase the line instead.
@@ -209,6 +213,8 @@ Next (you):
 1. Read the record. Rule on any UNVERIFIED row.
 2. The record rides in the release-prep PR (`/dev-brain:save` Step 12d, with the version bump), so it is on staging
    before promotion; `/dev-brain:save` Step 12e checks the release head differs from its HEAD_SHA only in release files.
+   In a template repository the prep PR bumps the template version file and changelog, not the components (their
+   version files and `CHANGELOG.md` are ordinary content there), and those two files are its release files.
 3. HOLD: open the fix PR(s) for the `hold` rows, then rerun /dev-brain:release-review <pr>.
    PROMOTE-OK: continue with `/dev-brain:save` Step 12 (prep PR, pre-merge gate, your "merge #<pr>", tags), then open the
    follow-up PR(s) for the `follow-up` rows; each PR body cites `plan_sync/reviews/release-<pr>.md F<id>` (the record

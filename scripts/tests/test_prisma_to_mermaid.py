@@ -260,6 +260,26 @@ class GeneratorBehaviourTest(unittest.TestCase):
         self.assertIn('        string pId FK "nullable"', er)
 
 
+class StarterTest(unittest.TestCase):
+    """The arch-docs skill's DATABASE starter carries markers this generator accepts."""
+
+    STARTER = PLUGIN / "skills" / "arch-docs" / "DATABASE_TEMPLATE.md"
+
+    def test_generator_fills_the_starter_and_keeps_the_rest(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        doc = tmp / "DATABASE.md"
+        starter = self.STARTER.read_text(encoding="utf-8")
+        doc.write_text(starter, encoding="utf-8")
+        self.assertEqual(run("--check", "--doc", str(doc)).returncode, 1)  # empty blocks are stale
+        res = run("--doc", str(doc))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        after = doc.read_text(encoding="utf-8")
+        self.assertIn("erDiagram", between(after, ER_START, ER_END))
+        self.assertEqual(outside(after), outside(starter))
+        self.assertEqual(run("--check", "--doc", str(doc)).returncode, 0)
+
+
 class ConfigTest(unittest.TestCase):
     """--schema and --doc default to generators.schema / generators.databaseDoc of the consumer."""
 

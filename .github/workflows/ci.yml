@@ -35,7 +35,7 @@ jobs:
   python-tools:
     name: Python tools
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,8 +76,11 @@ jobs:
       - name: plan_lint on the fixture consumer (TOTAL 0)
         run: |
           set -uo pipefail
-          OUT=$(python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer)
-          printf '%s\n' "$OUT"
+          # bash -e: a bare `OUT=$(...); RC=$?` exits before RC is read, printing nothing.
+          OUT=$(python3 scripts/plan_lint.py --root scripts/tests/fixtures/consumer) && RC=0 || RC=$?
+          printf '%s\n' "$OUT"  # our own fixture's output
+          # Every block (each plan, arch-docs) prints its own TOTAL line, so the exit code is the verdict.
+          [ "$RC" -eq 0 ] || { echo "::error::plan_lint on the fixture consumer exited $RC"; exit 1; }
           # The summary line is column-aligned ("  TOTAL   ...   0"); any other count fails.
           grep -qE '^[[:space:]]*TOTAL[[:space:]]+0$' <<< "$OUT" || { echo "::error::plan_lint on the fixture consumer is not TOTAL 0"; exit 1; }
 

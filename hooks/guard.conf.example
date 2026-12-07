@@ -24,7 +24,7 @@
 # plugin only when its version changes: `claude plugin update
 # dev-brain@dev-brain --scope project`, then restart the session). [none:
 # CI is RED, the SessionStart hook prints a note]
-DEV_BRAIN_VERSION=0.1.7
+DEV_BRAIN_VERSION=0.1.8
 
 # ── Lesson PRs ──
 # The name a lesson PR on the public dev-brain repository gives this project
@@ -51,7 +51,10 @@ GUARD_DEFAULT_BRANCH=main
 GUARD_INTEGRATION_BRANCH=staging
 # Release tags: the one push allowed from a protected branch; never moved or
 # deleted. ERE on the tag name or refs/tags/<name>. Empty: no tag is a
-# release tag, so nothing is pushed from a protected branch. [empty]
+# release tag, so nothing is pushed from a protected branch. A template
+# repository (release.config.json `template`) adds its own series, for
+# example (frontend|backend|template), and `template-v*` to
+# releaseTagPatterns in plan_sync/board.config.json (the tag ruleset). [empty]
 GUARD_RELEASE_TAG_ERE='^(refs/tags/)?(frontend|backend)-v[0-9A-Za-z._-]*$'
 
 # ── Locked core files ──

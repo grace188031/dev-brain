@@ -15,7 +15,7 @@ guard, command and lesson, enforced by hooks and CI rather than remembered.
 | Hooks | `hooks/` | Eight hook scripts registered by `hooks/hooks.json`: the pre-bash and pre-edit guards (protected branches, GREEN-marker merges, locked files, markers, coverage floors, test deletion, PR size), the stop hook (lint and gates per touched component), session-start context plus the guards-loaded marker, the formatter, the board refresh after a plan edit, compaction context, the notification. Self-tests: `hooks/tests/run-all.sh` (its last line prints the case count). |
 | Commands | `commands/` | 19 workflow commands, invoked as `/dev-brain:<name>`: `save`, `start`, `autoloop`, `autopilot`, `find-next`, `progress`, `sync-plan`, `troubleshoot`, `release-review`, `audit`, `verify`, `test`, `fix`, `research`, `screenshot`, `simplify`, `check-bugs`, `compact-checkpoint`, `promote-lesson`. After a merge, `save` sends each lesson the PR added to the project's `plan_sync/LESSONS.md` to dev-brain (Step 11a: `promote-lesson --from-pr`, at most three per save), asking once per lesson before anything is published; `promote-lesson` refuses a line by shape (`lessons_check.py scan`: the pattern filter, plus gitleaks' default rules when gitleaks 8.19.0 or later is installed) or as a duplicate before it opens the dev-brain lesson PR, adds an unwired draft check under `checks/drafts/` when the lesson is mechanically checkable, and `promote-lesson --sweep` lists what is not yet in dev-brain. The lesson PR is public: with `GUARD_PROJECT_NICKNAME` set in the consumer's committed `.claude/guard.conf`, its origin, commit, title, body and branch name the nickname and the date (plus a story or bug id the lesson line carries), with no repo name, path, line or PR number; without it, the origin names the consumer repo (`owner/name`), the file path and line, the date and the merged PR's number, and the publish confirmation says so. The lesson line itself is published verbatim either way. |
 | Agents | `agents/` | `dev-brain:security-reviewer` (the per-user ownership check is an unconditional P0; the tenant half applies only with a tenant module), `dev-brain:schema-guard` (read-only three-way schema compare), `dev-brain:autopilot-task`. |
-| Skills | `skills/` | Path-scoped rules that load with matching files (`ci`, `tests`, `backend`, `frontend`, `monitoring`, `plan-docs`, `schema`), the plan templates and `plan.schema.json` (`plan-templates`), and the shared `lessons` (one table row per lesson). |
+| Skills | `skills/` | Path-scoped rules that load with matching files (`ci`, `tests`, `backend`, `frontend`, `monitoring`, `plan-docs`, `schema`), the plan templates and `plan.schema.json` (`plan-templates`), the starters for the `plan_sync/` architecture docs (`arch-docs`), and the shared `lessons` (one table row per lesson). |
 | Scripts | `scripts/` | `ci/wait-green.sh` (waits for a PR's required rows, writes the GREEN marker), `ci/sync-brain.sh` (refreshes the consumer files GitHub cannot load from a plugin), `plan_lint.py`, `plan_migrate.py`, `new-app.sh` (the one-script path for a new app from an app template), `update-plugin.sh` (the pin bump: `--prepare` makes the bump PR's changes before it, the default mode makes the local plugin match the merged pin and verifies it, `--check` only reads), `lib/plugin-install.sh` (the pin, install and settings-restore logic those two share), `plan_board.py`, `lessons_check.py` (the lesson loop's shape, secret scan, duplicate, sweep and append checks; `lessons-gitleaks.toml` is its gitleaks config), `docs/prisma_to_mermaid.py`, `docs/openapi_to_table.py`, the release scripts `release/release_bump.py` (computes and writes the next version per component and the CHANGELOG section), `release/release_tag.py` (the fail-closed gates around a promotion and its tags) and `release/dependabot_check.py` (may Claude merge this Dependabot PR), with `release/release_config.py` (their config contract) and `release/release.config.example.json`, all stdlib. |
 | Template | `template/` | What `sync-brain.sh` copies into a consumer: the CI workflows and scripts, `dependabot.yml`, `requirements-ci.txt`, `.semgrepignore`, the always-on rules `merge-gates.md` and `consoles.md`, the fail-closed check `.claude/scripts/brain-guard.sh` and its self-test `.claude/scripts/tests/test-brain-guard.sh`, the GitHub-side setup script `.github/scripts/bootstrap.sh` and its self-test, the shell lint `.github/scripts/lint-shell.sh` and its self-test (Locked Core runs the lint on every pull request over every tracked shell script: a pipe into a quiet `grep` under `pipefail` and a `$(gh api ... || true)` are findings, a deliberate use carries `# lint-shell: ok <reason>` on the same line), the weekly `lessons-sweep.yml` (not a required check; it opens one issue listing the project lessons not yet in dev-brain), the weekly `sync-drift.yml` and its script `.github/scripts/sync-drift.sh` with its self-test (not a required check; it runs the pinned plugin's `sync-brain.sh --check` and is red on drift, so a hand-edited synced file or a pin moved without a sync shows within a week; a failed scheduled run emails the watchers, no issue is opened), and the CLAUDE.md core. Not synced: `template/.claude/settings.example.json`, which a consumer copies by hand into its `.claude/settings.json` once. |
 
@@ -171,13 +171,21 @@ cd <consumer checkout> && bash <dev-brain clone>/scripts/update-plugin.sh --prep
 
 `--prepare` refuses a dev-brain checkout that is dirty, not exactly on its `v<version>` tag, or
 not on `origin/main` (the facts consumer CI checks), and a consumer whose working tree is not
-clean or whose pin does not validate. It then does the hand steps below in the working tree: a
+clean or whose pin does not validate. Every mode first reads `~/.claude/settings.json` and the
+consumer's untracked `.claude/settings.local.json`: a dev-brain `extraKnownMarketplaces` entry
+off the target pin (or a file it cannot read) refuses, naming the file and the fix (below). A
+branch `chore/root/dev-brain-v<version>` that already exists is reused only when its tip, local
+and on origin (read live with `git ls-remote`), is the base commit; one behind the base is
+refused with "delete it", and nothing is ever deleted or forced. It then does the hand steps below in the working tree: a
 branch `chore/root/dev-brain-v<version>` from the integration branch, the one `ref` string in
 `.claude/settings.json` and the `DEV_BRAIN_VERSION` line in `.claude/guard.conf` edited in
 place, the local plugin updated (and `.claude/settings.json` settled against that edit, as in
 "The settings.json rewrite" below), the install record verified, `sync-brain.sh --check` and
 the sync from the release checkout, the synced self-tests and `check-conf.sh` (one PASS or FAIL
-line each; `--full` adds `plan-lint-ci.sh guards`, the whole hook suite), and the "Upgrading
+line each; `--full` adds `plan-lint-ci.sh guards`, the whole hook suite), the sync-brain check
+again after the sync (drift left is a FAIL), the new version's plan lint (`plan_lint.py`, as CI
+runs it; a missing `plan_sync/board.config.json` is a FAIL when a consumer workflow runs
+`plan-lint-ci.sh plans`; the generator checks CI runs are named, not run), and the "Upgrading
 from" notes of every release since the pin, oldest first. It stops before any commit: the
 upgrade notes' hand edits, the review, the commit and PR (`/dev-brain:save` or by hand), your
 review label, the merge and the session restart stay yours. `--dry-run` prints every edit and
@@ -208,10 +216,13 @@ loaded". On the machine that ran `--prepare` this is usually already true. `--ch
 same reads without running `claude` (exit 0 in step, 1 not), and also says whether the dev-brain
 checkout it runs from is a newer release than the pin.
 
-Do not keep a dev-brain `extraKnownMarketplaces` entry in `~/.claude/settings.json`; the
-project's `.claude/settings.json` is the only pin. A user-level copy goes stale at the next bump
-(observed: `claude plugin update` then reported an old version as the latest). The script warns
-when it finds one and never edits that file.
+Do not keep a dev-brain `extraKnownMarketplaces` entry in `~/.claude/settings.json` or in the
+project's `.claude/settings.local.json`; the project's `.claude/settings.json` is the only pin. A
+user-level copy goes stale at the next bump (observed: `claude plugin update` then reported an old
+version as the latest; whether Claude Code reads the key from `settings.local.json` is not
+verified, so it may). Every mode refuses at step 0 while such an entry is off the target pin (one
+at the pin is a WARNING), and prints the fix: remove the entry by hand, then the plugin commands,
+`--check` and a restart. The script never edits those files.
 
 **Rollout order.** Bump the canary app first, and the other apps after the canary's bump PR is
 green. A security release may skip the wait. An app may skip a release and take a later one:
@@ -258,6 +269,26 @@ Claude Code installs a new copy of a plugin only when its version changes, and i
 `plugin.json` `version` first. A pin moved to a later commit with the same version would leave
 every local install on the old code while CI certifies the new one. That is why a pin must be
 a release.
+
+#### Upgrading to v0.1.8 from v0.1.7
+
+- The bump: from a dev-brain clone checked out at `v0.1.8`, run
+  `bash <clone>/scripts/update-plugin.sh --prepare` in this checkout. It refuses at the start
+  when your own `~/.claude/settings.json` or `.claude/settings.local.json` still pins dev-brain:
+  remove the entry it names and run it again.
+- Architecture docs: `plan-lint` now expects six docs in `plan_sync/` (ARCHITECTURE, FLOWCHART,
+  DATABASE, API_CONTRACT, SECURITY, LOGGING_CONTRACT). `--prepare` prints which are missing;
+  copy the starters from `skills/arch-docs/`, or list your own set in `archDocs`. A missing doc
+  fails the next plan PR, not the bump PR.
+- Dependency files: list each component's manifest and lockfile in
+  `GUARD_STOP_<name>_DEPS_ERE`. Well-known names (`package.json`, `requirements*.txt`, ...) are
+  the highest review class anywhere in a PR even when unlisted.
+- A `GUARD_MUST_PASS` rule that reads `@workflow:VAR` needs an uncommented `VAR='...'` line of
+  its own (after optional spaces or `export `), with nothing after the closing quote but a
+  comment.
+- Changes to logging, monitoring, telemetry, OpenTelemetry, tracing or the error tracker are no
+  longer merged unattended.
+- The full list is in CHANGELOG.md, "Upgrading from v0.1.7".
 
 #### Upgrading to v0.1.7 from v0.1.6
 
@@ -348,7 +379,7 @@ bash <dev-brain clone>/scripts/new-app.sh <owner>/<new-app> --template grace1880
 default. The repository is private unless `--public`; on a GitHub Free account a private
 repository cannot have branch protection, rulesets or auto-merge, so step 2 stops there with
 exit 2. A repository name starting with `.` is refused. `--dry-run` prints every command without
-running any write; `--allow-other-marketplace` is described in step 1; `--help` prints the
+running any write; `--allow-other-marketplace` is described in step 1, `--run-init` in step 5; `--help` prints the
 script's header. The script never logs in. Each step is announced with a numbered line, and the
 first failure stops the run (exit 1; exit 2 is a usage error, a missing tool, or a dev-brain
 checkout older than v0.1.6) and prints what is actually done (repository created, clone present,
@@ -377,7 +408,9 @@ commands for the rest from that state:
    `<name>@<that marketplace>` with plain names. Anything else stops the run before step 2. The
    marketplace repository must be the `origin` of the dev-brain clone you run the script from
    (https and ssh URLs compare equal); otherwise a WARNING names both and the run stops, unless
-   `--allow-other-marketplace`.
+   `--allow-other-marketplace`. It also prints the template's version, from a committed
+   `TEMPLATE_VERSION` at the clone's root in the `X.Y.Z` shape `release_tag.py` accepts (otherwise
+   one line says there is none, or that it could not be read as a version, without its content).
 2. Runs THIS dev-brain checkout's `template/.github/scripts/bootstrap.sh --repo <owner>/<new-app>`
    with the clone as the working directory (it reads the clone's `.claude/guard.conf` and
    `plan_sync/board.config.json`), then the same with `--check` (manual steps 1 to 3 below). It
@@ -404,12 +437,23 @@ commands for the rest from that state:
    checkout's version and commit next to the clone's pin, with a WARNING when they differ (the
    check then compares against another template). Drift or a sync-brain error fails the run,
    naming the exit code.
-5. Prints where the clone is and what is left for you.
+5. Only with `--run-init`: runs the template's `scripts/init-app.sh` (it renames things and
+   removes template-only content) once, as `bash scripts/init-app.sh` from the clone's root with
+   stdin from `/dev/null`. It is code from the new repository, so it is opt-in, and it is not run
+   (left for you, with the reason) when it is a symlink, not tracked, or the clone is not clean.
+   A non-zero exit stops the run. Its changes stay uncommitted for you to review and commit.
+6. (5 without `--run-init`) Prints where the clone is, the template's version, and what is left
+   for you. A WARNING when the clone inherited the template's release `template` block (the key in
+   `scripts/release/release.config.json`): `release_tag.py` refuses in an app until it is gone, so
+   remove that key, the series from `GUARD_RELEASE_TAG_ERE` in `.claude/guard.conf` and from
+   `releaseTagPatterns` in `plan_sync/board.config.json`, in a PR. The script never edits them.
 
 What the script leaves for you:
 - Open Claude Code in the clone and trust the folder.
 - Set the repository variables and secrets (step 4 below).
 - Anything step 2's `--check` or step 4's sync check reported.
+- Without `--run-init`, the template's `scripts/init-app.sh` when it has one: read it, then run
+  `bash scripts/init-app.sh` in the clone.
 
 A re-run after a failure never destroys anything: the clone or the repository already exists,
 so it stops at step 0 and prints the commands for the remaining steps, each of which you can run
@@ -631,6 +675,8 @@ skill has frontmatter instead.
 Every change goes through a PR into `main`. `main` is protected with the five CI jobs as required
 checks (see "Protecting main" below). A release is a `v<version>` tag on a `main` commit whose
 `plugin.json` `version` is that version; consumers pin that commit's full SHA, never the tag name.
+
+Design decisions and the rules for recording new ones: [`docs/adr/README.md`](docs/adr/README.md).
 
 ## Protecting main
 

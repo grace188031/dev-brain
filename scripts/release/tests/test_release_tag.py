@@ -45,12 +45,24 @@ FILES = {
         },
     }, indent=2) + "\n",
 }
+# origin is GitHub-shaped (the scripts derive <owner>/<repo> from it); git reaches the bare repo
+# through url.<path>.insteadOf.
+ORIGIN_URL, SLUG = "https://github.com/o/t.git", "o/t"
 STUB = """#!/usr/bin/env python3
 import os, re, sys
 d = os.environ["STUB_DIR"]
 a = sys.argv[1:]
+with open(os.path.join(d, "calls.log"), "a") as log:
+    log.write(" ".join(a) + "\\n")
+if os.path.exists(os.path.join(d, "fail")):
+    sys.exit("stub gh: failing as asked")
 if a[:2] == ["pr", "view"]:
     name = "pr.json"
+elif a[:1] == ["api"] and re.fullmatch(r"repos/[^/]+/[^/]+", a[1]):
+    if not os.path.exists(os.path.join(d, "repo.json")):  # the default: not a template repository
+        sys.stdout.write('{"full_name": "o/t", "is_template": false}')
+        sys.exit(0)
+    name = "repo.json"
 elif a[:1] == ["api"] and a[1].endswith("/rulesets"):
     name = "rulesets.json"
 elif a[:1] == ["api"] and re.search(r"/rulesets/(\\d+)$", a[1]):
@@ -91,7 +103,7 @@ class ReleaseTagTest(unittest.TestCase):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / rel).write_text(text, encoding="utf-8")
         self.git("init", "-q")
-        self.git("remote", "add", "origin", str(self.origin))
+        self.add_origin()
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "init")
         self.git("tag", "-a", "frontend-v0.1.0", "-m", "R1")
@@ -112,6 +124,10 @@ class ReleaseTagTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     # --- helpers ---------------------------------------------------------------
+
+    def add_origin(self) -> None:
+        self.git("remote", "add", "origin", ORIGIN_URL)
+        self.git("config", f"url.{self.origin}.insteadOf", ORIGIN_URL)
 
     def git(self, *args: str) -> str:
         return subprocess.run(["git", *self.G, "-C", str(self.repo), *args], check=True,

@@ -55,7 +55,9 @@ prose_hits() {
     }' "$2"
 }
 H=""
-for f in commands/*.md agents/*.md skills/*/SKILL.md skills/lessons/LESSONS.md skills/plan-templates/*.md template/CLAUDE.core.md template/.claude/rules/*.md; do
+# skills/*/*.md: every markdown file beside a skill (SKILL.md, LESSONS.md, the starters and templates,
+# WORKTREES.md, any file added later), each once.
+for f in commands/*.md agents/*.md skills/*/*.md template/CLAUDE.core.md template/.claude/rules/*.md; do
   [ -f "$f" ] || continue
   h=$(prose_hits "$APP" "$f"); [ -n "$h" ] && H="$H$f: $h"$'\n'
   # A synced rule file or the CLAUDE.md core is not a plugin file: Claude Code does not substitute
