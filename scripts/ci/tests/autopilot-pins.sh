@@ -571,6 +571,17 @@ present 'In a template repository (`template` in `scripts/release/release.config
 present 'tags only `<series>-vX.Y.Z` from the template version file, never a component' "$SAVE"
 present '`--tag --past` tags a release that was not tagged when it merged: its merge commit must be on `origin/main`'"'"'s first-parent history' "$SAVE"
 present 'In a template repository the prep PR bumps the template version file and changelog, not the components' "$RR"
+# The review round on release_tag.py (save.md Step 12a, 12b, 12d, 12e, 12g): the template branch of the prep PR, the
+# committed config, origin's repository, --past's review record and its skip of an unmoved component.
+present 'In a template repository there is no `release_bump.py` preview' "$SAVE"
+present '`--title "release: <series>-vX.Y.Z"`' "$SAVE"
+present 'In a template repository there is no `release_bump.py` (its `--apply` refuses a config with `template`)' "$SAVE"
+present 'byte for byte the one committed at the PR head' "$SAVE"
+present 'a template repository must use template mode' "$SAVE"
+present 'every `gh` call names `origin`'"'"'s `<owner>/<repo>`' "$SAVE"
+present 'the review record must be at that merge commit' "$SAVE"
+present 'a component whose version did not move in that release is skipped' "$SAVE"
+absent_in '(`## X.Y.Z (...)`, not Unreleased)' "$SAVE"
 # save.md Step 9: both review tiers on a code PR, never one in place of the other.
 absent_in 'the security-reviewer agent this session spawned (Step 4b) or' "$SAVE"
 present 'on a code PR both are required and neither replaces the other' "$SAVE"

@@ -127,6 +127,22 @@ class ReleaseBumpTest(unittest.TestCase):
 
     # --- the contract --------------------------------------------------------
 
+    def test_apply_refuses_a_config_with_template(self) -> None:
+        """T9 (review round): a template repository bumps its template version file and changelog by hand."""
+        (self.tmp / "TEMPLATE_VERSION").write_text("0.1.0\n", encoding="utf-8")
+        self.write_config(dict(CONFIG, template={"series": "template", "version_file": "TEMPLATE_VERSION",
+                                                 "changelog": "TEMPLATE_CHANGELOG.md"}))
+        self.commit_all("template config")
+        self.typical()
+        before = self.snapshot()
+        result = self.run_bump("--release-pr", "200", "--apply")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("template", result.stdout + result.stderr)
+        self.assertIn("by hand", result.stdout + result.stderr)
+        self.assertIn("remove the `template` block", result.stdout + result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+
     def test_the_shipped_example_config_is_valid(self) -> None:
         sys.path.insert(0, str(SCRIPT.parent))
         import release_config  # noqa: E402

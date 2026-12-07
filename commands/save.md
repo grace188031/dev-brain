@@ -922,10 +922,13 @@ hooks allow from a protected branch.
   user in chat; the staging smoke is the user's.
 - Preview the versions: `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_bump.py --release-pr 0` (dry run;
   the number only labels the preview).
+- In a template repository there is no `release_bump.py` preview (`template` in `scripts/release/release.config.json`):
+  the next version is the template's own, read from the template version file and the template changelog.
 
 **12b. Open the release PR (Claude).** `gh pr create --base main --head staging --title
 "release: <app>-vX.Y.Z / <app>-vX.Y.Z" --body-file <file>` with the Release-PR checklist
-above. Its number `<N>` is what the CHANGELOG and the tags cite.
+above. Its number `<N>` is what the CHANGELOG and the tags cite. In a template repository the
+title names the template tag only: `--title "release: <series>-vX.Y.Z"`.
 
 **12c. `/dev-brain:release-review <N>` (Claude)** writes `plan_sync/reviews/release-<N>.md` (not committed).
 HOLD stops here until the hold rows are fixed and the review is rerun.
@@ -940,6 +943,9 @@ Nothing else rides in this PR: `release_bump.py` skips a `release-<n>-prep` merg
 it changes nothing but version strings, `CHANGELOG.md` and review records. `/dev-brain:save` Steps 4-9
 as usual (`## Docs updated`: `CHANGELOG.md` and the record). The version files are not on the
 `/dev-brain:autopilot` Phase 2e allow-list, so it is "merge #M?" for the user.
+In a template repository there is no `release_bump.py` (its `--apply` refuses a config with `template`): bump the
+template version file (`X.Y.Z` and one newline) and close the template changelog section (`## X.Y.Z (YYYY-MM-DD)`)
+by hand, and `git add` those two files and the record; nothing else rides in the PR.
 
 **12e. Before asking for the promotion (Claude).** After the prep PR merged, from the main
 checkout (no other staging merge may run until 12f; say so if one is queued):
@@ -947,7 +953,10 @@ checkout (no other staging merge may run until 12f; say so if one is queued):
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_tag.py --release-pr <N> --pre-merge
 ```
 It refuses (exit 2) unless: #<N> is OPEN, main <- staging, and its head is `origin/staging`
-after a fetch; the review record on that head names a `HEAD_SHA` and the head differs from it
+after a fetch (read as `refs/remotes/origin/staging`, never a tag of that name);
+every `gh` call names `origin`'s `<owner>/<repo>`; `scripts/release/release.config.json` in the checkout is byte for byte the one committed at the PR head;
+the API reads the repository as not a GitHub template repository (a template repository must use template mode);
+the review record on that head names a `HEAD_SHA` (a commit, not a tag or branch of that name) and the head differs from it
 only in the version strings of the version files, `CHANGELOG.md` and review records (a
 dependency, script or code line in a version file counts as a change; else rerun
 `/dev-brain:release-review <N>`);
@@ -955,8 +964,9 @@ and `release_bump.py --check` passes on exactly that head, in a throwaway worktr
 `RELEASE_SHA=<sha>` it prints. Then tick the checklist and ask "merge #<N>?".
 In a template repository (`template` in `scripts/release/release.config.json`) it runs no `release_bump.py --check`
 (its components' version files and `CHANGELOG.md` are content its apps inherit): the head may differ from `HEAD_SHA`
-only in the template version file, the template changelog and review records, and the template version must be above
-the newest `<series>-v*` tag on origin with a closed section in the template changelog (`## X.Y.Z (...)`, not Unreleased).
+only in the template version file, the template changelog and this PR's review record, and the template version must be
+above the newest `<series>-v*` tag on origin with a closed section in the template changelog (a `## X.Y.Z (...)` or
+`## <series>-vX.Y.Z` heading outside code fences and comments; not `## Unreleased` or `(unreleased)`).
 
 **12f. Promote (user's word, Claude's hands).** On the user's "merge #<N>":
 `bash ${CLAUDE_PLUGIN_ROOT}/scripts/ci/wait-green.sh <N>`; stop and go back to 12e unless the SHA it prints equals
@@ -968,7 +978,8 @@ python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_tag.py --release-pr <N> --
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_tag.py --release-pr <N> --tag --release-sha <RELEASE_SHA> --push
 ```
 It refuses (exit 2, nothing tagged) unless: #<N> is MERGED, main <- staging, with head
-`RELEASE_SHA`; its merge commit is `origin/main`'s tip after a fetch; an active GitHub tag
+`RELEASE_SHA`; its merge commit is `origin/main`'s tip after a fetch; the checkout's release config is the one
+committed at the merge commit, and the repository mode checks of 12e hold; an active GitHub tag
 ruleset with no bypass actors restricts update, deletion and force push on every app's
 `refs/tags/<app>-v*` (read back through the API; the user creates it, `.claude/rules/merge-gates.md`);
 each app's version files at the merge commit agree; and each tag, named from those files
@@ -982,8 +993,10 @@ itself from the default branch).
 In a template repository it tags only `<series>-vX.Y.Z` from the template version file, never a component, behind a
 ruleset on `refs/tags/<series>-v*`, and refuses unless the API reads the repository as a GitHub template repository.
 `--tag --past` tags a release that was not tagged when it merged: its merge commit must be on `origin/main`'s first-parent history
-(not merely reachable through a side branch), every other gate reads the files at that commit, and a lower version goes
-only between the commits of its neighbouring tags, so tags rise along history; an existing tag is never moved.
+(not merely reachable through a side branch), the review record must be at that merge commit with its `HEAD_SHA`, every
+other gate reads the files at that commit, a component whose version did not move in that release is skipped (tagged or
+not), and a lower version goes only between the commits of its neighbouring tags, so tags rise along history; an
+existing tag is never moved.
 
 **12h. Verify the deploy.**
 - Claude: the post-deploy readiness job (for example `Backend readiness (after deploy)`) on the merge commit is green and the

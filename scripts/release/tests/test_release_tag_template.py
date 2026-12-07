@@ -44,7 +44,7 @@ with open(os.path.join(d, "calls.log"), "a") as log:
     log.write(" ".join(a) + "\\n")
 if a[:2] == ["pr", "view"]:
     name = "pr-" + a[2] + ".json"
-elif a[:2] == ["api", "repos/{owner}/{repo}"]:
+elif a[:1] == ["api"] and re.fullmatch(r"repos/[^/]+/[^/]+", a[1]):
     name = "repo.json"
 elif a[:1] == ["api"] and a[1].endswith("/rulesets"):
     name = "rulesets.json"
@@ -73,6 +73,7 @@ class Fixture(unittest.TestCase):
     ruleset = base.ReleaseTagTest.ruleset
     origin_tags = base.ReleaseTagTest.origin_tags
     tearDown = base.ReleaseTagTest.tearDown
+    add_origin = base.ReleaseTagTest.add_origin
 
     def init(self) -> None:
         I, D = self.INTEGRATION, self.DEFAULT
@@ -90,13 +91,15 @@ class Fixture(unittest.TestCase):
         for rel, text in dict(self.FILES, **{".claude/guard.conf": self.guard_conf()}).items():
             self.write(rel, text)
         self.git("init", "-q")
-        self.git("remote", "add", "origin", str(self.origin))
+        self.add_origin()
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "init")
         self.init_sha = self.git("rev-parse", "HEAD").strip()
         self.git("branch", I)
         self.git("push", "-q", "origin", D, I)
-        (self.stub / "repo.json").write_text(json.dumps({"full_name": "o/t", "is_template": True}), encoding="utf-8")
+        # A template repository when the config has `template`, else not one (component mode reads it too).
+        is_template = "template" in json.loads(self.FILES["scripts/release/release.config.json"])
+        (self.stub / "repo.json").write_text(json.dumps({"full_name": "o/t", "is_template": is_template}), encoding="utf-8")
 
     def write(self, rel: str, text: str) -> None:
         (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -446,12 +449,13 @@ class PastComponentTest(Fixture):
         self.assertIn("first-parent history", result.stdout)
 
     def test_past_keeps_the_changelog_rule(self) -> None:
+        # The drift is inside the release merge itself: its first parent is the old default
+        # branch, so frontend moved in this release (a component that did not move is skipped).
         self.git("checkout", "-q", self.DEFAULT)
-        self.git("merge", "-q", "--no-ff", self.INTEGRATION, "-m",
-                 f"Merge pull request #200 from owner/{self.INTEGRATION}\n\nrelease")
+        self.git("merge", "-q", "--no-ff", "--no-commit", self.INTEGRATION)
         log = (self.repo / "CHANGELOG.md").read_text(encoding="utf-8").replace("release #200", "release #999")
         self.write("CHANGELOG.md", log)
-        self.git("commit", "-q", "-am", "changelog drift")
+        self.git("commit", "-q", "-am", f"Merge pull request #200 from owner/{self.INTEGRATION}\n\nrelease")
         sha = self.git("rev-parse", "HEAD").strip()
         self.move_on()
         self.pr(200, "MERGED", self.head, sha)
@@ -485,9 +489,9 @@ class PlainVersionTest(unittest.TestCase):
             self.assertIsNone(release_tag.plain_version(text), text)
 
     def test_closed_section(self) -> None:
-        ok = ["## 0.2.0 (2026-11-20)", "## 0.2.0", "## 0.2.0 - notes", "## template-v0.2.0 (2026-11-20)",
-              "## Release template-v0.2.0"]
-        bad = ["## Unreleased: 0.2.0", "## Unreleased template-v0.2.0", "## 0.2.0 (unreleased)", "## 0.2.00",
+        ok = ["## 0.2.0 (2026-11-20)", "## 0.2.0", "## 0.2.0 - notes", "## template-v0.2.0 (2026-11-20)"]
+        # the tag name counts only as the heading's first token (review round T5)
+        bad = ["## Release template-v0.2.0", "## Unreleased: 0.2.0", "## Unreleased template-v0.2.0", "## 0.2.0 (unreleased)", "## 0.2.00",
                "## 0.2.0.1", "## template-v0.2.0.1", "## xtemplate-v0.2.0", "### 0.2.0", "## 10.2.0", "# 0.2.0",
                "## 0.2.0-rc1", "## v0.2.0"]
         for line in ok:

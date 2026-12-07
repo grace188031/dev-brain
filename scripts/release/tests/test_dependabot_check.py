@@ -28,12 +28,15 @@ HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "dependabot_check.py"
 LOCK = "api/uv.lock"
 CONFIG_REL = "scripts/release/release.config.json"
+ORIGIN_URL, SLUG = "https://github.com/o/t.git", "o/t"
 # Only the key this script needs: dependabot_check.py reads `dependabot_files` and nothing else.
 CONFIG = {"dependabot_files": ["api/uv.lock", "api/pyproject.toml", "web/pnpm-lock.yaml", "web/package.json"]}
 STUB = """#!/usr/bin/env python3
 import os, re, sys
 d = os.environ["STUB_DIR"]
 a = sys.argv[1:]
+with open(os.path.join(d, "calls.log"), "a") as log:
+    log.write(" ".join(a) + "\\n")
 if a[:2] == ["pr", "view"]:
     name = "pr.json"
 elif a[:1] == ["api"] and re.search(r"/pulls/\\d+/files", " ".join(a)):
@@ -80,7 +83,8 @@ class DependabotCheckTest(unittest.TestCase):
         subprocess.run(["git", *self.G, "init", "-q", "--bare", str(self.origin)], check=True)
         self.repo.mkdir()
         self.git("init", "-q")
-        self.git("remote", "add", "origin", str(self.origin))
+        self.git("remote", "add", "origin", ORIGIN_URL)  # GitHub-shaped; git reaches the bare repo through insteadOf
+        self.git("config", f"url.{self.origin}.insteadOf", ORIGIN_URL)
         self.write(LOCK, 'version = 1\n[[package]]\nname = "fastapi"\nversion = "0.162.0"\n')
         self.write("README.md", "app\n")
         self.write(".claude/guard.conf", f"GUARD_DEFAULT_BRANCH=main\nGUARD_INTEGRATION_BRANCH={I}\n")
@@ -139,6 +143,30 @@ class DependabotCheckTest(unittest.TestCase):
                               capture_output=True, text=True, env=env)
 
     # --- PASS -------------------------------------------------------------------
+
+    def test_every_gh_call_names_origins_repository(self) -> None:
+        """T3 (review round): `upstream` next to origin never answers a gh call."""
+        self.git("remote", "add", "upstream", "https://github.com/up/other.git")
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = [c for c in (self.stub / "calls.log").read_text(encoding="utf-8").splitlines() if c]
+        self.assertTrue(calls)
+        for call in calls:
+            self.assertNotIn("{owner}", call)
+            self.assertNotIn("up/other", call)
+            if call.startswith("pr "):
+                self.assertIn(f"-R {SLUG}", call)
+            else:
+                self.assertIn(f" repos/{SLUG}/pulls/42/", call)
+
+    def test_a_tag_named_like_the_integration_branch_is_not_the_branch(self) -> None:
+        """T1 (review round): a tag `origin/<integration>` on origin never stands in for the branch."""
+        # on origin and in the checkout, on the PR head: through it the commit range would be empty
+        self.git("tag", f"origin/{self.INTEGRATION}", self.head())
+        self.git("push", "-q", "origin", f"refs/tags/origin/{self.INTEGRATION}")
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
     def test_a_genuine_patch_bump_passes(self) -> None:
         result = self.check()

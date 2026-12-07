@@ -25,7 +25,10 @@ Rules (SemVer 2.0; story-58-5 rulings 2026-11-12):
   (0.2.3 -> 0.3.0). An app with no PR since its tag keeps its version and gets no tag.
 - --apply writes every version file of every bumped app (all must equal the tag version
   first) and one CHANGELOG.md section, newest first, citing the release PR and its review
-  record. A section for the same release PR already present makes --apply a no-op.
+  record. A section for the same release PR already present makes --apply a no-op. A config
+  with `template` (a template repository) refuses --apply: the template version file and the
+  template changelog are bumped by hand, and an app created from the template removes the
+  `template` block first.
 - --check (used by /dev-brain:release-review and /dev-brain:save before a promotion) exits 1
   unless every version file and the CHANGELOG already show the computed versions.
 
@@ -53,7 +56,7 @@ import release_config  # noqa: E402  (the consumer's config: find_root, load, un
 MERGE = re.compile(r"^Merge pull request #(\d+) from [^/\s]+/(\S+)$")
 # The release-prep branch /dev-brain:save Step 12d names (the plugin's convention).
 PREP = re.compile(r"(?:^|/)release-\d+-prep$")
-VERSION = re.compile(r"\d+\.\d+\.\d+")
+VERSION = re.compile(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}")  # ASCII digits, 1-9 per part
 ORDER = {"patch": 0, "minor": 1, "major": 2}
 TYPE_ORDER = ["feat", "fix"]
 
@@ -220,7 +223,7 @@ class Release:
         return f"## {tags} ({date}, release #{self.pr})"
 
     def section(self, date: str) -> str:
-        record = self.config["review_record"].format(pr=self.pr)
+        record = release_config.record_path(self.config, self.pr)
         lines = [self.heading(date), "", f"Review: {record}", ""]
         for name in self.bumped():
             lines += [f"### {name}-v{self.plan[name]['next']}", ""]
@@ -263,6 +266,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if outside:  # the consumer edits its config, never the plugin's script
         print(f"release_bump: config path(s) outside the repo, under .git, symlinked or untracked: {', '.join(outside)}")
+        return 2
+    if args.apply and "template" in config:
+        print("release_bump: REFUSED (nothing written): release.config.json has `template`. A template repository "
+              "bumps its template version file and closes its template changelog section by hand (release_tag.py "
+              "tags <series>-vX.Y.Z); an app created from the template must remove the `template` block first.")
         return 2
     try:
         rel = Release(repo, config, args.release_pr, args.first_release)

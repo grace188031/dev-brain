@@ -18,7 +18,8 @@ scripts/release/release.config.example.json; keys starting with `_` are comments
                     "CHANGELOG.md". One section per release, newest first; may not exist yet.
   review_record     REQUIRED for release_bump/release_tag. The release review record, with
                     `{pr}` where the release PR number goes, for example
-                    "plan_sync/reviews/release-{pr}.md" (what /dev-brain:release-review writes).
+                    "plan_sync/reviews/release-{pr}.md" (what /dev-brain:release-review writes);
+                    relative, no `..`, not under .git.
   components        REQUIRED for release_bump/release_tag. An object {name: component}; the name
                     is the tag series (`<name>-vX.Y.Z`, matching GUARD_RELEASE_TAG_ERE) and the
                     `<component>` of branch names. Each component has:
@@ -45,10 +46,12 @@ scripts/release/release.config.example.json; keys starting with `_` are comments
                     most one trailing newline (anything else is no version). Tracked by git; not
                     a component version file.
     changelog       the template's own changelog, for example "TEMPLATE_CHANGELOG.md"; may not
-                    exist yet; not the `changelog` above. A release's section is a `## ` heading
-                    that starts `## X.Y.Z` (then a space, `(` or the line end) or names
-                    `<series>-vX.Y.Z`; one that says Unreleased does not count. No `release #N`
-                    is needed: the release PR's merge commit binds the tag to the release.
+                    exist yet; not the `changelog` above nor a component version file. A
+                    release's section is a `## ` heading whose first token is `X.Y.Z` or
+                    `<series>-vX.Y.Z`, optionally in brackets (then a space, `(` or the line
+                    end), outside code fences and HTML comments, plain ASCII; `## Unreleased...`
+                    or `## X.Y.Z (unreleased)` does not count. No `release #N` is needed: the
+                    release PR's merge commit binds the tag to the release.
   dependabot_files  REQUIRED for dependabot_check. The repo-relative manifests and lockfiles a
                     Dependabot PR may change and still be merged by Claude, for example
                     ["apps/web/package.json", "apps/web/pnpm-lock.yaml"]. Any other path is a
@@ -84,6 +87,10 @@ KINDS = ("json", "pyproject", "dunder", "uvlock")
 EXAMPLE = "the dev-brain plugin's scripts/release/release.config.example.json"
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SAFE_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+# <owner>/<name> of a GitHub repository: the plugin's scripts/lib/plugin-install.sh
+# PI_SLUG_STRICT_RE, and origin_slug below accepts the URL forms its origin_slug does.
+SLUG_STRICT = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*")
+GITHUB_PREFIXES = ("https://github.com/", "ssh://github.com/", "git@github.com:")
 
 
 TEMPLATE_KEYS = ("series", "version_file", "changelog")
@@ -203,14 +210,28 @@ def _template(where: Path, raw: dict) -> None:
     if tpl["version_file"] in own or tpl["version_file"] in (raw["changelog"], tpl["changelog"]):
         raise ConfigError(f"{where}: `template.version_file` {tpl['version_file']!r} must be a file of its own, "
                           "not a component version file or a changelog")
+    if tpl["changelog"] in own:
+        raise ConfigError(f"{where}: `template.changelog` {tpl['changelog']!r} must be a file of its own, "
+                          "not a component version file")
+
+
+def record_path(config: dict, pr: int) -> str:
+    """The review record of release PR `pr`: `review_record` with `{pr}` replaced (never
+    str.format: any other brace in the path is literal)."""
+    return config["review_record"].replace("{pr}", str(int(pr)))
 
 
 def unsafe_paths(root: Path, config: dict) -> list:
     """The changelog and version-file paths that escape the root, sit under .git, are symlinks,
     or (version files only) are not tracked by git. The config is data: a path in it never
     reaches outside the consumer's checkout. With `template`, its version file and changelog
-    are checked the same way (the version file tracked, the changelog may be new)."""
+    are checked the same way (the version file tracked, the changelog may be new). The
+    `review_record` pattern itself (the value, `{pr}` and all) must be relative, without `..`,
+    and not under .git."""
     root = Path(root).resolve()
+    record = config["review_record"]
+    bad_record = [record] if (Path(record).is_absolute() or ".." in Path(record).parts
+                              or Path(record).parts[:1] == (".git",)) else []
     paths = [config["changelog"]] + [f["path"] for c in config["components"].values() for f in c["files"]]
     may_be_new = {0}  # the changelog
     if isinstance(config.get("template"), dict):
@@ -234,7 +255,45 @@ def unsafe_paths(root: Path, config: dict) -> list:
         raise ConfigError(f"git ls-files failed in {root}: {tracked.stderr.strip()}")
     known = set(tracked.stdout.split("\0"))
     out += [p for i, p in enumerate(paths) if i not in may_be_new and p not in known and p not in out]  # a changelog may be new
-    return out
+    return bad_record + out
+
+
+def strip_userinfo(url: str) -> str:
+    """The URL without the userinfo of a scheme://user:secret@host/path form (cut at the
+    authority's LAST `@`; an `@` in the path stays): plugin-install.sh's strip_userinfo."""
+    if "://" not in url:
+        return url
+    scheme, rest = url.split("://", 1)
+    auth, sep, path = rest.partition("/")
+    return f"{scheme}://{auth.rsplit('@', 1)[-1]}{sep}{path}"
+
+
+def origin_slug(url: str) -> Optional[str]:
+    """<owner>/<name> (lower case) of a GitHub https, ssh or scp-like (git@github.com:) URL, or
+    None: plugin-install.sh's origin_slug. The URL itself is never printed."""
+    u = strip_userinfo(url)
+    u = u[:-1] if u.endswith("/") else u
+    u = u[:-4] if u.endswith(".git") else u
+    for prefix in GITHUB_PREFIXES:
+        if u.startswith(prefix):
+            u = u[len(prefix):]
+            return u.lower() if SLUG_STRICT.fullmatch(u) else None
+    return None
+
+
+def origin_repo(root: Path) -> str:
+    """<owner>/<name> of the checkout's `origin` remote (remote.origin.url as configured), which
+    every gh call of the release scripts names explicitly: gh never picks another remote."""
+    try:
+        run = subprocess.run(["git", "-C", str(root), "config", "--get", "remote.origin.url"],
+                             capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ConfigError(f"cannot run git to read origin's URL ({type(exc).__name__})") from exc
+    slug = origin_slug(run.stdout.rstrip("\n")) if run.returncode == 0 else None
+    if not slug:
+        raise ConfigError(f"{root}: origin is missing or not a GitHub https, ssh or git@github.com: URL "
+                          "(the URL is not printed); the release scripts name origin's <owner>/<repo> in every gh call")
+    return slug
 
 
 def guard_values(root: Path, key: str) -> list:

@@ -86,9 +86,12 @@ def run(repo: Path, *args: str) -> str:
     return proc.stdout
 
 
-def check(repo: Path, pr: int, expect: str | None, allowed: set[str], integration: str) -> str:
+def check(repo: Path, slug: str, pr: int, expect: str | None, allowed: set[str], integration: str) -> str:
+    """`slug` is origin's <owner>/<repo>: every gh call names it (gh never picks another remote)."""
+    tracking = f"refs/remotes/origin/{integration}"  # full name: a tag `origin/<branch>` never stands in
     try:
-        view = json.loads(run(repo, "gh", "pr", "view", str(pr), "--json", "state,author,baseRefName,headRefOid,changedFiles"))
+        view = json.loads(run(repo, "gh", "pr", "view", str(pr), "--json", "state,author,baseRefName,headRefOid,changedFiles",
+                              "-R", slug))
     except ValueError as err:
         raise Refused("gh pr view did not return JSON") from err
     if view.get("state") != "OPEN":
@@ -104,10 +107,10 @@ def check(repo: Path, pr: int, expect: str | None, allowed: set[str], integratio
     if expect and head != expect:
         raise Refused(f"the PR head {head[:8]} is not the expected {expect[:8]} (a push after the check)")
 
-    listing = run(repo, "gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{pr}/files?per_page=100",
+    listing = run(repo, "gh", "api", "--paginate", f"repos/{slug}/pulls/{pr}/files?per_page=100",
                   "--jq", ".[] | .filename, (.previous_filename // empty)").splitlines()
     files = [f for f in listing if f]
-    names = run(repo, "gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{pr}/files?per_page=100",
+    names = run(repo, "gh", "api", "--paginate", f"repos/{slug}/pulls/{pr}/files?per_page=100",
                 "--jq", ".[] | .filename").splitlines()
     if not files or len([n for n in names if n]) != view.get("changedFiles"):
         raise Refused(f"the file list is empty or its count differs from changedFiles ({view.get('changedFiles')})")
@@ -116,7 +119,7 @@ def check(repo: Path, pr: int, expect: str | None, allowed: set[str], integratio
         raise Refused(f"#{pr} changes files outside the manifests and lockfiles: {', '.join(other[:8])}")
 
     commits = []
-    for line in run(repo, "gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/pulls/{pr}/commits?per_page=100",
+    for line in run(repo, "gh", "api", "--paginate", f"repos/{slug}/pulls/{pr}/commits?per_page=100",
                     "--jq", ".[]").splitlines():
         if line.strip():
             try:
@@ -126,10 +129,10 @@ def check(repo: Path, pr: int, expect: str | None, allowed: set[str], integratio
     if not commits or commits[-1].get("sha") != head:
         raise Refused("the commit list is empty or does not end at the PR head")
 
-    run(repo, "git", "fetch", "-q", "origin", integration, f"pull/{pr}/head")
+    run(repo, "git", "fetch", "-q", "origin", f"+refs/heads/{integration}:{tracking}", f"refs/pull/{pr}/head")
     if len(commits) >= MAX_API_COMMITS:
         raise Refused(f"{len(commits)} commits: the API list may be truncated at {MAX_API_COMMITS}")
-    local = set(run(repo, "git", "rev-list", f"origin/{integration}..{head}").split())
+    local = set(run(repo, "git", "rev-list", f"{tracking}..{head}").split())
     listed = {str(c.get("sha", "")) for c in commits}
     if local != listed:
         raise Refused(f"the API commit list ({len(listed)}) does not match the commits git finds "
@@ -138,6 +141,8 @@ def check(repo: Path, pr: int, expect: str | None, allowed: set[str], integratio
     for c in commits:
         sha = str(c.get("sha", ""))
         parents = [str(p.get("sha", "")) for p in c.get("parents") or []]
+        if not all(re.fullmatch(r"[0-9a-f]{40}", p) for p in parents):
+            raise Refused(f"{sha[:8]}: the API names a parent that is not a 40-hex commit id")
         if len(parents) == 1:
             meta = c.get("commit") or {}
             sig = meta.get("verification") or {}
@@ -154,7 +159,7 @@ def check(repo: Path, pr: int, expect: str | None, allowed: set[str], integratio
             tree = run(repo, "git", "rev-parse", f"{sha}^{{tree}}").strip()
             if merged != tree:
                 raise Refused(f"{sha[:8]} is not a clean merge (its tree differs from a plain merge of its parents)")
-            on_integration = subprocess.run(["git", "merge-base", "--is-ancestor", parents[1], f"origin/{integration}"],
+            on_integration = subprocess.run(["git", "merge-base", "--is-ancestor", parents[1], tracking],
                                             cwd=repo, capture_output=True).returncode == 0
             if not on_integration:
                 raise Refused(f"{sha[:8]} merges in {parents[1][:8]}, which is not on origin/{integration}")
@@ -184,13 +189,14 @@ def main(argv: list[str] | None = None) -> int:
         repo = release_config.resolve_root(args.root)
         allowed = set(release_config.load(repo, args.config, need=("dependabot",))["dependabot_files"])
         integration = release_config.branches(repo)[0]
+        slug = release_config.origin_repo(repo)
     except release_config.ConfigError as err:
         print(f"dependabot_check: {err} (merge #{args.pr}? for the user)", file=sys.stderr)
         return 2
     try:
         if args.expect_sha and not re.fullmatch(r"[0-9a-f]{40}", args.expect_sha):
             raise Refused("--expect-sha must be a 40-hex SHA")
-        head = check(repo, args.pr, args.expect_sha, allowed, integration)
+        head = check(repo, slug, args.pr, args.expect_sha, allowed, integration)
     except Refused as err:
         print(f"REFUSED (merge #{args.pr}? for the user): {err}")
         return 2
