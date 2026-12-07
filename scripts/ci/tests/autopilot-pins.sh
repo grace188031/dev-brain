@@ -42,7 +42,7 @@ ALLOW_LINE=$(cat <<'PIN'
 PIN
 )
 DENY_LINE=$(cat <<'PIN'
-DENY_RE='auth|login|sign-?in|jwt|token|secret|passw|credential|api-?key|payment|checkout|stripe|webhook|coupon|refund|claim|presign|plt_|upload|account|layout\.tsx|middleware|protected-routes|settings|config|database-url|(^|/)(main|db|dependencies)\.py$|cors|csp|turnstile|admin|tenant|redact|logging|monitoring|sentry|(^|/)e2e/|security|consent|claude\.md|(^|/)\.|\.\.'
+DENY_RE='auth|login|sign-?in|jwt|token|secret|passw|credential|api-?key|payment|checkout|stripe|webhook|coupon|refund|claim|presign|plt_|upload|account|layout\.tsx|middleware|protected-routes|settings|config|database-url|(^|/)(main|db|dependencies)\.py$|cors|csp|turnstile|admin|tenant|redact|logger|logging|(^|[-_./])logs?([-_./]|$)|monitor|telemetry|observab|error-?track|sentry|(^|/)e2e/|security|consent|claude\.md|(^|/)\.|\.\.'
 PIN
 )
 # What the template must produce for a two-component consumer (the old literal allow-list).
@@ -408,6 +408,19 @@ if [ "$N_ALLOW" = 1 ] && [ "$N_DENY" = 1 ] && [ -n "$LIVE_ALLOW" ] && [ -n "$LIV
            frontend/frontend_plan/bugs/bug-9-15-LOGGING-drops-events.md backend/apps/python-api/tests/test_logging.py \
            frontend/app/tests/unit/sentry.test.ts backend/backend_plan/stories/story-9-16-blogging-page.md; do
     if in_allow "$p" && in_deny "$p"; then ok "allow-listed, security list stops it (logging, monitoring, error tracker): $p"; else bad "allow-listed, security list stops it (logging, monitoring, error tracker): $p"; fi
+  done
+  # Review round: loggers, logs, monitors, telemetry, observability and error trackers by any of
+  # those names (no vendor list: a path naming only a vendor stays allowed).
+  for p in frontend/frontend_plan/stories/story-9-17-error-tracker-sampling.md backend/apps/python-api/tests/test_logger.py \
+           backend/backend_plan/stories/story-9-18-structured-logs.md backend/backend_plan/stories/story-9-19-uptime-monitor-alerts.md \
+           frontend/app/tests/unit/telemetry.test.ts backend/backend_plan/stories/story-9-22-observability.md \
+           backend/apps/python-api/tests/logs/test_x.py frontend/frontend_plan/bugs/bug-9-23-errortracking.md; do
+    if in_allow "$p" && in_deny "$p"; then ok "allow-listed, security list stops it (logger, logs, monitor, telemetry, error tracker): $p"; else bad "allow-listed, security list stops it (logger, logs, monitor, telemetry, error tracker): $p"; fi
+  done
+  # ... while a vendor-only name, a word with `logs` inside it and a toggle stay unattended.
+  for p in backend/backend_plan/bugs/bug-9-21-datadog-events.md frontend/app/tests/unit/catalogs/x.test.ts \
+           frontend/app/tests/unit/dialogs.tsx frontend/app/tests/unit/toggle.test.ts backend/backend_plan/stories/story-9-24-blog-index.md; do
+    if in_allow "$p" && ! in_deny "$p"; then ok "unattended (not a logging word): $p"; else bad "unattended (not a logging word): $p"; fi
   done
 else
   bad "story-58-13: need exactly one ALLOW_RE and one DENY_RE line in $F (got $N_ALLOW and $N_DENY)"
