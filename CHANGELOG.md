@@ -64,8 +64,15 @@ Plan templates and docs:
   a new app (`template/`, `hooks/guard.conf.example`, `skills/plan-templates/` and the
   `skills/arch-docs/` starters) against one list of origin words.
 - `release_tag.py` (usage and `--help`), `/dev-brain:save` Step 12g and
-  `/dev-brain:release-review` state that `--release-sha` is the release PR's final head commit
-  (`headRefOid`), not the merge commit and not the review record's `HEAD_SHA`.
+  `/dev-brain:release-review` say what `--release-sha` is. For a normal `--tag` it is exactly
+  the `RELEASE_SHA` that `--pre-merge` printed; the tagger's only link to what `--pre-merge`
+  checked is that the merged PR's `headRefOid` equals it, so when the tagger refuses because the
+  merged head differs, the agent stops and asks the user and never re-reads the head to make it
+  pass. Only `--tag --past` (a release never pre-merge checked) reads it from the merged PR's
+  `headRefOid`. It is never the merge commit and never the review record's `HEAD_SHA`. The
+  usage text now says which mode reads the record: `--pre-merge` (the head may differ from its
+  `HEAD_SHA` only in release files) and `--tag --past` (its `HEAD_SHA` must be an ancestor of
+  the merge commit); a plain `--tag` does not read it. No code change.
 
 Upgrading from v0.1.8, in the pin-bump PR:
 

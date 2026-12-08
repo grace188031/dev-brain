@@ -943,9 +943,15 @@ present '`archDocs`' "$PLUGIN/skills/plan-docs/SKILL.md"
 # v0.1.8: the record's HEAD_SHA line format is stated where the record is written (the tagger reads it).
 present 'or as the table row `| HEAD_SHA | <40 hex> |`' "$RR"
 present 'the first `HEAD_SHA` line in the' "$RR"
-# v0.1.9: --release-sha is the PR's headRefOid, never the merge commit or the record's HEAD_SHA.
+# v0.1.9: --release-sha is the RELEASE_SHA --pre-merge printed (headRefOid only under --past), never
+# the merge commit or the record's HEAD_SHA, and never re-read after the merge to make the tagger pass.
 present 'This `HEAD_SHA` is not the value of `release_tag.py --tag --release-sha`' "$RR"
-present '`--release-sha` is always the release PR'"'"'s final head commit, its `headRefOid`' "$PLUGIN/commands/save.md"
+present 'never re-read the head to make it pass' "$RR"
+present 'For a normal `--tag`, `--release-sha` is exactly the `RELEASE_SHA` that `--pre-merge` printed' "$PLUGIN/commands/save.md"
+present 'go back to the user: never read the head again (`gh pr view <N> --json headRefOid`) to make it pass' "$PLUGIN/commands/save.md"
+present 'Only for `--tag --past`' "$PLUGIN/commands/save.md"
+absent_in '`--release-sha` is always the release PR' "$PLUGIN/commands/save.md"
+absent_in 'the tagger refuses any value other than `headRefOid`' "$PLUGIN/commands/save.md"
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
