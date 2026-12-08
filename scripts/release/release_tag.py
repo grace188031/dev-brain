@@ -65,6 +65,10 @@ TEMPLATE MODE (the config has `template`; release_config.py): a GitHub template 
 Usage (from the consumer's main checkout):
     python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_tag.py --release-pr <N> --pre-merge
     python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_tag.py --release-pr <N> --tag --release-sha <SHA> [--past] [--push]
+<SHA> is the release PR's final head commit, `headRefOid` (`gh pr view <N> --json headRefOid`; the
+RELEASE_SHA --pre-merge printed): not the merge commit, and not the review record's HEAD_SHA (the
+record's HEAD_SHA can be an earlier head, before the version and CHANGELOG commits; the tagger only requires it to be an ancestor
+of the merge commit, while --release-sha must equal headRefOid).
 """
 
 from __future__ import annotations
@@ -714,7 +718,9 @@ def _main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pre-merge", action="store_true")
     mode.add_argument("--tag", action="store_true")
-    parser.add_argument("--release-sha", help="--tag: the RELEASE_SHA --pre-merge printed")
+    parser.add_argument("--release-sha", help="--tag: the RELEASE_SHA --pre-merge printed, which is the release PR's "
+                        "final head commit (gh pr view <N> --json headRefOid); not the merge commit and not the "
+                        "review record's HEAD_SHA")
     parser.add_argument("--push", action="store_true", help="--tag: create and push the tags (default: dry run)")
     parser.add_argument("--past", action="store_true",
                         help="--tag: the merge commit may be an older commit on the default branch's first-parent history")

@@ -999,6 +999,9 @@ patch release. A GitHub Release is optional: `gh release create <tag> --verify-t
 itself from the default branch).
 In a template repository it tags only `<series>-vX.Y.Z` from the template version file, never a component, behind a
 ruleset on `refs/tags/<series>-v*`, and refuses unless the API reads the repository as a GitHub template repository.
+`--release-sha` is always the release PR's final head commit, its `headRefOid` (`gh pr view <N> --json headRefOid`,
+the `RELEASE_SHA` 12e printed): not the merge commit, and not the review record's `HEAD_SHA` (which can be an earlier
+head; the tagger refuses any value other than `headRefOid`).
 `--tag --past` tags a release that was not tagged when it merged: its merge commit must be on `origin/main`'s first-parent history
 (not merely reachable through a side branch), the review record must be at that merge commit with its `HEAD_SHA` (a
 commit that is an ancestor of the merge commit), the release config is the one committed at `origin/main`'s tip today, every

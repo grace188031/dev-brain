@@ -943,6 +943,9 @@ present '`archDocs`' "$PLUGIN/skills/plan-docs/SKILL.md"
 # v0.1.8: the record's HEAD_SHA line format is stated where the record is written (the tagger reads it).
 present 'or as the table row `| HEAD_SHA | <40 hex> |`' "$RR"
 present 'the first `HEAD_SHA` line in the' "$RR"
+# v0.1.9: --release-sha is the PR's headRefOid, never the merge commit or the record's HEAD_SHA.
+present 'This `HEAD_SHA` is not the value of `release_tag.py --tag --release-sha`' "$RR"
+present '`--release-sha` is always the release PR'"'"'s final head commit, its `headRefOid`' "$PLUGIN/commands/save.md"
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
