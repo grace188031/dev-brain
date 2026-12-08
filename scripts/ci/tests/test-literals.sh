@@ -312,7 +312,7 @@ report "$H" "check 9 reads the arch-docs starters" "check 9 found no arch-docs s
 # `continue-on-error`, a second job, `|| true`), a digest cannot. The checks after it say
 # what the file must keep, and why.
 LG=.github/workflows/lesson-gate.yml
-LG_SHA256=ca5a178d8aeb60dd6f936ce9a8f772fc4118a446ea4823ed4d981a67dbc93435
+LG_SHA256=d921bf608653ca4be092531f4099c15a4d567c7f12c7dc4a9c16cf98f5f8d06e
 if [ ! -f "$LG" ]; then
   bad "the Lesson gate workflow exists" "missing: $LG"
 else

@@ -8,6 +8,14 @@ the PR is checked out or executed) and passes rev-parsed commit SHAs. The script
 reads them with `git -C <repo>` plumbing (argument lists, no shell, a fixed
 environment, a timeout); the open-PR list is the only other input.
 
+What a pass means (the workflow's header comment has the whole threat model): the
+judge's code always comes from main, but GitHub matches the required check "Lesson
+gate" by name, so until the live experiment proves otherwise this is a control
+against mistakes and against people without write access, not against a malicious
+writer. main and the apps are protected by the batch check and the human batch
+review before a release, which do not depend on check names. staging is public:
+a row that lands there is published, and RETRACT does not unpublish history.
+
   lesson_gate.py --repo PATH --head SHA --staging SHA --main SHA
                  [--open-prs-json PRS.json --pr-number N] [--rows-out ROWS.txt]
 

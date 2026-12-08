@@ -1,23 +1,52 @@
 name: Lesson gate
 
-# The Lesson gate (docs/adr/0007-lesson-gate-and-staging.md): a lesson PR into
-# `staging` merges automatically (GitHub auto-merge) when the job below, the
-# required status check "Lesson gate", passes. The rules are the docstring of
-# scripts/lesson_gate.py. Its security property: a PR can never change the code
-# that judges it. Every choice below serves that, and
-# scripts/ci/tests/test-literals.sh section 11 pins each one.
+# The Lesson gate: a lesson PR into `staging` is meant to merge automatically
+# (GitHub auto-merge) when the job below, the required status check "Lesson
+# gate", passes. The rules are the docstring of scripts/lesson_gate.py. This is
+# the first step of the staging lesson loop; its decision record is written as
+# Accepted when the loop ships. scripts/ci/tests/test-literals.sh section 11
+# pins this whole file by its sha256 and explains each property below.
 #
-# - pull_request_target, never pull_request: for a same-repository PR,
-#   pull_request runs the workflow file of the PR's own merge commit, so the PR
-#   could rewrite its judge. pull_request_target runs the workflow file of the
-#   default branch (main) and checks out main by default.
-# - Nothing from the PR head is checked out or executed. The PR head and staging
-#   are fetched as git OBJECTS into private refs (refs/gate/head,
-#   refs/remotes/origin/staging) and read only by main's script through git
-#   plumbing, bound to the event's head SHA.
+# What the gate does and does not protect (the threat model, honestly):
+# - The judge's code always comes from main. pull_request_target runs the
+#   workflow file of the default branch and checks out main by default (no
+#   ref: override; the checked-out commit is verified to be on main), so the
+#   PR's own copy of this file or of the script never runs. pull_request would
+#   run the PR's merge commit's workflow, so the PR could rewrite its judge.
+# - The required check is matched by NAME on GitHub. A pull request from
+#   someone with write access could add its own workflow with a job of the same
+#   name. Whether GitHub lets that satisfy the required check is part of the
+#   live experiment; until it is proven otherwise, the gate is a control
+#   against mistakes and against people without write access, NOT against a
+#   malicious writer.
+# - What protects `main` and the apps is the batch check and the human batch
+#   review before a release from staging to main; neither depends on check
+#   names. Apps pin release commits on main only.
+# - staging is public: a row that lands there is published, and removing it
+#   later (rule RETRACT) does not unpublish git history.
+# - GitHub's default policy may block pull_request_target in public
+#   repositories (documented as enforced from 2026-12-02 unless an Actions
+#   event policy allows it). The live experiment establishes whether this run
+#   starts at all; a gate that never runs blocks every merge into staging
+#   (fail closed), it never lets one through.
+#
+# Branch protection the gate assumes on `staging`: a pull request required,
+# zero approvals, the required check "Lesson gate", force pushes and deletions
+# blocked, administrators included. "Require branches to be up to date" is NOT
+# needed: the script requires the PR to be exactly one commit whose parent is
+# the staging tip it fetched. If staging moves after a pass, GitHub's merge
+# applies only that one commit's change, and two rows appended at the same
+# table end conflict, which blocks the merge instead of mixing them.
+#
+# How:
+# - Nothing from the PR is checked out or executed. The PR head
+#   (refs/pull/<n>/head) and staging are fetched as git OBJECTS into private
+#   refs by full ref name (no tags, no submodules) and read only by main's
+#   script through git plumbing; the fetched head must equal the event's head
+#   SHA (else the PR moved, and the newer commit has its own run).
 # - The token is read-only (contents, pull requests) and no secret is used, so
 #   even a flaw in the judge cannot write anything (ADR 0002: no stored
-#   credential, no bot).
+#   credential, no bot). The one API read is the list of open PRs into staging.
 # - Every event value reaches a shell through env:, never through ${{ }} inside
 #   run: text (a branch name or title could otherwise become shell code).
 on:
