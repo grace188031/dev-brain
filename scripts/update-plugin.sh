@@ -105,12 +105,15 @@
 #      the step-2 file (not HEAD), then step 3's install record check (a
 #      mismatch is reported as a failed check). This installs the new version
 #      on this machine for the project before the bump PR merges: when the
-#      record shows it, the output says so, and that a session restarted
-#      before the merge on the old pin prints the SessionStart version
-#      mismatch warning (expected). When the record does not show it, the
-#      FAIL line and the closing line say that this one is expected before
-#      the merge and is cleared by running this script without --prepare
-#      after the merge (the exit code stays 1).
+#      record shows it, the output says so, and (when the old checkout's
+#      DEV_BRAIN_VERSION is set and differs) that a session restarted before
+#      the merge on the old pin prints the SessionStart version mismatch
+#      warning (expected). When the record does not show it, the FAIL line
+#      and the closing line call it expected before the merge, cleared by
+#      running this script without --prepare after the merge, only when
+#      every entry for this project is still at the old pin and no
+#      user-level install is off the pin; any other record state is a plain
+#      FAIL to fix (the exit code is 1 either way).
 #   4. This checkout's scripts/ci/sync-brain.sh --root <consumer> --check
 #      (exit 3 or 4 stops; drift, exit 1, is expected and only information:
 #      the sync writes it), then the sync. Then one PASS or FAIL line each,
@@ -246,7 +249,7 @@ vkey() { local a b c; IFS=. read -r a b c <<< "$1"; printf '%06d%06d%06d' "$a" "
 vlt() { [[ $(vkey "$1") < $(vkey "$2") ]]; }
 
 # What is done, so a stop prints the recovery from the real state.
-BR_MODE=new; BRANCHED=no; EDITED_S=no; EDITED_G=no; PLUGGED=no; SETTLED=no; SYNCED=no; NEED_S=yes; LOCAL_OK=no
+BR_MODE=new; BRANCHED=no; EDITED_S=no; EDITED_G=no; PLUGGED=no; SETTLED=no; SYNCED=no; NEED_S=yes; LOCAL_OK=no; LOCAL_EXPECTED=no
 state_done() {
   local d=""
   if [ "$BRANCHED" = yes ] && [ "$BR_MODE" = local ]; then d="$d; the existing branch $BR (no commits of its own) checked out"
@@ -328,7 +331,10 @@ sync_closing() {
 }
 # mismatch_note: what a session started before the bump PR merges shows, once the plugin on
 # this machine is the new version.
+# Printed only when the old checkout's DEV_BRAIN_VERSION is set and differs from the new one:
+# hooks/on-session-start.sh warns only then.
 mismatch_note() {
+  [ -n "$OLD_VER" ] && [ "$OLD_VER" != "$VER" ] || return 0
   printf 'A session restarted before the merge in a checkout whose .claude/guard.conf still pins v%s (for example the main checkout on %s) loads v%s and shows the SessionStart warning "dev-brain version mismatch": expected until the PR merges and that checkout has it.' \
     "${OLD_VER:-<the old version>}" "$INTEG" "$VER"
 }
@@ -342,7 +348,7 @@ prepare_closing() {
   if [ "$LOCAL_OK" = yes ]; then
     printf '  - restart the Claude Code session so the new plugin loads; SessionStart must read "dev-brain plugin %s loaded".\n' "$VER"
     printf '    (The local plugin is already v%s; after the PR merges, run update-plugin.sh without --prepare only if a session does not read that.)\n' "$VER"
-    printf '    %s\n' "$(mismatch_note)"
+    [ -z "$(mismatch_note)" ] || printf '    %s\n' "$(mismatch_note)"
   else
     printf '  - the local plugin is not confirmed at v%s: after the PR merges, run bash %s from the consumer,\n' "$VER" "$(q "$PLUGIN/scripts/update-plugin.sh")"
     printf '    then restart the session; SessionStart must read "dev-brain plugin %s loaded".\n' "$VER"
@@ -892,12 +898,26 @@ fi
 CHECKS_FAILED=0
 record_check "$VER" "$TARGET"
 LOCAL_OK=$REC_OK
+# LOCAL_EXPECTED=yes only for the state the post-merge default run clears: no user-level
+# entry off the target, and every entry for this project still at the old pin (the default
+# run's `claude plugin update --scope project` moves those). A user-level install off the pin,
+# a missing or unreadable record, no entry, or an entry at an unrelated commit is not cleared
+# by that run, so it stays a plain FAIL.
+LOCAL_EXPECTED=no
+if [ "$LOCAL_OK" = no ] && [ "$PI_REC" = mismatch ] && [ "$PI_REC_USER" != off ] && [ "$OLD_REF" != "$TARGET" ]; then
+  pi_verify_record "$PLUG" "$CONS" "$OLD_VER" "$OLD_REF"
+  [ "$PI_REC" != ok ] || LOCAL_EXPECTED=yes
+fi
 if [ "$LOCAL_OK" = no ]; then
   CHECKS_FAILED=$((CHECKS_FAILED + 1))
-  say "FAIL  the local plugin is not verified at v$VER / $TARGET (above); the bump itself goes on. Before the bump PR merges this is expected: it clears when you run bash $(q "$PLUGIN/scripts/update-plugin.sh") (without --prepare) from the consumer after the merge"
+  if [ "$LOCAL_EXPECTED" = yes ]; then
+    say "FAIL  the local plugin is not verified at v$VER / $TARGET (above); the bump itself goes on. The install record still shows the old pin v$OLD_VER / $OLD_REF for this project: before the bump PR merges this is expected, and it clears when you run bash $(q "$PLUGIN/scripts/update-plugin.sh") (without --prepare) from the consumer after the merge"
+  else
+    say "FAIL  the local plugin is not verified at v$VER / $TARGET (above); the bump itself goes on. This is not the old pin waiting for the merge (a user-level install off the pin, a missing or unreadable install record, no entry, or an entry at another commit), so running update-plugin.sh after the merge is not known to clear it: fix it before relying on the plugin on this machine"
+  fi
 else
   say "the dev-brain plugin on this machine is now v$VER for this project, before the bump PR merges"
-  say "$(mismatch_note)"
+  [ -z "$(mismatch_note)" ] || say "$(mismatch_note)"
 fi
 
 step 4 "Sync the consumer files with this checkout's sync-brain.sh; run the consumer checks"
@@ -1031,7 +1051,7 @@ if [ "$LINT_FAILED" = yes ]; then
   say "the plan lint of v$VER fails on this consumer (FAIL above): this must be fixed in the consumer (the docs or config v$VER requires) before or with the bump PR; CI fails on the next PR that touches a plan directory"
 fi
 if [ "$CHECKS_FAILED" -gt 0 ]; then
-  if [ "$LOCAL_OK" = no ]; then
+  if [ "$LOCAL_EXPECTED" = yes ]; then
     say "$CHECKS_FAILED check(s) failed (FAIL lines above): of these, \"the local plugin is not verified\" is expected before the merge (run update-plugin.sh without --prepare after it); fix the others in this branch before the PR; the edits are kept"
   else
     say "$CHECKS_FAILED check(s) failed (FAIL lines above): fix them in this branch before the PR; the edits are kept"

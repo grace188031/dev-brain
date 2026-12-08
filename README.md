@@ -279,10 +279,11 @@ a release.
   `PLAN=$(grep -E '<your pattern>' <<< "$CHANGED") || [ "$?" -eq 1 ] || { echo "::error::Decide: the plan path match failed."; exit 1; }`.
   The sync never changes a keep block, and `test-detect-changes.sh` is red (the bump PR's
   Guard self-tests included) until the line is changed; its FAIL line prints it.
-- `--prepare` now says when the plugin on this machine is already the new version, and that a
-  session restarted before the merge on the old pin shows the SessionStart version mismatch
-  warning. A "local plugin is not verified" FAIL before the merge is expected: run the script
-  without `--prepare` after the merge.
+- `--prepare` now says when the plugin on this machine is already the new version, and (when
+  your old `DEV_BRAIN_VERSION` is set) that a session restarted before the merge on the old pin
+  shows the SessionStart version mismatch warning. A "local plugin is not verified" FAIL that
+  says the install record still shows the old pin is expected before the merge: run the script
+  without `--prepare` after the merge. Any other "not verified" FAIL is yours to fix.
 - The weekly lessons sweep, on its unauthenticated fallback, reads the open-PR list twice when
   dev-brain has 100 or more open PRs (the first read fills a whole page) and sweeps the union of
   both reads; nothing to do.

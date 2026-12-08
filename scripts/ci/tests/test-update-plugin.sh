@@ -336,6 +336,10 @@ check "happy path: the local plugin is verified, so the post-merge run is only a
 check "happy path: step 3 says plainly that the plugin on this machine is now the new version, before the merge" 'has "update-plugin: the dev-brain plugin on this machine is now v0.1.7 for this project, before the bump PR merges"'
 check "... and that a session restarted before the merge, on the old pin, shows the mismatch warning (expected)" 'has "still pins v0.1.6" && has "shows the SessionStart warning \"dev-brain version mismatch\": expected until the PR merges"'
 check "... the closing restart line repeats it" '[ "$(grep -c "warning \"dev-brain version mismatch\"" <<< "$OUT")" -eq 2 ]'
+CONF_STYLE=absent
+run_case -- --prepare
+check "--prepare, the old checkout has no DEV_BRAIN_VERSION: no SessionStart mismatch warning is promised (it prints none)" '[ "$RC" -eq 0 ] && has "on this machine is now v0.1.7" && ! has "version mismatch"'
+CONF_STYLE=plain
 check "happy path: numbered steps, PASS lines per check" 'has "[0/5]" && has "[3/5]" && has "[5/5]" && has "PASS  bash .github/scripts/lint-shell.sh" && has "PASS  bash .claude/scripts/tests/test-brain-guard.sh"'
 check "happy path: a synced script with keep blocks is not run here (CI runs it)" 'has "not run here: .github/scripts/test-detect-changes.sh" && ! logged test-detect-changes'
 check "happy path: the install record matches the target" 'has "installed at the target $REF7" && ! has "WARNING"'
@@ -478,9 +482,18 @@ run_case CLAUDE_NOT_INSTALLED=1 CLAUDE_INSTALL_NEEDS_ADD=1 -- --prepare
 check "not installed, the install needs the marketplace: update, install, marketplace add at the target, install; settled" '[ "$RC" -eq 0 ] && [ "$(calls | grep "^claude" | sed -n 3,5p)" = "$(printf "claude plugin install dev-brain@dev-brain --scope project\nclaude plugin marketplace add grace188031/dev-brain#<sha> --scope project\nclaude plugin install dev-brain@dev-brain --scope project")" ] && settings_is "$REF7"'
 run_case CLAUDE_INSTALLED_SHA=$OTHER_SHA -- --prepare
 check "--prepare, install record at another commit: exit 1, a FAIL line with both SHAs, the bump kept, the post-merge run named" '[ "$RC" -eq 1 ] && has "FAIL  the local plugin" && has "${OTHER_SHA:0:12}" && has "$REF7" && settings_is "$REF7" && has "after the PR merges, run bash"'
-check "... the FAIL line says it is expected before the merge and what clears it" 'has "FAIL  the local plugin is not verified at v0.1.7 / $REF7 (above); the bump itself goes on. Before the bump PR merges this is expected: it clears when you run bash $FP/scripts/update-plugin.sh (without --prepare) from the consumer after the merge"'
-check "... the closing line names it as the expected FAIL" 'has "1 check(s) failed (FAIL lines above): of these, \"the local plugin is not verified\" is expected before the merge (run update-plugin.sh without --prepare after it); fix the others in this branch before the PR; the edits are kept"'
+check "... an entry at an unrelated commit is a plain FAIL: never called expected, the post-merge run does not clear it" '! has "expected before the merge" && ! has "this is expected" && has "fix it before relying on the plugin on this machine"'
+check "... the closing line asks to fix every FAIL, naming none as expected" 'has "1 check(s) failed (FAIL lines above): fix them in this branch before the PR; the edits are kept"'
 check "... and step 3 does not claim the plugin on this machine is the new version" '! has "on this machine is now v0.1.7"'
+# The one state the post-merge default run clears: every entry for this project still at the old pin.
+run_case CLAUDE_INSTALLED_SHA="$REF6" CLAUDE_INSTALLED_VERSION=0.1.6 -- --prepare
+check "--prepare, install record still at the old pin: exit 1, the FAIL line says it is expected before the merge and what clears it" '[ "$RC" -eq 1 ] && has "FAIL  the local plugin is not verified at v0.1.7 / $REF7 (above); the bump itself goes on. The install record still shows the old pin v0.1.6 / $REF6 for this project: before the bump PR merges this is expected, and it clears when you run bash $FP/scripts/update-plugin.sh (without --prepare) from the consumer after the merge"'
+check "... the closing line names it as the expected FAIL" 'has "1 check(s) failed (FAIL lines above): of these, \"the local plugin is not verified\" is expected before the merge (run update-plugin.sh without --prepare after it); fix the others in this branch before the PR; the edits are kept"'
+# States the post-merge run does not clear: plain FAIL wording.
+run_case CLAUDE_INSTALLED_SHA="$REF6" CLAUDE_INSTALLED_VERSION=0.1.6 CLAUDE_USER_SHA="$OTHER_SHA" -- --prepare
+check "--prepare, project entry at the old pin but a user-level install off the pin: plain FAIL, not expected" '[ "$RC" -eq 1 ] && has "FAIL  the local plugin" && ! has "expected before the merge" && ! has "this is expected"'
+run_case CLAUDE_NO_RECORD=1 -- --prepare
+check "--prepare, no install record file: plain FAIL, not expected" '[ "$RC" -eq 1 ] && has "FAIL  the local plugin" && has "missing or cannot be read" && ! has "expected before the merge" && ! has "this is expected"'
 
 # 9. sync-brain exit codes
 run_case SYNC_CHECK_RC=0 -- --prepare

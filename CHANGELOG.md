@@ -50,12 +50,17 @@ Lessons:
 Pin bump (`update-plugin.sh --prepare`):
 
 - Step 3 installs the new version on this machine for the project before the bump PR merges.
-  When the install record shows it, the output now says so, and that a session restarted before
-  the merge in a checkout that still pins the old version shows the SessionStart "dev-brain
-  version mismatch" warning, which is expected until the PR merges.
-- When the record does not show it, the FAIL line says this is expected before the merge and
-  that running `update-plugin.sh` without `--prepare` after the merge clears it; the closing
-  "check(s) failed" line names it as the expected one. The exit code is still 1.
+  When the install record shows it, the output now says so. When the old checkout's
+  `.claude/guard.conf` has a `DEV_BRAIN_VERSION` that differs from the new version, it also says
+  that a session restarted before the merge in a checkout that still pins the old version shows
+  the SessionStart "dev-brain version mismatch" warning, which is expected until the PR merges
+  (without that value the SessionStart hook prints no such warning, so the note is left out).
+- When the record does not show it, the FAIL line and the closing "check(s) failed" line call
+  it expected before the merge, cleared by running `update-plugin.sh` without `--prepare` after
+  the merge, only when every install record entry for this project is still at the old pin and
+  no user-level install is off the pin. Any other state (a user-level install off the pin, a
+  missing or unreadable install record, no entry, an entry at another commit) is a plain FAIL
+  to fix, since the post-merge run is not known to clear it. The exit code is 1 either way.
 
 Plan templates and docs:
 
@@ -94,11 +99,14 @@ Upgrading from v0.1.8, in the pin-bump PR:
 3. The plan templates no longer name the origin app. Stories, epics and bugs already written
    from the old templates keep their header comment as it is; new ones get the new wording.
    Nothing to do.
-4. `--prepare` now says when the plugin on this machine is already the new version, and that a
-   session restarted before the merge on the old pin shows the version mismatch warning
-   (expected). If it ends "1 check(s) failed" and the only FAIL is "the local plugin is not
-   verified", that is expected before the merge: after the merge, run
-   `bash <clone>/scripts/update-plugin.sh` (without `--prepare`) from the consumer.
+4. `--prepare` now says when the plugin on this machine is already the new version, and (when
+   your old `DEV_BRAIN_VERSION` is set) that a session restarted before the merge on the old
+   pin shows the version mismatch warning (expected). If it ends "1 check(s) failed" and the
+   only FAIL is "the local plugin is not verified" with the words "The install record still
+   shows the old pin", that is expected before the merge: after the merge, run
+   `bash <clone>/scripts/update-plugin.sh` (without `--prepare`) from the consumer. Any other
+   "not verified" FAIL (a user-level install off the pin, a missing or unreadable install
+   record, an entry at another commit) is yours to fix as the output lists.
 5. The weekly lessons sweep, when it falls back to the unauthenticated list, reads the list
    twice when dev-brain has 100 or more open PRs, so it makes up to twice as many API calls (at
    most 20 of the 60 an hour). Nothing to do.
