@@ -1,5 +1,5 @@
 <!-- Canonical epic template (story-56-4, filed 2026-11-12). Modelled on
-     the first epic file written in this shape (IELTS epic-58). Rules: the header is plain `Key: value` lines, one per line, no
+     the first epic file written in this shape (origin project epic-58). Rules: the header is plain `Key: value` lines, one per line, no
      bold, no bullets, no table; the FIRST word of the Status line is a token from section A;
      every heading below stays in the file, "None" is a valid body. The Stories table can be
      regenerated from plan.json (dev-brain's plan_migrate.py writes it when it

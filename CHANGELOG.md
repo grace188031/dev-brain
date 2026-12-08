@@ -4,7 +4,127 @@ Consumers pin a release: the full SHA of the commit a `v<version>` tag points at
 consumer's CI checks this). Each entry names the merge commit it was tagged on, added in the
 following release.
 
+## v0.1.9
+
+2026-12-08. A plan-lint trigger that could skip in silence, the lessons sweep's PR list paging,
+clearer `update-plugin.sh --prepare` output, and the origin app's name out of the plan
+templates. **An existing consumer reads "Upgrading from v0.1.8" below before it bumps its
+pin: its own `plan-lint-paths` keep block needs a one-line edit.**
+
+CI:
+
+- `locked-core.yml`: the `PLAN=` line in the `plan-lint-paths` keep block takes the
+  fail-on-error form of the `GUARDED=` and `PINNED=` lines below it. Before, `|| true` turned a
+  grep error (exit 2, for example a broken pattern) into an empty list, so Plan lint was skipped
+  with "No plan files touched". Now a grep error fails the Decide step.
+- `test-detect-changes.sh` reads only that form, and only when the workflow holds exactly one
+  `PLAN=` line (a new line added above the old one would pass while the old one, assigned
+  later, wins at run time) and the pattern holds no single quote (a quote closes the pattern
+  early, so a crafted line could pass while grepping an empty string). Any other case is a FAIL
+  that says why (the number of `PLAN=` lines, a quote in the pattern, or not the exact form)
+  and prints the line to write; new cases show the old form, two `PLAN=` lines and a quoted
+  pattern are not read and the new form is.
+- `locked-core.yml`, Locked core check: the `LOCKED=` line (outside every keep block, so the
+  sync brings it) reads the diff from a here-string and fails on a grep error. Before,
+  `| grep -E "$LOCKED_RE" || true` turned a `LOCKED_RE` that is not a valid extended regex into
+  an empty list, so the security gate printed "No locked core files touched" and passed. Now
+  the step fails with an `::error::` line. `test-detect-changes.sh` runs the workflow's own
+  `LOCKED=` line with a broken, a matching and a non-matching pattern.
+
+Lessons:
+
+- `lessons-sweep.sh`, when `gh` is refused and the unauthenticated REST list is read: pages are
+  asked for oldest first (`sort=created&direction=asc`), a PR seen on two pages counts once, and
+  when the first read fills a whole page (100 or more open PRs) and reaches its end, the list is
+  read a second time (at most 2 x 10 page requests). The sweep runs on the union of the PRs of
+  both reads, so the first complete read is never thrown away and a PR either read saw counts as
+  proposed. When the second read fails on any page, or the two sets of PR numbers differ (a PR
+  that closed between page requests can move another PR across a page boundary, where neither
+  request sees it), the report says the list may be incomplete and why ("the second read ...
+  failed on page N" or "the open-PR list changed between two reads"). Only a failure on page 1
+  of the first read means the sweep could not run. A run prints how many open PRs it read, the
+  number of pages that held a PR, and whether the list was read once or twice. The "may be
+  incomplete" note on a clean report that a consumer reported was not reproduced; new cases check
+  that a clean report over one or two pages carries no note.
+
+Pin bump (`update-plugin.sh --prepare`):
+
+- Step 3 installs the new version on this machine for the project before the bump PR merges.
+  When the install record shows it, the output now says so. When the old checkout's
+  `.claude/guard.conf` has a `DEV_BRAIN_VERSION` that differs from the new version, it also says
+  that a session restarted before the merge in a checkout that still pins the old version shows
+  the SessionStart "dev-brain version mismatch" warning, which is expected until the PR merges
+  (without that value the SessionStart hook prints no such warning, so the note is left out).
+- When the record does not show it, the FAIL line and the closing "check(s) failed" line call
+  it expected before the merge, cleared by running `update-plugin.sh` without `--prepare` after
+  the merge, only when every install record entry for this project is still at the old pin and
+  no user-level install is off the pin. Any other state (a user-level install off the pin, a
+  missing or unreadable install record, no entry, an entry at another commit) is a plain FAIL
+  to fix, since the post-merge run is not known to clear it. The exit code is 1 either way.
+
+Plan templates and docs:
+
+- `STORY_TEMPLATE.md`, `EPIC_TEMPLATE.md` and `BUG_TEMPLATE.md` cite "the origin project"
+  instead of the origin app's name. `test-literals.sh` check 9 now reads every file copied into
+  a new app (`template/`, `hooks/guard.conf.example`, `skills/plan-templates/` and the
+  `skills/arch-docs/` starters) against one list of origin words.
+- `release_tag.py` (usage and `--help`), `/dev-brain:save` Step 12g and
+  `/dev-brain:release-review` say what `--release-sha` is. For a normal `--tag` it is exactly
+  the `RELEASE_SHA` that `--pre-merge` printed; the tagger's only link to what `--pre-merge`
+  checked is that the merged PR's `headRefOid` equals it, so when the tagger refuses because the
+  merged head differs, the agent stops and asks the user and never re-reads the head to make it
+  pass. Only `--tag --past` (a release never pre-merge checked) reads it from the merged PR's
+  `headRefOid`. It is never the merge commit and never the review record's `HEAD_SHA`. The
+  usage text now says which mode reads the record: `--pre-merge` (the head may differ from its
+  `HEAD_SHA` only in release files) and `--tag --past` (its `HEAD_SHA` must be an ancestor of
+  the merge commit); a plain `--tag` does not read it. No code change.
+
+Upgrading from v0.1.8, in the pin-bump PR:
+
+1. From a dev-brain clone checked out at `v0.1.9`: `bash <clone>/scripts/update-plugin.sh
+   --prepare` in the consumer checkout.
+2. In `.github/workflows/locked-core.yml`, inside `# sync-brain:keep plan-lint-paths`, keep your
+   own pattern and change the end of the `PLAN=` line, so it reads (with your pattern in place
+   of `<your pattern>`):
+
+   ```
+             PLAN=$(grep -E '<your pattern>' <<< "$CHANGED") || [ "$?" -eq 1 ] || { echo "::error::Decide: the plan path match failed."; exit 1; }
+   ```
+
+   The sync does not change a keep block, so this edit is yours. Make it, and run
+   `bash .github/scripts/test-detect-changes.sh` until it passes, BEFORE you push the bump PR.
+   `--prepare` does not run that script (it lists it as "not run here"), so `--prepare` will
+   not show this failure; CI will (the Guard self-tests job, the bump PR's own included, and
+   the CI workflows that run it), and the script's FAIL line says why and prints the line to
+   write. The script reads the line only when:
+   - the workflow holds exactly one `PLAN=` line: replace the old line, do not add the new one
+     next to it;
+   - the line matches the one above exactly, apart from your pattern: any number of leading
+     spaces is fine, but no tab indent, no trailing spaces, no CRLF line ending, no trailing
+     comment and no error text of your own in the `echo`;
+   - your pattern holds no single quote (`'`).
+3. The plan templates no longer name the origin app. Stories, epics and bugs already written
+   from the old templates keep their header comment as it is; new ones get the new wording.
+   Nothing to do.
+4. `--prepare` now says when the plugin on this machine is already the new version, and (when
+   your old `DEV_BRAIN_VERSION` is set) that a session restarted before the merge on the old
+   pin shows the version mismatch warning (expected). If it ends "1 check(s) failed" and the
+   only FAIL is "the local plugin is not verified" with the words "The install record still
+   shows the old pin", that is expected before the merge: after the merge, run
+   `bash <clone>/scripts/update-plugin.sh` (without `--prepare`) from the consumer. Any other
+   "not verified" FAIL (a user-level install off the pin, a missing or unreadable install
+   record, an entry at another commit) is yours to fix as the output lists.
+5. The weekly lessons sweep, when it falls back to the unauthenticated list, reads the list
+   twice when dev-brain has 100 or more open PRs, so it makes up to twice as many API calls (at
+   most 20 of the 60 an hour). Nothing to do.
+6. The Locked core check now fails when `LOCKED_RE` is not a valid extended regex, where it
+   used to pass with "No locked core files touched". The sync brings the change; nothing to
+   do, unless your own `locked-re` keep block holds an invalid pattern: then the check goes
+   red until you fix it.
+
 ## v0.1.8
+
+Tagged on `74774ce7e93acfb2fc538470033fe977af32bc66`.
 
 The architecture doc set every app keeps, a tagger for the template's own releases, and the
 findings of the first real pin bump and of the v0.1.7 gate review. **An existing consumer reads

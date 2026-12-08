@@ -65,6 +65,17 @@ TEMPLATE MODE (the config has `template`; release_config.py): a GitHub template 
 Usage (from the consumer's main checkout):
     python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_tag.py --release-pr <N> --pre-merge
     python3 ${CLAUDE_PLUGIN_ROOT}/scripts/release/release_tag.py --release-pr <N> --tag --release-sha <SHA> [--past] [--push]
+<SHA>, for a normal --tag, is exactly the RELEASE_SHA that --pre-merge printed. --tag refuses unless
+the merged PR's headRefOid equals it: that equality is the only link between what --pre-merge
+checked and what merged. When the tagger refuses because the merged head differs, stop and ask the
+user; never re-read headRefOid after the merge to make it pass (it always equals the merged head, so
+a head --pre-merge never checked would be tagged). Only for --tag --past (a release that was not
+pre-merge checked when it merged) is <SHA> read from the merged PR's headRefOid
+(`gh pr view <N> --json headRefOid`). It is never the merge commit and never the review record's
+HEAD_SHA (an earlier head, before the version and CHANGELOG commits).
+What reads the record: --pre-merge requires the PR head to differ from the record's HEAD_SHA only
+in release files (above); --tag --past requires the record at the merge commit to name a HEAD_SHA
+that is an ancestor of the merge commit; a plain --tag does not read the record.
 """
 
 from __future__ import annotations
@@ -714,7 +725,10 @@ def _main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pre-merge", action="store_true")
     mode.add_argument("--tag", action="store_true")
-    parser.add_argument("--release-sha", help="--tag: the RELEASE_SHA --pre-merge printed")
+    parser.add_argument("--release-sha", help="--tag: exactly the RELEASE_SHA --pre-merge printed; if the merged "
+                        "head differs, stop and ask the user, never re-read headRefOid to make it pass. Only with "
+                        "--past (no pre-merge check at merge time): the merged PR's headRefOid. Never the merge "
+                        "commit or the review record's HEAD_SHA")
     parser.add_argument("--push", action="store_true", help="--tag: create and push the tags (default: dry run)")
     parser.add_argument("--past", action="store_true",
                         help="--tag: the merge commit may be an older commit on the default branch's first-parent history")

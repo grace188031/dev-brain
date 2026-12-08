@@ -270,6 +270,32 @@ Claude Code installs a new copy of a plugin only when its version changes, and i
 every local install on the old code while CI certifies the new one. That is why a pin must be
 a release.
 
+#### Upgrading to v0.1.9 from v0.1.8
+
+- The bump: from a dev-brain clone checked out at `v0.1.9`, run
+  `bash <clone>/scripts/update-plugin.sh --prepare` in this checkout.
+- One hand edit: in `.github/workflows/locked-core.yml`, inside the `plan-lint-paths` keep
+  block, keep your pattern and end the `PLAN=` line the way the `GUARDED=` line below it ends:
+  `PLAN=$(grep -E '<your pattern>' <<< "$CHANGED") || [ "$?" -eq 1 ] || { echo "::error::Decide: the plan path match failed."; exit 1; }`.
+  Make the edit and run `bash .github/scripts/test-detect-changes.sh` until it passes BEFORE you
+  push the bump PR: the sync never changes a keep block, and `--prepare` does not run that
+  script, so it will not show the failure (CI will, the bump PR's Guard self-tests included).
+  The workflow must hold exactly one `PLAN=` line (replace the old one, do not add a second),
+  and the line must match exactly apart from your pattern: leading spaces are free, but no tab
+  indent, trailing spaces, CRLF line ending, trailing comment or error text of your own, and no
+  single quote in the pattern.
+- `--prepare` now says when the plugin on this machine is already the new version, and (when
+  your old `DEV_BRAIN_VERSION` is set) that a session restarted before the merge on the old pin
+  shows the SessionStart version mismatch warning. A "local plugin is not verified" FAIL that
+  says the install record still shows the old pin is expected before the merge: run the script
+  without `--prepare` after the merge. Any other "not verified" FAIL is yours to fix.
+- The Locked core check now goes red when `LOCKED_RE` is not a valid extended regex (it used to
+  pass with "No locked core files touched"); the sync brings it.
+- The weekly lessons sweep, on its unauthenticated fallback, reads the open-PR list twice when
+  dev-brain has 100 or more open PRs (the first read fills a whole page) and sweeps the union of
+  both reads; nothing to do.
+- The full list is in CHANGELOG.md, "Upgrading from v0.1.8".
+
 #### Upgrading to v0.1.8 from v0.1.7
 
 - The bump: from a dev-brain clone checked out at `v0.1.8`, run

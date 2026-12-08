@@ -88,14 +88,24 @@ out=""; url=""
 while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift ;; http*) url=$1 ;; esac; shift; done
 page=$(printf '%s' "$url" | sed -nE 's/.*[?&]page=([0-9]+).*/\1/p'); page=${page:-1}
 echo "curl page=$page" >> "$STUB/log"
+printf '%s\n' "$url" >> "$STUB/urls"
+# The k-th request for page N reads $STUB/<name>-N-call<k>.json when that file exists (a list
+# that changes between requests), else $STUB/<name>-N.json.
+call=$(grep -c "^curl page=$page\$" "$STUB/log")
 case ${STUB_CURL:-ok} in
   fail) echo "curl: (22) The requested URL returned error: 403" >&2; exit 22 ;;
   fail2) [ "$page" -ge 2 ] && { echo "curl: (22) The requested URL returned error: 502" >&2; exit 22; } ;;
   garbage) printf '{"message": "API rate limit exceeded"}' > "$out"; exit 0 ;;
 esac
+# STUB_CURL_FAIL_FROM=<k>: the k-th curl request and every later one fail (a read that breaks
+# part way, counted over both reads).
+if [ -n "${STUB_CURL_FAIL_FROM:-}" ] && [ "$(grep -c '^curl' "$STUB/log")" -ge "$STUB_CURL_FAIL_FROM" ]; then
+  echo "curl: (22) The requested URL returned error: 502" >&2; exit 22
+fi
 # STUB_REST=<name>: page N is $STUB/<name>-N.json, an empty array past the last file.
 if [ -n "${STUB_REST:-}" ]; then
-  if [ -f "$STUB/$STUB_REST-$page.json" ]; then cat "$STUB/$STUB_REST-$page.json" > "$out"; else printf '[]' > "$out"; fi
+  if [ -f "$STUB/$STUB_REST-$page-call$call.json" ]; then cat "$STUB/$STUB_REST-$page-call$call.json" > "$out"
+  elif [ -f "$STUB/$STUB_REST-$page.json" ]; then cat "$STUB/$STUB_REST-$page.json" > "$out"; else printf '[]' > "$out"; fi
 else
   cat "$STUB/pulls-rest.json" > "$out"
 fi
@@ -161,15 +171,34 @@ json.dump([rest(p, "o/dev-brain") for p in many[100:]], open(f"{st}/many-2.json"
 for page in range(1, 13):
     json.dump([rest(feat(1000 + page * 100 + i), "o/dev-brain") for i in range(100)], open(f"{st}/full-{page}.json", "w"))
 json.dump([feat(n) for n in range(1, 1201)], open(f"{st}/huge-gh.json", "w"))
+# The same PR on two pages: page 1 is #1-#100, page 2 is #100-#149 (149 distinct PRs).
+json.dump([rest(feat(n), "o/dev-brain") for n in range(1, 101)], open(f"{st}/dup-1.json", "w"))
+json.dump([rest(feat(n), "o/dev-brain") for n in range(100, 150)], open(f"{st}/dup-2.json", "w"))
+# A PR that closes between the page requests of the first read: #50 closes after page 1 was
+# read, so #101 (the lesson PR) moves up to page 1 and the first read never sees it. The
+# second read sees the list after the close.
+shifted = dict(lesson, number=101)
+def r(ns):
+    return [rest(shifted if n == 101 else feat(n), "o/dev-brain") for n in ns]
+json.dump(r(range(1, 101)), open(f"{st}/shift-1-call1.json", "w"))
+json.dump(r([n for n in range(1, 102) if n != 50]), open(f"{st}/shift-1-call2.json", "w"))
+json.dump(r(range(102, 151)), open(f"{st}/shift-2.json", "w"))
+# A PR seen only by the first read: the lesson PR #130 is on page 2 of the first read and
+# missing from page 2 of the second (lost by the second read, or closed meanwhile).
+json.dump([rest(p, "o/dev-brain") for p in many[:100]], open(f"{st}/lost-1.json", "w"))
+json.dump([rest(p, "o/dev-brain") for p in many[100:]], open(f"{st}/lost-2-call1.json", "w"))
+json.dump([rest(p, "o/dev-brain") for p in many[100:] if p["number"] != 130], open(f"{st}/lost-2-call2.json", "w"))
+# Exactly one full page (100 PRs): the first read fills page 1, so it is read twice.
+json.dump([rest(feat(n), "o/dev-brain") for n in range(1, 101)], open(f"{st}/hundred-1.json", "w"))
 PY
 
 # run [VAR=value ...]: the script from the consumer root, with the stubs and a clean job environment.
 run() {
-  : > "$ST/log"; rm -f "$ST/last-body.md"; : > "$TMP/summary"
+  : > "$ST/log"; : > "$ST/urls"; rm -f "$ST/last-body.md"; : > "$TMP/summary"
   OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV -u LESSONS_FILES -u DEV_BRAIN_URL -u GH_TOKEN \
     PATH="$BIN:$PATH" STUB="$ST" GITHUB_STEP_SUMMARY="$TMP/summary" "$@" bash "$SCRIPT" 2>&1)
   RC=$?
-  LOG=$(cat "$ST/log")
+  LOG=$(cat "$ST/log"); URLS=$(cat "$ST/urls")
   SUM=$(cat "$TMP/summary")
 }
 no_issue_write() { ! grep -qE '^gh (issue (create|edit|close)|label create)' <<< "$LOG"; }
@@ -214,7 +243,7 @@ check "one page (3 PRs): one REST call, and no 'may be incomplete' line" \
 run DEV_BRAIN_ROOT="$P"
 check "gh: no 'may be incomplete' line for a short list" '! grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && ! grep -qF "$INCOMPLETE_LINE" "$ST/last-body.md"' "$SUM"
 
-echo "## more than 100 open PRs"
+echo "## 100 or more open PRs (the first read fills a whole page: the list is read twice)"
 printf '%s' "$NONE" > "$ST/issues.json"
 run DEV_BRAIN_ROOT="$P" STUB_GH_PULLS=many-gh
 check "gh: 150 open PRs, the lesson PR is #130: its lesson is recognised, not listed as missed" \
@@ -222,8 +251,39 @@ check "gh: 150 open PRs, the lesson PR is #130: its lesson is recognised, not li
 run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_REST=many
 check "REST: 150 open PRs on two pages, the lesson PR #130 on page 2: recognised" \
   '[ "$RC" -eq 0 ] && ! grep -qF "plan_sync/LESSONS.md:4" <<< "$SUM" && no_issue_write && ! grep -qF "$INCOMPLETE_LINE" <<< "$SUM"' "$OUT $SUM"
-check "... page 1 and page 2 were read, and no third page (page 2 was short)" \
-  '[ "$(grep -c "^curl" <<< "$LOG")" -eq 2 ] && grep -q "^curl page=2$" <<< "$LOG"' "$LOG"
+check "... pages 1 and 2 were read twice (two pages: the list is read again to see a change), no third page" \
+  '[ "$(grep -c "^curl" <<< "$LOG")" -eq 4 ] && [ "$(grep -c "^curl page=2$" <<< "$LOG")" -eq 2 ] && ! grep -q "^curl page=3$" <<< "$LOG"' "$LOG"
+check "... every page is asked for in created order, oldest first" \
+  '[ "$(grep -c "[?&]sort=created&direction=asc&" <<< "$URLS")" -eq 4 ]' "$URLS"
+run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_REST=dup
+check "REST: a PR on two pages counts once (149 distinct open PRs)" \
+  '[ "$RC" -eq 0 ] && grep -qF "lessons sweep: read 149 open dev-brain PRs" <<< "$OUT" && ! grep -qF "$INCOMPLETE_LINE" <<< "$SUM"' "$OUT"
+run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_REST=shift
+check "REST: a PR closed between page requests hides #101 from the first read: the list may be incomplete" \
+  '[ "$RC" -eq 0 ] && grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && grep -q "::warning::" <<< "$OUT"' "$OUT $SUM"
+check "... and the second read, taken after the close, is the list: lesson PR #101 is recognised" \
+  '! grep -qF "plan_sync/LESSONS.md:4" <<< "$SUM"' "$SUM"
+run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_REST=many STUB_CURL_FAIL_FROM=3
+check "REST: the second read fails on its page 1: the complete first read is swept, not lost (exit 0, #130 recognised)" \
+  '[ "$RC" -eq 0 ] && ! grep -q "could not run" <<< "$SUM" && ! grep -qF "plan_sync/LESSONS.md:4" <<< "$SUM" && no_issue_write' "$OUT $SUM"
+check "... and the list is marked incomplete: the second read failed" \
+  'grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && grep -qF "the second read of the open-PR list failed on page 1" <<< "$SUM"' "$SUM"
+run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_REST=many STUB_CURL_FAIL_FROM=4
+check "REST: the second read fails on page 2: the union is swept, #130 from the first read is recognised, no issue written" \
+  '[ "$RC" -eq 0 ] && ! grep -qF "plan_sync/LESSONS.md:4" <<< "$SUM" && no_issue_write' "$OUT $SUM"
+check "... and the list is marked incomplete: the second read failed on page 2" \
+  'grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && grep -qF "the second read of the open-PR list failed on page 2" <<< "$SUM"' "$SUM"
+run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_REST=lost
+check "REST: both reads complete but #130 is only in the first: it still counts as proposed" \
+  '[ "$RC" -eq 0 ] && ! grep -qF "plan_sync/LESSONS.md:4" <<< "$SUM" && no_issue_write' "$OUT $SUM"
+check "... and the list is marked incomplete: it changed between the two reads" \
+  'grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && grep -qF "the open-PR list changed between two reads" <<< "$SUM"' "$SUM"
+check "... read at most twice: 4 requests for 2 pages" '[ "$(grep -c "^curl" <<< "$LOG")" -eq 4 ]' "$LOG"
+run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_REST=hundred
+check "REST: exactly 100 open PRs fill page 1, so the list is read twice (page 2 empty each time)" \
+  '[ "$RC" -eq 0 ] && [ "$(grep -c "^curl page=1$" <<< "$LOG")" -eq 2 ] && [ "$(grep -c "^curl page=2$" <<< "$LOG")" -eq 2 ]' "$LOG"
+check "... and the count printed is of pages that held a PR (1), not of requests" \
+  'grep -qF "read 100 open dev-brain PRs (1 page(s) holding a PR, read twice, unauthenticated)" <<< "$OUT"' "$OUT"
 run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_REST=full
 check "REST: a list that never ends stops at 10 pages (1000 PRs)" \
   '[ "$RC" -eq 0 ] && [ "$(grep -c "^curl" <<< "$LOG")" -eq 10 ] && ! grep -q "^curl page=11$" <<< "$LOG"' "$LOG"
@@ -261,6 +321,13 @@ check "the open sweep issue is closed with a comment" '[ "$RC" -eq 0 ] && grep -
 printf '%s' "$NONE" > "$ST/issues.json"
 run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$CLEAN"
 check "no issue: nothing written" '[ "$RC" -eq 0 ] && no_issue_write' "$LOG"
+check "... and the clean report carries no 'may be incomplete' note (gh)" '! grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && ! grep -qF "may be incomplete" <<< "$OUT"' "$OUT $SUM"
+run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$CLEAN" STUB_GH_PR=fail STUB_REST=many
+check "a clean report over two REST pages carries no 'may be incomplete' note" \
+  '[ "$RC" -eq 0 ] && ! grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && ! grep -qF "may be incomplete" <<< "$OUT"' "$OUT $SUM"
+run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$CLEAN" STUB_GH_PR=fail
+check "a clean report over one REST page carries no 'may be incomplete' note" \
+  '[ "$RC" -eq 0 ] && ! grep -qF "$INCOMPLETE_LINE" <<< "$SUM" && ! grep -qF "may be incomplete" <<< "$OUT"' "$OUT $SUM"
 run DEV_BRAIN_ROOT="$P" LESSONS_FILES=plan_sync/NOPE.md
 check "a missing project lessons file with no issue is a quiet exit 0 (a new app has none)" '[ "$RC" -eq 0 ] && grep -q "no project lessons file" <<< "$SUM" && no_issue_write && ! grep -q "::warning::" <<< "$OUT"' "$OUT"
 printf '%s' "$MINE" > "$ST/issues.json"

@@ -107,6 +107,28 @@ new_locked=$(git -C "$TMP" -c core.quotepath=off diff --no-renames --name-only "
 [ "$SEEN_RED" = 1 ] && check "OLD Locked Core on models/ move (seen red: empty)" "empty" "$([ -n "$old_locked" ] && echo hit || echo empty)"
 check "NEW Locked Core on models/ move" "hit" "$([ -n "$new_locked" ] && echo hit || echo empty)"
 
+# ---- Locked Core: a grep error is RED, not "No locked core files touched" (v0.1.9) ----
+# The workflow's own LOCKED= line (outside every keep block), run as the step runs it
+# (bash -e, then the step's set -uo pipefail): a LOCKED_RE that is not a valid extended
+# regex must fail the step, never read as an empty list.
+check "locked-core.yml has exactly one LOCKED= line" "1" "$(grep -c -E '^[[:space:]]*LOCKED=' "$LC")"
+LOCKED_LINE=$(grep -E '^[[:space:]]*LOCKED=' "$LC" | sed 's/^[[:space:]]*//')
+# lc_gate <LOCKED_RE> <CHANGED>: prints "<exit status>:<LOCKED>".
+lc_gate() {
+  local out rc
+  # shellcheck disable=SC2016  # $LOCKED is expanded by the child shell
+  out=$(LOCKED_RE=$1 CHANGED=$2 bash -e -c 'set -uo pipefail; '"$LOCKED_LINE"'; printf "%s" "$LOCKED"' 2>/dev/null)
+  rc=$?
+  printf '%s:%s\n' "$rc" "$out"
+}
+LC_BROKEN=$(lc_gate '^(\.github/' '.github/workflows/ci.yml')
+check "Locked core: a broken LOCKED_RE fails the step" "1" "${LC_BROKEN%%:*}"
+check "... with an ::error:: line, never 'No locked core files touched'" "1:::error::Locked core check:" "${LC_BROKEN%% the locked path*}"
+check "Locked core: a valid LOCKED_RE, no locked path: empty, exit 0" "0:" "$(lc_gate '^\.github/' 'README.md')"
+check "Locked core: a valid LOCKED_RE, a locked path: listed, exit 0" "0:.github/workflows/ci.yml" "$(lc_gate '^\.github/' 'README.md
+.github/workflows/ci.yml')"
+check "Locked core: an empty diff: empty, exit 0" "0:" "$(lc_gate '^\.github/' '')"
+
 # ---- Locked Core: the paths a required check runs from (story-58-2 part B2) --
 # pull_request workflows run the PR branch's own workflow files and scripts, so
 # a PR editing them can change what a check enforces; each needs the user's
@@ -209,9 +231,59 @@ else
 fi
 
 # ---- Plan lint trigger covers the plans, plan_sync/ and the schema source (batch-2026-11-21 A2) ----
-PLAN_TRIGGER_RE=$(sed -n "s/^ *PLAN=\$(grep -E '\(.*\)' <<< \"\$CHANGED\" || true)$/\1/p" "$LC")
-[ -n "$PLAN_TRIGGER_RE" ]
-check "Plan lint trigger read from locked-core.yml" "0" "$?"
+# The PLAN= line lives in the project's `plan-lint-paths` keep block, which sync-brain never
+# overwrites. Only the fail-on-error form is read (v0.1.9): the old `|| true)` ending turned a
+# grep error (exit 2, for example a bad pattern) into an empty PLAN, so plan lint was skipped
+# in silence.
+# shellcheck disable=SC2016  # literal workflow text: `$` in single quotes is intended
+PLAN_HEAD='PLAN=$(grep -E '"'"
+# shellcheck disable=SC2016
+PLAN_TAIL="' <<< \"\$CHANGED\")"' || [ "$?" -eq 1 ] || { echo "::error::Decide: the plan path match failed."; exit 1; }'
+# plan_trigger_re <file> [why]: the pattern of its fail-on-error PLAN= line; nothing when the
+# file does not hold exactly one PLAN= line (a second one, for example the old line left below
+# the new one, wins at run time), when that line is in another form, or when the pattern holds
+# a single quote (it would close the quote early). With "why", prints the reason instead.
+plan_trigger_re() {
+  local line n why=''
+  n=$(grep -c -E '^[[:space:]]*PLAN=' "$1")
+  if [ "$n" -ne 1 ]; then
+    why="the workflow has $n PLAN= lines; it must have exactly one (remove the old one)"
+  else
+    line=$(grep -E '^ *PLAN=' "$1" | sed 's/^ *//')
+    case "$line" in
+      "$PLAN_HEAD"*"$PLAN_TAIL") line=${line#"$PLAN_HEAD"}; line=${line%"$PLAN_TAIL"}
+        case "$line" in
+          *"'"*) why="the pattern in the PLAN= line holds a single quote" ;;
+        esac ;;
+      *) why="the PLAN= line is not in the fail-on-error form, exactly (leading spaces only: no tab indent, trailing spaces, CRLF, trailing comment or other error text)" ;;
+    esac
+  fi
+  if [ "${2:-}" = why ]; then printf '%s\n' "$why"
+  elif [ -z "$why" ]; then printf '%s\n' "$line"; fi
+}
+printf '          %s%s%s\n' "$PLAN_HEAD" '^plan_sync/' "' <<< \"\$CHANGED\" || true)" > "$TMP/plan-old.yml"
+printf '          %s%s%s\n' "$PLAN_HEAD" '^plan_sync/' "$PLAN_TAIL" > "$TMP/plan-new.yml"
+check "B5 the old '|| true)' PLAN= form is not read" "" "$(plan_trigger_re "$TMP/plan-old.yml")"
+check "B5 the fail-on-error PLAN= form is read" "^plan_sync/" "$(plan_trigger_re "$TMP/plan-new.yml")"
+# The new line added above the old one, the old one left below: at run time the later
+# assignment wins, so the reader must read nothing.
+cat "$TMP/plan-new.yml" "$TMP/plan-old.yml" > "$TMP/plan-two.yml"
+check "B5 two PLAN= lines (new above old) are not read" "" "$(plan_trigger_re "$TMP/plan-two.yml")"
+# A quote inside the pattern slot closes the quote early: the line has the right head and
+# tail but greps an empty string at run time.
+printf '          %s%s%s\n' "$PLAN_HEAD" "^plan_sync/' <<< \"\" || true; : '" "$PLAN_TAIL" > "$TMP/plan-quote.yml"
+check "B5 a pattern holding a single quote is not read" "" "$(plan_trigger_re "$TMP/plan-quote.yml")"
+PLAN_TRIGGER_RE=$(plan_trigger_re "$LC")
+rc=1; [ -n "$PLAN_TRIGGER_RE" ] && rc=0
+check "Plan lint trigger read from locked-core.yml" "0" "$rc"
+if [ "$rc" -ne 0 ]; then
+  echo "      Why: $(plan_trigger_re "$LC" why)."
+  echo "      The plan-lint-paths keep block in .github/workflows/locked-core.yml must hold exactly one"
+  echo "      PLAN= line, in the fail-on-error form. Keep your own pattern and replace the line's ending, so it reads:"
+  echo "      $PLAN_HEAD<your pattern>$PLAN_TAIL"
+  echo "      (dev-brain CHANGELOG v0.1.9, \"Upgrading from v0.1.8\")."
+  PLAN_TRIGGER_RE='^$'
+fi
 pt_hit() { M=$(grep -E "$PLAN_TRIGGER_RE" <<< "$1" || true); [ -n "$M" ] && echo hit || echo empty; }
 for p in plan_sync/board.config.json backend/backend_plan/plan.json frontend/frontend_plan/stories/story-1-1-x.md \
          plan_sync/DATABASE.md frontend/app/prisma/schema.prisma; do

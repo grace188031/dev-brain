@@ -1,6 +1,6 @@
 <!-- Canonical bug template (story-56-1, filed 2026-11-08; cut to the 6-line header by
      story-56-4, 2026-11-12). Derived from the newest complete bug docs in both components
-     (backend bug-610, bug-607), with the Fixture section from the IELTS report-quality rule
+     (backend bug-610, bug-607), with the Fixture section from the origin project's report-quality rule
      and the Lesson section CLAUDE.md "Lessons That Bind" asks for. Rules: plain `Key: value`
      header lines, no bold, no bullets; the FIRST word of Status is a vocabulary token (section
      A); Priority replaces the old Severity line; Effort is a size and equals the plan.json
@@ -63,7 +63,7 @@ diff hits a trigger; otherwise delete this section. One line each:}
 ## Fixture
 
 {Required when the fix touches a surface a project rule protects with a golden (for example
-the IELTS report-quality rule): the test or render golden that fails before the fix and passes after, with the red
+the origin project's report-quality rule): the test or render golden that fails before the fix and passes after, with the red
 count and the command. Otherwise optional; the seen-red count then goes under Verification.}
 
 ## Verification

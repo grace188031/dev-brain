@@ -1,5 +1,5 @@
 <!-- Canonical story template (story-56-1, filed 2026-11-08; cut to the 7-line header by
-     story-56-4, 2026-11-12). Derived from the IELTS repo's early story files. Rules: the header is plain `Key: value` lines, one per line, no
+     story-56-4, 2026-11-12). Derived from the origin project's early story files. Rules: the header is plain `Key: value` lines, one per line, no
      bold, no bullets, no table; the FIRST word of the Status line is one of the vocabulary tokens
      in section A; Effort is a size (XS | S | M | L | XL), not hours, and equals the plan.json
      `storyPoints`; every heading below stays in the file and "None" is a valid body, except the

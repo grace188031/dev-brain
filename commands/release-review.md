@@ -154,6 +154,11 @@ level (`high`), verifier model, finding count `n`, and the release decision from
 ``- HEAD_SHA (origin/staging = PR head): `<40 hex>` `` or as the table row `| HEAD_SHA | <40 hex> |`.
 A re-run adds its version ABOVE the earlier ones and keeps them: the first `HEAD_SHA` line in the
 file is the current one, and it is the one the tagger reads.
+This `HEAD_SHA` is not the value of `release_tag.py --tag --release-sha` (with or without `--past`), and neither is
+the merge commit. For a normal `--tag` the value is exactly the `RELEASE_SHA` that `--pre-merge` printed (a head that
+can be later than the reviewed one); if the tagger refuses because the merged head differs, STOP and go back to the
+user, never re-read the head to make it pass. Only `--tag --past` (a release never pre-merge checked) reads it from the
+merged PR's `headRefOid` (`gh pr view <pr> --json headRefOid`).
 
 The record holds `file:line` references and finding text only. Never paste a secret, token, DSN, email address or other
 personal data from the diff; paraphrase the line instead.

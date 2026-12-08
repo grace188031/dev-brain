@@ -999,6 +999,14 @@ patch release. A GitHub Release is optional: `gh release create <tag> --verify-t
 itself from the default branch).
 In a template repository it tags only `<series>-vX.Y.Z` from the template version file, never a component, behind a
 ruleset on `refs/tags/<series>-v*`, and refuses unless the API reads the repository as a GitHub template repository.
+For a normal `--tag`, `--release-sha` is exactly the `RELEASE_SHA` that `--pre-merge` printed in 12e, the head it
+checked. The tagger's only link between what `--pre-merge` checked and what merged is that the merged PR's
+`headRefOid` equals `--release-sha`. If the tagger refuses because the merged head differs from `RELEASE_SHA`, STOP and
+go back to the user: never read the head again (`gh pr view <N> --json headRefOid`) to make it pass, since that value
+always equals the merged head and would tag a head `--pre-merge` never checked.
+Only for `--tag --past` (a release that was not pre-merge checked when it merged, so there is no `RELEASE_SHA`) is the
+value read from the merged PR: its `headRefOid` (`gh pr view <N> --json headRefOid`). It is not the merge commit and not
+the review record's `HEAD_SHA` (which can be an earlier head, before the version and CHANGELOG commits).
 `--tag --past` tags a release that was not tagged when it merged: its merge commit must be on `origin/main`'s first-parent history
 (not merely reachable through a side branch), the review record must be at that merge commit with its `HEAD_SHA` (a
 commit that is an ancestor of the merge commit), the release config is the one committed at `origin/main`'s tip today, every
