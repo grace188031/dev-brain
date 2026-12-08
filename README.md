@@ -270,6 +270,21 @@ Claude Code installs a new copy of a plugin only when its version changes, and i
 every local install on the old code while CI certifies the new one. That is why a pin must be
 a release.
 
+#### Upgrading to v0.1.9 from v0.1.8
+
+- The bump: from a dev-brain clone checked out at `v0.1.9`, run
+  `bash <clone>/scripts/update-plugin.sh --prepare` in this checkout.
+- One hand edit: in `.github/workflows/locked-core.yml`, inside the `plan-lint-paths` keep
+  block, keep your pattern and end the `PLAN=` line the way the `GUARDED=` line below it ends:
+  `PLAN=$(grep -E '<your pattern>' <<< "$CHANGED") || [ "$?" -eq 1 ] || { echo "::error::Decide: the plan path match failed."; exit 1; }`.
+  The sync never changes a keep block, and `test-detect-changes.sh` is red (the bump PR's
+  Guard self-tests included) until the line is changed; its FAIL line prints it.
+- `--prepare` now says when the plugin on this machine is already the new version, and that a
+  session restarted before the merge on the old pin shows the SessionStart version mismatch
+  warning. A "local plugin is not verified" FAIL before the merge is expected: run the script
+  without `--prepare` after the merge.
+- The full list is in CHANGELOG.md, "Upgrading from v0.1.8".
+
 #### Upgrading to v0.1.8 from v0.1.7
 
 - The bump: from a dev-brain clone checked out at `v0.1.8`, run

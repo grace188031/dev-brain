@@ -4,7 +4,86 @@ Consumers pin a release: the full SHA of the commit a `v<version>` tag points at
 consumer's CI checks this). Each entry names the merge commit it was tagged on, added in the
 following release.
 
+## v0.1.9
+
+2026-12-08. A plan-lint trigger that could skip in silence, the lessons sweep's PR list paging,
+clearer `update-plugin.sh --prepare` output, and the origin app's name out of the plan
+templates. **An existing consumer reads "Upgrading from v0.1.8" below before it bumps its
+pin: its own `plan-lint-paths` keep block needs a one-line edit.**
+
+CI:
+
+- `locked-core.yml`: the `PLAN=` line in the `plan-lint-paths` keep block takes the
+  fail-on-error form of the `GUARDED=` and `PINNED=` lines below it. Before, `|| true` turned a
+  grep error (exit 2, for example a broken pattern) into an empty list, so Plan lint was skipped
+  with "No plan files touched". Now a grep error fails the Decide step.
+- `test-detect-changes.sh` reads only that form. A keep block that still ends in `|| true)` is a
+  FAIL that prints the line to write; new cases show the old form is not read and the new one
+  is.
+
+Lessons:
+
+- `lessons-sweep.sh`, when `gh` is refused and the unauthenticated REST list is read: pages are
+  asked for oldest first (`sort=created&direction=asc`), a PR seen on two pages counts once, and
+  a list of more than one page is read a second time. When the two sets of PR numbers differ (a
+  PR that closed between page requests can move another PR across a page boundary, where
+  neither request sees it), the report says the list may be incomplete; the second read is the
+  one swept. A run prints how many open PRs it read. The "may be incomplete" note on a clean
+  report that a consumer reported was not reproduced; new cases check that a clean report over
+  one or two pages carries no note.
+
+Pin bump (`update-plugin.sh --prepare`):
+
+- Step 3 installs the new version on this machine for the project before the bump PR merges.
+  When the install record shows it, the output now says so, and that a session restarted before
+  the merge in a checkout that still pins the old version shows the SessionStart "dev-brain
+  version mismatch" warning, which is expected until the PR merges.
+- When the record does not show it, the FAIL line says this is expected before the merge and
+  that running `update-plugin.sh` without `--prepare` after the merge clears it; the closing
+  "check(s) failed" line names it as the expected one. The exit code is still 1.
+
+Plan templates and docs:
+
+- `STORY_TEMPLATE.md`, `EPIC_TEMPLATE.md` and `BUG_TEMPLATE.md` cite "the origin project"
+  instead of the origin app's name. `test-literals.sh` check 9 now reads every file copied into
+  a new app (`template/`, `hooks/guard.conf.example`, `skills/plan-templates/` and the
+  `skills/arch-docs/` starters) against one list of origin words.
+- `release_tag.py` (usage and `--help`), `/dev-brain:save` Step 12g and
+  `/dev-brain:release-review` state that `--release-sha` is the release PR's final head commit
+  (`headRefOid`), not the merge commit and not the review record's `HEAD_SHA`.
+
+Upgrading from v0.1.8, in the pin-bump PR:
+
+1. From a dev-brain clone checked out at `v0.1.9`: `bash <clone>/scripts/update-plugin.sh
+   --prepare` in the consumer checkout.
+2. In `.github/workflows/locked-core.yml`, inside `# sync-brain:keep plan-lint-paths`, keep your
+   own pattern and change the end of the `PLAN=` line, so it reads (with your pattern in place
+   of `<your pattern>`):
+
+   ```
+             PLAN=$(grep -E '<your pattern>' <<< "$CHANGED") || [ "$?" -eq 1 ] || { echo "::error::Decide: the plan path match failed."; exit 1; }
+   ```
+
+   The sync does not change a keep block, so this edit is yours. Until it is made,
+   `.github/scripts/test-detect-changes.sh` is red (in the Guard self-tests job, the bump PR's
+   own included, and in the CI workflows that run it), and its FAIL line prints this line.
+   `--prepare` lists that script as "not run here", so it does not show the FAIL; run
+   `bash .github/scripts/test-detect-changes.sh` after the edit.
+3. The plan templates no longer name the origin app. Stories, epics and bugs already written
+   from the old templates keep their header comment as it is; new ones get the new wording.
+   Nothing to do.
+4. `--prepare` now says when the plugin on this machine is already the new version, and that a
+   session restarted before the merge on the old pin shows the version mismatch warning
+   (expected). If it ends "1 check(s) failed" and the only FAIL is "the local plugin is not
+   verified", that is expected before the merge: after the merge, run
+   `bash <clone>/scripts/update-plugin.sh` (without `--prepare`) from the consumer.
+5. The weekly lessons sweep, when it falls back to the unauthenticated list, reads a list of
+   more than 100 open dev-brain PRs twice, so it makes up to twice as many API calls (at most
+   20 of the 60 an hour).
+
 ## v0.1.8
+
+Tagged on `74774ce7e93acfb2fc538470033fe977af32bc66`.
 
 The architecture doc set every app keeps, a tagger for the template's own releases, and the
 findings of the first real pin bump and of the v0.1.7 gate review. **An existing consumer reads
