@@ -91,11 +91,18 @@ Upgrading from v0.1.8, in the pin-bump PR:
              PLAN=$(grep -E '<your pattern>' <<< "$CHANGED") || [ "$?" -eq 1 ] || { echo "::error::Decide: the plan path match failed."; exit 1; }
    ```
 
-   The sync does not change a keep block, so this edit is yours. Until it is made,
-   `.github/scripts/test-detect-changes.sh` is red (in the Guard self-tests job, the bump PR's
-   own included, and in the CI workflows that run it), and its FAIL line prints this line.
-   `--prepare` lists that script as "not run here", so it does not show the FAIL; run
-   `bash .github/scripts/test-detect-changes.sh` after the edit.
+   The sync does not change a keep block, so this edit is yours. Make it, and run
+   `bash .github/scripts/test-detect-changes.sh` until it passes, BEFORE you push the bump PR.
+   `--prepare` does not run that script (it lists it as "not run here"), so `--prepare` will
+   not show this failure; CI will (the Guard self-tests job, the bump PR's own included, and
+   the CI workflows that run it), and the script's FAIL line says why and prints the line to
+   write. The script reads the line only when:
+   - the workflow holds exactly one `PLAN=` line: replace the old line, do not add the new one
+     next to it;
+   - the line matches the one above exactly, apart from your pattern: any number of leading
+     spaces is fine, but no tab indent, no trailing spaces, no CRLF line ending, no trailing
+     comment and no error text of your own in the `echo`;
+   - your pattern holds no single quote (`'`).
 3. The plan templates no longer name the origin app. Stories, epics and bugs already written
    from the old templates keep their header comment as it is; new ones get the new wording.
    Nothing to do.
