@@ -84,7 +84,7 @@ jobs:
           # The plan directories (the directory of each plan.json listed in
           # plan_sync/board.config.json `plans`), the plan_sync/ docs and
           # config, and the schema source the database doc is generated from.
-          PLAN=$(grep -E '^(backend/backend_plan|frontend/frontend_plan)/|^plan_sync/|^frontend/app/prisma/schema\.prisma$' <<< "$CHANGED" || true)
+          PLAN=$(grep -E '^(backend/backend_plan|frontend/frontend_plan)/|^plan_sync/|^frontend/app/prisma/schema\.prisma$' <<< "$CHANGED") || [ "$?" -eq 1 ] || { echo "::error::Decide: the plan path match failed."; exit 1; }
           # sync-brain:end plan-lint-paths
           # grep: 1 = no match (fine), anything else = RED (the step runs under bash -e).
           GUARDED=$(grep -E '^\.claude/|^scripts/ci/|^CLAUDE\.md$|^\.github/workflows/|^\.github/scripts/' <<< "$CHANGED") || [ "$?" -eq 1 ] || { echo "::error::Decide: the guard path match failed."; exit 1; }

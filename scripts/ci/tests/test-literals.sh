@@ -175,8 +175,8 @@ for k in pr-branches plan-lint-paths guard-tests guard-extra-steps locked-re; do
 done
 report "$H" "locked-core.yml: every keep block (pr-branches, plan-lint-paths, guard-tests, guard-extra-steps, locked-re) is opened once and closed after" "locked-core.yml: a keep block is missing, doubled or unclosed"
 # shellcheck disable=SC2016  # literal workflow text: `$` in single quotes is intended
-if grep -q '# sync-brain:keep plan-lint-paths' <<< "$DECIDE" && grep -qE '^          PLAN=\$\(grep -E '\''.*'\'' <<< "\$CHANGED" \|\| true\)$' <<< "$DECIDE"; then
-  ok "locked-core.yml: the plan-lint-paths block lives in the decide step and keeps its PLAN=\$(grep -E '...' <<< \"\$CHANGED\" || true) line"
+if grep -q '# sync-brain:keep plan-lint-paths' <<< "$DECIDE" && grep -qE '^          PLAN=\$\(grep -E '\''.*'\'' <<< "\$CHANGED"\) \|\| \[ "\$\?" -eq 1 \] \|\| \{ echo "::error::Decide: the plan path match failed\."; exit 1; \}$' <<< "$DECIDE"; then
+  ok "locked-core.yml: the plan-lint-paths block lives in the decide step and keeps its fail-on-error PLAN=\$(grep -E '...' <<< \"\$CHANGED\") || [ \"\$?\" -eq 1 ] || { ...; exit 1; } line"
 else bad "locked-core.yml: plan-lint-paths is not in the decide step in its consumer format" "$(grep -n 'PLAN=' "$LC")"; fi
 G=$(line_no 'id: guards$'); X=$(line_no '^      # sync-brain:keep guard-extra-steps$'); XE=$(line_no '^      # sync-brain:end guard-extra-steps$'); R=$(line_no 'name: Name the failed step$')
 if [ -n "$X" ] && [ -n "$XE" ] && [ "$G" -lt "$X" ] && [ "$XE" -lt "$R" ] && ! sed -n "$((X + 1)),$((XE - 1))p" "$LC" | grep -qvE '^[[:space:]]*(#.*)?$'; then

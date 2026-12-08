@@ -209,9 +209,36 @@ else
 fi
 
 # ---- Plan lint trigger covers the plans, plan_sync/ and the schema source (batch-2026-11-21 A2) ----
-PLAN_TRIGGER_RE=$(sed -n "s/^ *PLAN=\$(grep -E '\(.*\)' <<< \"\$CHANGED\" || true)$/\1/p" "$LC")
-[ -n "$PLAN_TRIGGER_RE" ]
-check "Plan lint trigger read from locked-core.yml" "0" "$?"
+# The PLAN= line lives in the project's `plan-lint-paths` keep block, which sync-brain never
+# overwrites. Only the fail-on-error form is read (v0.1.9): the old `|| true)` ending turned a
+# grep error (exit 2, for example a bad pattern) into an empty PLAN, so plan lint was skipped
+# in silence.
+# shellcheck disable=SC2016  # literal workflow text: `$` in single quotes is intended
+PLAN_HEAD='PLAN=$(grep -E '"'"
+# shellcheck disable=SC2016
+PLAN_TAIL="' <<< \"\$CHANGED\")"' || [ "$?" -eq 1 ] || { echo "::error::Decide: the plan path match failed."; exit 1; }'
+# plan_trigger_re <file>: the pattern of its fail-on-error PLAN= line; nothing for any other form.
+plan_trigger_re() {
+  local line
+  line=$(grep -m1 -E '^ *PLAN=' "$1" | sed 's/^ *//')
+  case "$line" in
+    "$PLAN_HEAD"*"$PLAN_TAIL") line=${line#"$PLAN_HEAD"}; printf '%s\n' "${line%"$PLAN_TAIL"}" ;;
+  esac
+}
+printf '          %s%s%s\n' "$PLAN_HEAD" '^plan_sync/' "' <<< \"\$CHANGED\" || true)" > "$TMP/plan-old.yml"
+printf '          %s%s%s\n' "$PLAN_HEAD" '^plan_sync/' "$PLAN_TAIL" > "$TMP/plan-new.yml"
+check "B5 the old '|| true)' PLAN= form is not read" "" "$(plan_trigger_re "$TMP/plan-old.yml")"
+check "B5 the fail-on-error PLAN= form is read" "^plan_sync/" "$(plan_trigger_re "$TMP/plan-new.yml")"
+PLAN_TRIGGER_RE=$(plan_trigger_re "$LC")
+rc=1; [ -n "$PLAN_TRIGGER_RE" ] && rc=0
+check "Plan lint trigger read from locked-core.yml" "0" "$rc"
+if [ "$rc" -ne 0 ]; then
+  echo "      The plan-lint-paths keep block in .github/workflows/locked-core.yml has no PLAN= line in"
+  echo "      the fail-on-error form. Keep your own pattern and replace the line's ending, so it reads:"
+  echo "      $PLAN_HEAD<your pattern>$PLAN_TAIL"
+  echo "      (dev-brain CHANGELOG v0.1.9, \"Upgrading from v0.1.8\")."
+  PLAN_TRIGGER_RE='^$'
+fi
 pt_hit() { M=$(grep -E "$PLAN_TRIGGER_RE" <<< "$1" || true); [ -n "$M" ] && echo hit || echo empty; }
 for p in plan_sync/board.config.json backend/backend_plan/plan.json frontend/frontend_plan/stories/story-1-1-x.md \
          plan_sync/DATABASE.md frontend/app/prisma/schema.prisma; do
