@@ -272,11 +272,18 @@ rm -rf "$DT"
 report "$H" "locked-core.yml report step: names decide/fetch/plans/guards/lint failures and cancellations, a failure only the job status shows, a decide without outputs, a wanted check that skipped; never 'passed' in a failing job" "locked-core.yml report step misreports a combination"
 
 # 9. what lands in a consumer does not name the origin app as fact (consumer review, v0.1.4):
-# every template/ or guard.conf.example line that names it, its result or its generated output
-# says "for example" or "e.g." on that same line. A lesson there cites its origin as
-# "(origin project bug-617)", never by the app's name (CONTRIBUTING.md rule 8).
-H=$(grep -rniE 'ielts|band score|transcript' template/ hooks/guard.conf.example | grep -viE 'for example|e\.g\.' | cut -c1-160 || true)
-report "$H" "template/ and guard.conf.example name the origin app only in a line marked as an example" "the origin app's name, result or output as fact in a consumer-bound file"
+# every line copied into a new app that names it, its result, its generated output or its
+# domain words says "for example" or "e.g." on that same line. A lesson there cites its origin
+# as "(origin project bug-617)", never by the app's name (CONTRIBUTING.md rule 8).
+# Copied into a new app: template/, guard.conf.example, the plan templates (/dev-brain:start
+# writes stories, epics and bugs from them) and the arch-docs starters (not that skill's own
+# SKILL.md, which keeps its provenance note).
+ORIGIN_WORDS='ielts|band score|transcript|scoring|examiner|scoring_enabled|dead_scoring_jobs|examiner_reference'
+COPIED="template/ hooks/guard.conf.example skills/plan-templates/"
+COPIED_STARTERS=$(ls skills/arch-docs/*_TEMPLATE.md)
+# shellcheck disable=SC2086  # fixed lists of paths
+H=$(grep -rniE "$ORIGIN_WORDS" $COPIED $COPIED_STARTERS | grep -viE 'for example|e\.g\.' | cut -c1-160 || true)
+report "$H" "template/, guard.conf.example, the plan templates and the arch-docs starters name the origin app or its domain words only in a line marked as an example" "the origin app's name, result, output or domain word as fact in a file copied into a new app"
 
 # 10. a fresh consumer gets each keep block's template default on its first sync, so a default is
 # app-neutral: no origin ML library or model, advisory id, domain word, product env name or
@@ -294,9 +301,10 @@ for f in template/.github/workflows/*.yml template/.github/dependabot.yml templa
   [ -n "$h" ] && H="$H$h (bug id without 'origin project')"$'\n'
 done
 report "$H" "template keep-block defaults are app-neutral (no origin library, model, advisory id, domain word, env name or product path; bug ids cited as origin project)" "an origin-app value in a template keep-block default"
-# 10b. the origin's domain words nowhere in a consumer-bound file as fact (the self-tests' data too).
-H=$(grep -rniE 'scoring|examiner' template/ hooks/guard.conf.example | grep -viE 'for example|e\.g\.' | cut -c1-160 || true)
-report "$H" "template/ and guard.conf.example use no origin domain word (scoring, examiner) outside an example" "an origin domain word in a consumer-bound file"
+# 10b. (the origin's domain words, the self-tests' data too, are part of check 9's ORIGIN_WORDS.)
+# A starter that check 9 reads must exist, or the check reads nothing.
+H=""; [ -n "$COPIED_STARTERS" ] || H="no skills/arch-docs/*_TEMPLATE.md found"
+report "$H" "check 9 reads the arch-docs starters" "check 9 found no arch-docs starter to read"
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
