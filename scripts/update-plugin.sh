@@ -103,7 +103,14 @@
 #      its quoting, or one added after the last GUARD_ line.
 #   3. Steps 1 and 2 of the default mode with the new ref, settled against
 #      the step-2 file (not HEAD), then step 3's install record check (a
-#      mismatch is reported as a failed check).
+#      mismatch is reported as a failed check). This installs the new version
+#      on this machine for the project before the bump PR merges: when the
+#      record shows it, the output says so, and that a session restarted
+#      before the merge on the old pin prints the SessionStart version
+#      mismatch warning (expected). When the record does not show it, the
+#      FAIL line and the closing line say that this one is expected before
+#      the merge and is cleared by running this script without --prepare
+#      after the merge (the exit code stays 1).
 #   4. This checkout's scripts/ci/sync-brain.sh --root <consumer> --check
 #      (exit 3 or 4 stops; drift, exit 1, is expected and only information:
 #      the sync writes it), then the sync. Then one PASS or FAIL line each,
@@ -319,6 +326,12 @@ recovery() {
 sync_closing() {
   printf '  Then restart the Claude Code session; SessionStart must read "dev-brain plugin %s loaded".\n' "${OLD_VER:-<version>}"
 }
+# mismatch_note: what a session started before the bump PR merges shows, once the plugin on
+# this machine is the new version.
+mismatch_note() {
+  printf 'A session restarted before the merge in a checkout whose .claude/guard.conf still pins v%s (for example the main checkout on %s) loads v%s and shows the SessionStart warning "dev-brain version mismatch": expected until the PR merges and that checkout has it.' \
+    "${OLD_VER:-<the old version>}" "$INTEG" "$VER"
+}
 prepare_closing() {
   printf '\n  Left for you:\n'
   printf '  - the hand edits the upgrade notes name (keep blocks, settings.json hook entries, locked paths);\n'
@@ -329,6 +342,7 @@ prepare_closing() {
   if [ "$LOCAL_OK" = yes ]; then
     printf '  - restart the Claude Code session so the new plugin loads; SessionStart must read "dev-brain plugin %s loaded".\n' "$VER"
     printf '    (The local plugin is already v%s; after the PR merges, run update-plugin.sh without --prepare only if a session does not read that.)\n' "$VER"
+    printf '    %s\n' "$(mismatch_note)"
   else
     printf '  - the local plugin is not confirmed at v%s: after the PR merges, run bash %s from the consumer,\n' "$VER" "$(q "$PLUGIN/scripts/update-plugin.sh")"
     printf '    then restart the session; SessionStart must read "dev-brain plugin %s loaded".\n' "$VER"
@@ -880,7 +894,10 @@ record_check "$VER" "$TARGET"
 LOCAL_OK=$REC_OK
 if [ "$LOCAL_OK" = no ]; then
   CHECKS_FAILED=$((CHECKS_FAILED + 1))
-  say "FAIL  the local plugin is not verified at v$VER / $TARGET (above); the bump itself goes on"
+  say "FAIL  the local plugin is not verified at v$VER / $TARGET (above); the bump itself goes on. Before the bump PR merges this is expected: it clears when you run bash $(q "$PLUGIN/scripts/update-plugin.sh") (without --prepare) from the consumer after the merge"
+else
+  say "the dev-brain plugin on this machine is now v$VER for this project, before the bump PR merges"
+  say "$(mismatch_note)"
 fi
 
 step 4 "Sync the consumer files with this checkout's sync-brain.sh; run the consumer checks"
@@ -1014,7 +1031,11 @@ if [ "$LINT_FAILED" = yes ]; then
   say "the plan lint of v$VER fails on this consumer (FAIL above): this must be fixed in the consumer (the docs or config v$VER requires) before or with the bump PR; CI fails on the next PR that touches a plan directory"
 fi
 if [ "$CHECKS_FAILED" -gt 0 ]; then
-  say "$CHECKS_FAILED check(s) failed (FAIL lines above): fix them in this branch before the PR; the edits are kept"
+  if [ "$LOCAL_OK" = no ]; then
+    say "$CHECKS_FAILED check(s) failed (FAIL lines above): of these, \"the local plugin is not verified\" is expected before the merge (run update-plugin.sh without --prepare after it); fix the others in this branch before the PR; the edits are kept"
+  else
+    say "$CHECKS_FAILED check(s) failed (FAIL lines above): fix them in this branch before the PR; the edits are kept"
+  fi
   exit 1
 fi
 say "done: the bump to v$VER is ready for review on $BR"
