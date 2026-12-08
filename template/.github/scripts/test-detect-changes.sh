@@ -217,24 +217,47 @@ fi
 PLAN_HEAD='PLAN=$(grep -E '"'"
 # shellcheck disable=SC2016
 PLAN_TAIL="' <<< \"\$CHANGED\")"' || [ "$?" -eq 1 ] || { echo "::error::Decide: the plan path match failed."; exit 1; }'
-# plan_trigger_re <file>: the pattern of its fail-on-error PLAN= line; nothing for any other form.
+# plan_trigger_re <file> [why]: the pattern of its fail-on-error PLAN= line; nothing when the
+# file does not hold exactly one PLAN= line (a second one, for example the old line left below
+# the new one, wins at run time), when that line is in another form, or when the pattern holds
+# a single quote (it would close the quote early). With "why", prints the reason instead.
 plan_trigger_re() {
-  local line
-  line=$(grep -m1 -E '^ *PLAN=' "$1" | sed 's/^ *//')
-  case "$line" in
-    "$PLAN_HEAD"*"$PLAN_TAIL") line=${line#"$PLAN_HEAD"}; printf '%s\n' "${line%"$PLAN_TAIL"}" ;;
-  esac
+  local line n why=''
+  n=$(grep -c -E '^[[:space:]]*PLAN=' "$1")
+  if [ "$n" -ne 1 ]; then
+    why="the workflow has $n PLAN= lines; it must have exactly one (remove the old one)"
+  else
+    line=$(grep -E '^ *PLAN=' "$1" | sed 's/^ *//')
+    case "$line" in
+      "$PLAN_HEAD"*"$PLAN_TAIL") line=${line#"$PLAN_HEAD"}; line=${line%"$PLAN_TAIL"}
+        case "$line" in
+          *"'"*) why="the pattern in the PLAN= line holds a single quote" ;;
+        esac ;;
+      *) why="the PLAN= line is not in the fail-on-error form, exactly (leading spaces only: no tab indent, trailing spaces, CRLF, trailing comment or other error text)" ;;
+    esac
+  fi
+  if [ "${2:-}" = why ]; then printf '%s\n' "$why"
+  elif [ -z "$why" ]; then printf '%s\n' "$line"; fi
 }
 printf '          %s%s%s\n' "$PLAN_HEAD" '^plan_sync/' "' <<< \"\$CHANGED\" || true)" > "$TMP/plan-old.yml"
 printf '          %s%s%s\n' "$PLAN_HEAD" '^plan_sync/' "$PLAN_TAIL" > "$TMP/plan-new.yml"
 check "B5 the old '|| true)' PLAN= form is not read" "" "$(plan_trigger_re "$TMP/plan-old.yml")"
 check "B5 the fail-on-error PLAN= form is read" "^plan_sync/" "$(plan_trigger_re "$TMP/plan-new.yml")"
+# The new line added above the old one, the old one left below: at run time the later
+# assignment wins, so the reader must read nothing.
+cat "$TMP/plan-new.yml" "$TMP/plan-old.yml" > "$TMP/plan-two.yml"
+check "B5 two PLAN= lines (new above old) are not read" "" "$(plan_trigger_re "$TMP/plan-two.yml")"
+# A quote inside the pattern slot closes the quote early: the line has the right head and
+# tail but greps an empty string at run time.
+printf '          %s%s%s\n' "$PLAN_HEAD" "^plan_sync/' <<< \"\" || true; : '" "$PLAN_TAIL" > "$TMP/plan-quote.yml"
+check "B5 a pattern holding a single quote is not read" "" "$(plan_trigger_re "$TMP/plan-quote.yml")"
 PLAN_TRIGGER_RE=$(plan_trigger_re "$LC")
 rc=1; [ -n "$PLAN_TRIGGER_RE" ] && rc=0
 check "Plan lint trigger read from locked-core.yml" "0" "$rc"
 if [ "$rc" -ne 0 ]; then
-  echo "      The plan-lint-paths keep block in .github/workflows/locked-core.yml has no PLAN= line in"
-  echo "      the fail-on-error form. Keep your own pattern and replace the line's ending, so it reads:"
+  echo "      Why: $(plan_trigger_re "$LC" why)."
+  echo "      The plan-lint-paths keep block in .github/workflows/locked-core.yml must hold exactly one"
+  echo "      PLAN= line, in the fail-on-error form. Keep your own pattern and replace the line's ending, so it reads:"
   echo "      $PLAN_HEAD<your pattern>$PLAN_TAIL"
   echo "      (dev-brain CHANGELOG v0.1.9, \"Upgrading from v0.1.8\")."
   PLAN_TRIGGER_RE='^$'

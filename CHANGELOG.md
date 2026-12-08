@@ -17,9 +17,13 @@ CI:
   fail-on-error form of the `GUARDED=` and `PINNED=` lines below it. Before, `|| true` turned a
   grep error (exit 2, for example a broken pattern) into an empty list, so Plan lint was skipped
   with "No plan files touched". Now a grep error fails the Decide step.
-- `test-detect-changes.sh` reads only that form. A keep block that still ends in `|| true)` is a
-  FAIL that prints the line to write; new cases show the old form is not read and the new one
-  is.
+- `test-detect-changes.sh` reads only that form, and only when the workflow holds exactly one
+  `PLAN=` line (a new line added above the old one would pass while the old one, assigned
+  later, wins at run time) and the pattern holds no single quote (a quote closes the pattern
+  early, so a crafted line could pass while grepping an empty string). Any other case is a FAIL
+  that says why (the number of `PLAN=` lines, a quote in the pattern, or not the exact form)
+  and prints the line to write; new cases show the old form, two `PLAN=` lines and a quoted
+  pattern are not read and the new form is.
 
 Lessons:
 
