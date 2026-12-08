@@ -587,6 +587,109 @@ class OpenPrs(Gate):
         self.assertUsage(self.gate(self.HEAD, extra=self.prs([[]])))
 
 
+# ── row content: characters, HTML comments, length, the raw id cell ──────────
+class RowContent(Gate):
+    def test_characters_outside_the_allow_list_are_named_by_code_point(self) -> None:
+        for ch, name in (("️", "U+FE0F"), ("ㅤ", "U+3164"), (" ", "U+00A0"), ("　", "U+3000"),
+                         ("é", "U+0301"), ("", "U+E000"), ("​", "U+200B")):
+            with self.subTest(code_point=name):
+                r = self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + f" a{ch}b")))
+                self.assertRefused(r, name)
+                self.assertNotIn(ch, r.stdout + r.stderr)
+
+    def test_the_allow_listed_section_sign_passes(self) -> None:
+        self.assertPass(self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + " See §3 of the guide."))))
+
+    def test_an_html_comment_is_refused(self) -> None:
+        for bad in (" <!-- x -->", " <!-- open", " close -->"):
+            with self.subTest(bad=bad):
+                self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + bad))), "HTML comment")
+
+    def test_a_placeholder_in_angle_brackets_passes(self) -> None:
+        self.assertPass(self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + " Name it `<word>-<n>`."))))
+
+    def test_an_over_length_row_is_refused(self) -> None:
+        import lesson_gate as lg
+        r = row("C2", NEW[0])
+        long_row = row("C2", NEW[0] + " pad" * ((lg.ROW_CAP - len(r)) // 4 + 1))
+        self.assertGreater(len(long_row), lg.ROW_CAP)
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", long_row)), str(lg.ROW_CAP))
+
+    def test_the_raw_id_cell_has_exactly_one_space_each_side(self) -> None:
+        for bad in (f"|C2 | {NEW[0]} | o | p |", f"|  C2 | {NEW[0]} | o | p |", f"| C2  | {NEW[0]} | o | p |"):
+            with self.subTest(row=bad):
+                self.assertRefused(self.gate(insert_after(BASE, "| C1 ", bad)), "id cell")
+
+    def test_the_commit_message_follows_the_row_characters(self) -> None:
+        head = insert_after(BASE, "| C1 ", row("C2", NEW[0]))
+        for ch, name in ((" ", "U+00A0"), ("️", "U+FE0F"), ("\t", "U+0009"), ("\x1b", "U+001B")):
+            with self.subTest(code_point=name):
+                self.assertRefused(self.gate(head, msg=f"docs(lessons): C2{ch}x\n"), "commit message", name)
+        self.assertPass(self.gate(head, msg="docs(lessons): C2, see §4\n\nBody.\n"))
+
+    def test_the_commit_message_cap(self) -> None:
+        head = insert_after(BASE, "| C1 ", row("C2", NEW[0]))
+        self.assertRefused(self.gate(head, msg="docs(lessons): C2\n\n" + "word " * 400 + "\n"), "2000")
+
+    def test_every_live_row_passes_the_content_rules(self) -> None:
+        import lesson_gate as lg
+        rows = [line for line in LESSONS.read_text(encoding="utf-8").split("\n") if line.startswith("|")]
+        self.assertGreater(len(rows), 100)
+        bad = {line[:24]: lg.content_findings(line) for line in rows if lg.content_findings(line)}
+        self.assertEqual(bad, {})
+
+
+# ── duplicates hidden from lessons_check's normalisation ─────────────────────
+class WrappedDuplicates(Gate):
+    P2 = "Never pipe into `grep -q` under `set -o pipefail`: grep exits at the first match and the writer gets SIGPIPE."
+
+    def test_wrapped_in_a_provenance_parenthesis(self) -> None:
+        lesson = f"Keep it short (2026-01-01 {self.P2})"
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", lesson))), "duplicate", "P2")
+
+    def test_wrapped_in_a_link_target(self) -> None:
+        lesson = f"Keep it short [here]({self.P2})"
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", lesson))), "duplicate", "P2")
+
+    def test_wrapped_in_a_bug_reference_parenthesis(self) -> None:
+        lesson = f"Keep it short (bug-9 {self.P2})"
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", lesson))), "duplicate", "P2")
+
+    def test_wrapped_copy_of_a_row_inserted_before_it(self) -> None:
+        r = self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0]), row("C3", f"Short (2026-01-01 {NEW[0]})")))
+        self.assertRefused(r, "duplicate", "C2")
+
+
+# ── tables ───────────────────────────────────────────────────────────────────
+class Tables(Gate):
+    def test_a_suffix_id_section_takes_the_next_number(self) -> None:
+        base = insert_after(BASE, "| P2 ", "| P12a | A suffixed row stays in its section like any other row. | o | p |")
+        self.staging = self.repo.commit([self.main], {LPATH: base})
+        self.assertPass(self.gate(insert_after(base, "| P12a ", row("P13", NEW[0]))))
+
+    def test_a_fenced_table_is_not_a_lessons_table(self) -> None:
+        fenced = ("\n## 9. Example\n\n```markdown\n| # | Lesson | Source | What prevents it now |\n"
+                  "|---|---|---|---|\n| F1 | an example row in a code block | o | p |\n```\n")
+        base = BASE + fenced
+        self.staging = self.repo.commit([self.main], {LPATH: base})
+        self.assertRefused(self.gate(insert_after(base, "| F1 ", row("F2", NEW[0]))), "end of")
+
+
+# ── the summary hides nothing ────────────────────────────────────────────────
+class Summary(Gate):
+    def test_every_cell_in_full_and_the_sha256(self) -> None:
+        import hashlib
+        lesson = NEW[0] + " " + " ".join(f"detail{n}" for n in range(40))       # well over 160 characters
+        new = row("C2", lesson, origin="an example project, story-12, 2026-12-08", prevents="a CI check named x")
+        r = self.gate(insert_after(BASE, "| C1 ", new))
+        self.assertPass(r)
+        self.assertIn(lesson, r.stdout)
+        self.assertIn("an example project, story-12, 2026-12-08", r.stdout)
+        self.assertIn("a CI check named x", r.stdout)
+        self.assertIn(hashlib.sha256(new.encode("utf-8")).hexdigest(), r.stdout)
+        self.assertNotIn("more characters", r.stdout)
+
+
 # ── exit 2: usage, a git failure, malformed input (never a pass) ─────────────
 class Usage(Gate):
     HEAD = insert_after(BASE, "| C1 ", row("C2", NEW[0]))

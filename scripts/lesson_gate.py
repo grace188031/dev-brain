@@ -50,8 +50,8 @@ ONE-COMMIT. Otherwise the PR is exactly one commit on the staging tip: <head> is
 
 MESSAGE. The head commit's message (the text after the commit header, not the
    author or committer name and email, which are not checked or scanned) is UTF-8,
-   at most MESSAGE_CAP characters, and holds no control, format or line-separator
-   character other than a newline.
+   at most MESSAGE_CAP characters, and holds only newlines and the characters rule
+   R1 allows in a row.
 
 TREE. `git diff-tree -r --no-renames --raw <staging> <head>` lists exactly one entry:
    path skills/lessons/LESSONS.md, status M, old and new mode 100644. Any other path
@@ -66,22 +66,24 @@ every line count. The head is either:
 LESSON-ONLY. The parent text with one to MAX_ROWS lines INSERTED and nothing else
    (every parent line appears in the head, in order and byte-identical). Each
    inserted line:
-   R1. holds no control, format or line-separator character (Unicode Cc, Cf, Cs,
-       Zl, Zp: a CR, a tab, an ANSI escape, U+2028, a bidi override);
-   R2. (reserved);
+   R1. is at most ROW_CAP characters, and holds only printable ASCII (U+0020 to
+       U+007E) and the characters of ALLOWED_EXTRA; any other character is refused,
+       named by its code point (`U+XXXX`, never the character itself);
+   R2. holds no `<!--` and no `-->` (an HTML comment is invisible when rendered);
    R3. starts with `|`, ends with an unescaped `|`, and is not a header or separator
        row;
    R4. sits directly after the last row of an existing lessons table of the parent:
-       a table with a header row and a separator row, whose
+       a table outside fenced code with a header row and a separator row, whose
        header's first column is `#` or `Id` and which has a Lesson or Rule column
-       (lessons_check.header_columns), not marked `dev-brain:skip`, and whose rows
-       all carry an id of one prefix. That
+       (lessons_check.header_columns), not marked `dev-brain:skip`, and whose rows'
+       ids (lessons_check.ID_RE: a letter suffix allowed) share one prefix. That
        table must hold the LAST row, in file order, whose first cell has that prefix
        (where lessons_check.append_row appends). Several inserted rows at one place
        are appended in order; a row mid-table, before the separator, after the blank
        line below a table, in prose or in a new section is refused;
    R5. has as many cells as its table's header (lessons_check.split_cells), none empty;
-   R6. its id (first cell) is exactly the table's prefix plus
+   R6. its RAW first cell (the text between the first two `|`) is exactly one space,
+       the id, one space, as append_row writes it; the id is the table's prefix plus
        one more than the highest number of that prefix in the first cell of ANY `|`
        line of the parent, of the rows inserted before it, or of
        lessons_check.RESERVED_IDS; no letter suffix;
@@ -89,8 +91,11 @@ LESSON-ONLY. The parent text with one to MAX_ROWS lines INSERTED and nothing els
        private paths, ...). A refusal names the finding class and lessons_check's
        redacted form; the row itself is never printed;
    R8. its Lesson cell is not a `duplicate` (lessons_check.classify) of a lesson of the
-       parent file or of a row inserted before it. `near` passes and is printed as a
-       note; a lesson with no words left after normalisation is refused;
+       parent file or of a row inserted before it, compared twice: as lessons_check
+       normalises it, and again with every character other than letters, digits,
+       whitespace and `-` turned into a space first (so text hidden in parentheses, a
+       link target or a date-carrying aside is compared too). `near` passes and is
+       printed as a note; a lesson with no words left after normalisation is refused;
    R9. with --open-prs-json: no OTHER open PR with a lower number, whose head is in the
        same repository as its base and on a `lesson/...` branch, holds the same lesson
        (lessons_check.pr_holding), so of two PRs with one lesson the older one wins.
@@ -99,7 +104,7 @@ LESSON-ONLY. The parent text with one to MAX_ROWS lines INSERTED and nothing els
 
 RETRACT. The parent text with one to MAX_ROWS whole lines REMOVED and nothing else
    changed. Every removed line is a row of a lessons table of the parent (as R4
-   recognises tables) whose id (first cell) is NOT
+   recognises tables) whose raw-cell id (R6's form, a letter suffix allowed) is NOT
    the first cell of any `|` line of main's skills/lessons/LESSONS.md: only
    candidates, rows that never reached main, can be retracted. The head must still
    parse. The removed ids are printed.
@@ -110,13 +115,15 @@ per PR.
 Output. Every text that comes from the PR (paths, ids, cells, notes) is printed
 through shown(): control, format and line-separator characters become `?`, `::` and
 `##[` are broken up (no line can be a workflow command), `%` becomes `%25` (no `%0A`
-command escape), a run of three backticks is broken, and long values are cut. A
-refused row is never echoed; a passing row's id and the start of its Lesson cell are.
+command escape) and a run of three backticks is broken. A refused row is never
+echoed. A passing row is printed in full: its id, its sha256, and every cell under
+its header's name, so the batch reviewer's summary hides nothing.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -137,7 +144,15 @@ MESSAGE_CAP = 2000                  # characters of the head commit's message
 OPEN_PRS_CAP = 500                  # same-repository lesson PRs into staging
 GIT_TIMEOUT = 30
 SHA_RE = re.compile(r"[0-9a-f]{40}")
-ROW_ID = re.compile(r"([A-Z]{1,3})(\d+)")
+ROW_ID = re.compile(r"([A-Z]{1,3})(\d+)[a-z]?")      # lessons_check.ID_RE, with the prefix captured
+RAW_ID_CELL = re.compile(r"\| ([A-Z]{1,3}\d+[a-z]?) \|")   # append_row's `| <id> |`, nothing else
+# R1. A row (and the commit message) holds printable ASCII and these characters only:
+# the live skills/lessons/LESSONS.md on main (2026-12-08, 217 `|` lines) uses ASCII
+# plus U+00A7 (the section sign, 9 times) and nothing else.
+ALLOWED_EXTRA = frozenset("§")
+# R1. The longest `|` line of that file is 783 characters; 1,500 leaves room and bounds
+# the shape check's time (ten rows of 19,900 characters took 29 s).
+ROW_CAP = 1500
 
 
 class InputError(Exception):
@@ -218,13 +233,20 @@ class Table:
 
 def tables(lines: list[str]) -> list[Table]:
     """The tables of a file split into lines: a `|` header followed by a separator row,
-    then every directly following `|` line as a row (lessons_check._parse's shape)."""
+    then every directly following `|` line as a row (lessons_check._parse's shape).
+    Lines inside fenced code (lessons_check._parse's fence rule) hold no table."""
     out: list[Table] = []
     cur: Table | None = None
+    fence = False
     i = 0
     while i < len(lines):
         line = lines[i]
-        if not line.startswith("|"):
+        if line.lstrip().startswith("```"):
+            fence = not fence
+            cur = None
+            i += 1
+            continue
+        if fence or not line.startswith("|"):
             cur = None
             i += 1
             continue
@@ -271,6 +293,47 @@ def last_row_of(lines: list[str], prefix: str) -> int | None:
         if line.startswith("|") and re.fullmatch(rf"{prefix}\d+[a-z]?", lc.split_cells(line)[0]):
             last = i
     return last
+
+
+def bad_characters(text: str, also: str = "") -> list[str]:
+    """The code points outside printable ASCII, ALLOWED_EXTRA and `also`, as `U+XXXX`."""
+    bad = sorted({ord(ch) for ch in text if not ("\x20" <= ch <= "\x7e" or ch in ALLOWED_EXTRA or ch in also)})
+    return [f"U+{cp:04X}" for cp in bad]
+
+
+def content_findings(line: str) -> list[str]:
+    """R1 and R2 for one inserted line: length, characters, HTML comment markers."""
+    if len(line) > ROW_CAP:
+        return [f"{len(line)} characters: a row has at most {ROW_CAP}"]
+    out = []
+    bad = bad_characters(line)
+    if bad:
+        out.append("a character outside printable ASCII and the allow-list: " + ", ".join(bad[:8])
+                   + (f" and {len(bad) - 8} more" if len(bad) > 8 else ""))
+    if "<!--" in line or "-->" in line:
+        out.append("an HTML comment marker (`<!--` or `-->`): a comment is invisible when rendered")
+    return out
+
+
+def raw_id(line: str) -> str | None:
+    """The id of a row whose RAW first cell is one space, the id, one space."""
+    m = RAW_ID_CELL.match(line)
+    return m.group(1) if m else None
+
+
+def plain(text: str) -> str:
+    """R8's second reading: every character but letters, digits, whitespace and `-`
+    becomes a space, so lessons_check.tokens strips no parenthesis, link or comment."""
+    return re.sub(r"[^A-Za-z0-9\s-]", " ", text)
+
+
+def duplicate_of(results: tuple) -> str | None:
+    """`<id> (score s)` of the first `duplicate` among (lessons_check's reading, plain()
+    reading) classify results, or None."""
+    for (verdict, nearest), how in zip(results, ("", ", text in parentheses or links included")):
+        if verdict == "duplicate":
+            return f"{shown(nearest[0]['id'], 20)} (score {nearest[0]['score']}{how})"
+    return None
 
 
 def first_cells(lines: list[str]) -> set[str]:
@@ -382,10 +445,10 @@ def commit_message(git: Git, head: str) -> tuple[str | None, list[str]]:
     reasons = []
     if len(msg) > MESSAGE_CAP:
         reasons.append(f"the commit message has {len(msg)} characters: at most {MESSAGE_CAP}")
-    bad = sorted({ch for ch in msg if ch != "\n" and _unsafe(ch)})
+    bad = bad_characters(msg, also="\n")
     if bad:
-        reasons.append("the commit message holds a character a row may not hold: "
-                       + ", ".join(f"U+{ord(c):04X}" for c in bad[:8]))
+        reasons.append("the commit message holds a character outside printable ASCII, newline and the "
+                       "allow-list: " + ", ".join(bad[:8]))
     return msg, reasons
 
 
@@ -401,6 +464,7 @@ def lesson_only(parent_text: str, head_text: str, added: list[tuple[int, int, st
     corpus = parent_lessons(parent_text)
     if not corpus:
         raise InputError("the staging LESSONS.md has no lesson rows (not the lessons file?)")
+    plain_corpus = [lc.Entry(e.id, plain(e.text), e.path, e.line) for e in corpus]
     by_point = {t.rows[-1] + 1: t for t in tables(base) if t.lessons and t.rows}
     reasons: list[str] = []
     notes: list[str] = []
@@ -409,8 +473,9 @@ def lesson_only(parent_text: str, head_text: str, added: list[tuple[int, int, st
     extra_lines: list[str] = []          # inserted rows so far, for the id counter
     for n, (point, lineno, line) in enumerate(added, 1):
         where = f"inserted line {n} (head line {lineno})"
-        if any(_unsafe(ch) for ch in line):
-            reasons.append(f"{where}: a control, format or line-separator character (a CR, tab or escape)")
+        content = content_findings(line)
+        if content:
+            reasons += [f"{where}: {c}" for c in content]
             continue
         s = line
         if not (s.startswith("|") and s.endswith("|") and not s.endswith("\\|")):
@@ -425,12 +490,16 @@ def lesson_only(parent_text: str, head_text: str, added: list[tuple[int, int, st
             reasons.append(f"{where}: not at the end of the last table of its section (a row is appended "
                            "after the last row of an existing lessons table, nowhere else)")
             continue
-        rid = cells[0]
         if len(cells) != table.ncols:
             reasons.append(f"{where}: {len(cells)} columns, its table has {table.ncols}")
             continue
         if any(not c.strip() for c in cells):
             reasons.append(f"{where}: an empty cell")
+            continue
+        rid = raw_id(s)
+        if rid is None:
+            reasons.append(f"{where}: the id cell is not `| <id> |` (one space, the id, one space, as "
+                           "lessons_check.py append writes it)")
             continue
         want = f"{table.prefix}{max(used_numbers(base + extra_lines, table.prefix)) + 1}"
         if rid != want:
@@ -442,18 +511,22 @@ def lesson_only(parent_text: str, head_text: str, added: list[tuple[int, int, st
             continue
         les = lc.header_columns(lc.split_cells(base[table.header]))[1]
         lesson = cells[les]
+        plain_seen = [lc.Entry(e.id, plain(e.text), e.path, e.line) for e in seen]
         try:
             verdict, nearest = lc.classify(lesson, corpus)
-            mine = lc.classify(lesson, seen)[0] if seen else "new"
+            mine = lc.classify(lesson, seen) if seen else ("new", [])
+            p_verdict, p_nearest = lc.classify(plain(lesson), plain_corpus)
+            p_mine = lc.classify(plain(lesson), plain_seen) if seen else ("new", [])
         except lc.ParseError:
             reasons.append(f"{rid}: the lesson has no words left after normalisation")
             continue
-        if verdict == "duplicate":
-            reasons.append(f"{rid}: duplicate of {shown(nearest[0]['id'], 20)} (score {nearest[0]['score']})")
+        dup = duplicate_of(((verdict, nearest), (p_verdict, p_nearest)))
+        if dup is not None:
+            reasons.append(f"{rid}: duplicate of {dup}")
             continue
-        if mine == "duplicate":
-            other = lc.classify(lesson, seen)[1][0]["id"]
-            reasons.append(f"{rid}: duplicate of {shown(other, 20)}, inserted in this PR")
+        dup = duplicate_of((mine, p_mine))
+        if dup is not None:
+            reasons.append(f"{rid}: duplicate of {dup}, inserted in this PR")
             continue
         if prs:
             held = lc.pr_holding(lesson, [p for p in prs if p["number"] < pr_number])
@@ -488,7 +561,10 @@ def retract(git: Git, main: str, parent_text: str, head_text: str, gone: list[in
         if j not in rows:
             reasons.append(f"removed line {j + 1} is not a row of a lessons table: a retraction removes rows only")
             continue
-        rid = lc.split_cells(base[j])[0]
+        rid = raw_id(base[j])
+        if rid is None:
+            reasons.append(f"removed line {j + 1} has no `| <id> |` id cell: only an appended row can be retracted")
+            continue
         if rid in on_main:
             reasons.append(f"removed row {shown(rid, 20)} is on main: only a candidate (a row that never "
                            "reached main) can be retracted")
@@ -600,9 +676,10 @@ def decide(args: argparse.Namespace) -> int:
             return refused(reasons, "LESSON-ONLY")
         print(f"Lesson gate: PASS (rule LESSON-ONLY): {len(accepted)} row(s) appended: "
               + ", ".join(shown(rid, 20) for rid, _, _ in accepted))
-        for rid, s, _ in accepted:
-            lesson = lc.row_lesson(s)
-            print(f"- {shown(rid, 20)}: {shown(lesson[1] if lesson else '', 160)}")
+        for rid, s, table in accepted:      # in full: ROW_CAP bounds it, the batch review reads it all
+            print(f"- {shown(rid, 20)}  sha256 {hashlib.sha256(s.encode('utf-8')).hexdigest()}")
+            for name, cell in zip(lc.split_cells(base[table.header]), lc.split_cells(s)):
+                print(f"    {shown(name, 60)}: {shown(cell, 4 * ROW_CAP)}")
         for note in notes:
             print(f"note: {note}")
         rows_text = "".join(s + "\n" for _, s, _ in accepted)
