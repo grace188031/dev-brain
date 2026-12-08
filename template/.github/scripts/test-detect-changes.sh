@@ -107,6 +107,28 @@ new_locked=$(git -C "$TMP" -c core.quotepath=off diff --no-renames --name-only "
 [ "$SEEN_RED" = 1 ] && check "OLD Locked Core on models/ move (seen red: empty)" "empty" "$([ -n "$old_locked" ] && echo hit || echo empty)"
 check "NEW Locked Core on models/ move" "hit" "$([ -n "$new_locked" ] && echo hit || echo empty)"
 
+# ---- Locked Core: a grep error is RED, not "No locked core files touched" (v0.1.9) ----
+# The workflow's own LOCKED= line (outside every keep block), run as the step runs it
+# (bash -e, then the step's set -uo pipefail): a LOCKED_RE that is not a valid extended
+# regex must fail the step, never read as an empty list.
+check "locked-core.yml has exactly one LOCKED= line" "1" "$(grep -c -E '^[[:space:]]*LOCKED=' "$LC")"
+LOCKED_LINE=$(grep -E '^[[:space:]]*LOCKED=' "$LC" | sed 's/^[[:space:]]*//')
+# lc_gate <LOCKED_RE> <CHANGED>: prints "<exit status>:<LOCKED>".
+lc_gate() {
+  local out rc
+  # shellcheck disable=SC2016  # $LOCKED is expanded by the child shell
+  out=$(LOCKED_RE=$1 CHANGED=$2 bash -e -c 'set -uo pipefail; '"$LOCKED_LINE"'; printf "%s" "$LOCKED"' 2>/dev/null)
+  rc=$?
+  printf '%s:%s\n' "$rc" "$out"
+}
+LC_BROKEN=$(lc_gate '^(\.github/' '.github/workflows/ci.yml')
+check "Locked core: a broken LOCKED_RE fails the step" "1" "${LC_BROKEN%%:*}"
+check "... with an ::error:: line, never 'No locked core files touched'" "1:::error::Locked core check:" "${LC_BROKEN%% the locked path*}"
+check "Locked core: a valid LOCKED_RE, no locked path: empty, exit 0" "0:" "$(lc_gate '^\.github/' 'README.md')"
+check "Locked core: a valid LOCKED_RE, a locked path: listed, exit 0" "0:.github/workflows/ci.yml" "$(lc_gate '^\.github/' 'README.md
+.github/workflows/ci.yml')"
+check "Locked core: an empty diff: empty, exit 0" "0:" "$(lc_gate '^\.github/' '')"
+
 # ---- Locked Core: the paths a required check runs from (story-58-2 part B2) --
 # pull_request workflows run the PR branch's own workflow files and scripts, so
 # a PR editing them can change what a check enforces; each needs the user's

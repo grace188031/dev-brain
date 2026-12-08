@@ -21,7 +21,8 @@ name: Locked Core
 # "Expected" forever (docs.github.com "Handling skipped but required checks",
 # read 2026-11-08). The job now runs on every PR: no locked path in the diff
 # exits 0 ("No locked core files touched."), a locked path without the
-# `security-reviewed` label exits 1, and a failed diff exits 1 (fail closed).
+# `security-reviewed` label exits 1, and a failed diff or a failed LOCKED_RE
+# match exits 1 (fail closed).
 # LOCKED_RE below is the gate; the old trigger list was only a pre-filter.
 on:
   pull_request:
@@ -363,13 +364,17 @@ jobs:
           # story-58-9 review: --no-renames lists a move's OLD path too (a
           # `git mv` of a models/*.py file out of models/ must still trip the
           # gate); core.quotepath=off prints non-ASCII paths raw so the ^
-          # anchors match. The `grep ... || true` capture below cannot
-          # SIGPIPE (no -q). Tested by .github/scripts/test-detect-changes.sh.
+          # anchors match. The match reads a here-string (no pipe, no -q, so
+          # no SIGPIPE), and (v0.1.9) a grep error (exit 2, for example a
+          # LOCKED_RE that is not a valid extended regex) fails the step
+          # instead of reading as "No locked core files touched"; only grep's
+          # exit 1 (no match) is an empty list. Tested by
+          # .github/scripts/test-detect-changes.sh.
           if ! CHANGED=$(git -c core.quotepath=off diff --no-renames --name-only "origin/$BASE_REF...HEAD"); then
             echo "::error::Could not diff against origin/$BASE_REF - refusing to pass a security gate on an unknown diff."
             exit 1
           fi
-          LOCKED=$(printf '%s\n' "$CHANGED" | grep -E "$LOCKED_RE" || true)
+          LOCKED=$(grep -E "$LOCKED_RE" <<< "$CHANGED") || [ "$?" -eq 1 ] || { echo "::error::Locked core check: the locked path match failed (is LOCKED_RE a valid extended regex?). Refusing to pass a security gate on an unknown match."; exit 1; }
           if [ -z "$LOCKED" ]; then
             echo "No locked core files touched."
             exit 0

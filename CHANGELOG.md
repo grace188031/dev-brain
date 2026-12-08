@@ -24,6 +24,12 @@ CI:
   that says why (the number of `PLAN=` lines, a quote in the pattern, or not the exact form)
   and prints the line to write; new cases show the old form, two `PLAN=` lines and a quoted
   pattern are not read and the new form is.
+- `locked-core.yml`, Locked core check: the `LOCKED=` line (outside every keep block, so the
+  sync brings it) reads the diff from a here-string and fails on a grep error. Before,
+  `| grep -E "$LOCKED_RE" || true` turned a `LOCKED_RE` that is not a valid extended regex into
+  an empty list, so the security gate printed "No locked core files touched" and passed. Now
+  the step fails with an `::error::` line. `test-detect-changes.sh` runs the workflow's own
+  `LOCKED=` line with a broken, a matching and a non-matching pattern.
 
 Lessons:
 
@@ -89,6 +95,10 @@ Upgrading from v0.1.8, in the pin-bump PR:
 5. The weekly lessons sweep, when it falls back to the unauthenticated list, reads the list
    twice when dev-brain has 100 or more open PRs, so it makes up to twice as many API calls (at
    most 20 of the 60 an hour). Nothing to do.
+6. The Locked core check now fails when `LOCKED_RE` is not a valid extended regex, where it
+   used to pass with "No locked core files touched". The sync brings the change; nothing to
+   do, unless your own `locked-re` keep block holds an invalid pattern: then the check goes
+   red until you fix it.
 
 ## v0.1.8
 
