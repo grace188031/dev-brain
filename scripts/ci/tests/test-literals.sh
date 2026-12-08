@@ -327,7 +327,7 @@ else
   [ "$(grep -cE 'uses:' "$LG")" -eq 1 ] || H="${H}more or fewer than one uses: (only the checkout)"$'\n'
   grep -qF "uses: $CO_PIN" "$LG" || H="${H}the checkout is not ci.yml's pin ($CO_PIN)"$'\n'
   grep -qE '^          persist-credentials: false$' "$LG" || H="${H}no persist-credentials: false"$'\n'
-  grep -qE 'git merge-base --is-ancestor HEAD origin/main' "$LG" || H="${H}no ancestor-of-main check of the checked-out commit"$'\n'
+  grep -qF 'merge-base --is-ancestor HEAD refs/remotes/origin/main' "$LG" || H="${H}no ancestor-of-main check of the checked-out commit"$'\n'
   report "$H" "lesson-gate.yml: one uses:, ci.yml's checkout pin, persist-credentials false, the checked-out commit verified as main's" "lesson-gate.yml: checkout"
   H=""
   grep -qxF 'permissions: {}' "$LG" || H="${H}workflow-level permissions is not {}"$'\n'

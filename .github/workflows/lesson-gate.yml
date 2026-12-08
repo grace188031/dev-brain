@@ -11,16 +11,17 @@ name: Lesson gate
 #   pull_request runs the workflow file of the PR's own merge commit, so the PR
 #   could rewrite its judge. pull_request_target runs the workflow file of the
 #   default branch (main) and checks out main by default.
-# - Nothing from the PR head is checked out or executed. The PR's changed-file
-#   list and its copy of skills/lessons/LESSONS.md are fetched from the API as
-#   DATA into $RUNNER_TEMP and only read by main's scripts.
+# - Nothing from the PR head is checked out or executed. The PR head and staging
+#   are fetched as git OBJECTS into private refs (refs/gate/head,
+#   refs/remotes/origin/staging) and read only by main's script through git
+#   plumbing, bound to the event's head SHA.
 # - The token is read-only (contents, pull requests) and no secret is used, so
 #   even a flaw in the judge cannot write anything (ADR 0002: no stored
 #   credential, no bot).
 # - Every event value reaches a shell through env:, never through ${{ }} inside
 #   run: text (a branch name or title could otherwise become shell code).
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] the judge must be main's code: no PR code is checked out or run, the token is read-only, no secret is used, PR content is fetched as data only
+  pull_request_target: # zizmor: ignore[dangerous-triggers] the judge must be main's code: no PR code is checked out or run, the token is read-only, no secret is used, the PR is fetched as git objects only
     branches: [staging]
     # edited: the base branch can be changed after opening; re-judge then.
     types: [opened, synchronize, reopened, edited, ready_for_review]
@@ -77,49 +78,46 @@ jobs:
         run: |
           set -euo pipefail
           [ "$BASE_REF" = staging ] || { echo "::error::This gate judges PRs into staging only."; exit 1; }
-          git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
-          HEAD_NOW=$(git rev-parse HEAD)
-          echo "checked out: $HEAD_NOW; origin/main: $(git rev-parse origin/main)"
-          if ! git merge-base --is-ancestor HEAD origin/main; then
+          G=(git -c core.fsmonitor=false -c protocol.file.allow=never)
+          "${G[@]}" fetch --no-tags --no-recurse-submodules --quiet origin +refs/heads/main:refs/remotes/origin/main
+          HEAD_NOW=$("${G[@]}" rev-parse --verify 'HEAD^{commit}')
+          echo "checked out: $HEAD_NOW; main: $("${G[@]}" rev-parse --verify 'refs/remotes/origin/main^{commit}')"
+          if ! "${G[@]}" merge-base --is-ancestor HEAD refs/remotes/origin/main; then
             echo "::error::The checked-out commit $HEAD_NOW is not on main: refusing to judge with code that is not main's."
             exit 1
           fi
 
-      # The PR as DATA, through the base repository's API with the job's
-      # read-only GITHUB_TOKEN. Any failed call fails the job (set -e; no
-      # `|| true`): an error body is never read as an answer.
-      # The head may be a fork: its LESSONS.md is fetched by commit sha through
-      # the BASE repository's API (a PR's head commits are reachable there, as
-      # refs/pull/<n>/head); if that fetch fails, the job fails.
-      - name: Fetch the PR's files, both LESSONS.md copies and the compare result (data only)
+      # The PR as git OBJECTS, never checked out or executed: staging's tip and
+      # the PR head (refs/pull/<n>/head, which the base repository holds for a
+      # fork too) into private refs, by full ref name (a tag named main or
+      # staging can confuse nothing). The fetched head must be the event's head
+      # SHA; when the PR moved, the newer commit has its own run.
+      # The open PRs into staging are the only API read (data; any failure
+      # fails the job: set -e, no `|| true`).
+      - name: Fetch the PR head and staging as objects, and the open PRs (data only)
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The head sha is not 40 hex characters."; exit 1; }
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The base sha is not 40 hex characters."; exit 1; }
           [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::The PR number is not a number."; exit 1; }
+          G=(git -c core.fsmonitor=false -c protocol.file.allow=never)
+          "${G[@]}" fetch --no-tags --no-recurse-submodules --quiet origin \
+            "+refs/heads/staging:refs/remotes/origin/staging" "+refs/pull/$PR_NUMBER/head:refs/gate/head"
+          GOT=$("${G[@]}" rev-parse --verify 'refs/gate/head^{commit}')
+          if [ "$GOT" != "$HEAD_SHA" ]; then
+            echo "::error::The PR moved (fetched $GOT, the event names $HEAD_SHA); a newer run judges it."
+            exit 1
+          fi
           D="$RUNNER_TEMP/gate"
           mkdir -p "$D"
-          # Every page of the files list, merged into one array.
-          gh api --paginate --slurp "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" > "$D/pages.json"
-          jq -e 'if type == "array" and all(.[]; type == "array") then add // [] else error("not a list of pages") end' \
-            "$D/pages.json" > "$D/files.json"
-          echo "changed files: $(jq length "$D/files.json")"
-          gh api -H "Accept: application/vnd.github.raw+json" \
-            "repos/$REPO/contents/skills/lessons/LESSONS.md?ref=$BASE_SHA" > "$D/base.md"
-          gh api -H "Accept: application/vnd.github.raw+json" \
-            "repos/$REPO/contents/skills/lessons/LESSONS.md?ref=$HEAD_SHA" > "$D/head.md"
-          gh api "repos/$REPO/compare/main...$HEAD_SHA" --jq .ahead_by > "$D/ahead.txt"
-          echo "ahead_by (head commits not on main): $(cat "$D/ahead.txt")"
-          # Open lesson PRs into staging, for the older-PR-wins duplicate rule.
-          gh pr list --repo "$REPO" --base staging --state open --limit 500 \
-            --json number,headRefName,isCrossRepository,body > "$D/prs.json"
-          [ "$(jq length "$D/prs.json")" -lt 500 ] || { echo "::error::500 or more open PRs into staging: the list may be incomplete."; exit 1; }
+          # Every open PR into staging, every page; the script keeps only the
+          # same-repository lesson/... ones before it counts anything.
+          gh api --paginate --slurp "repos/$REPO/pulls?state=open&base=staging&per_page=100" > "$D/prs.json"
+          echo "open PRs into staging: $(jq '[.[][]] | length' "$D/prs.json")"
 
       # gitleaks is REQUIRED here (a lesson that reaches staging is public): the
       # same pin as ci.yml's Python tools job; the version and digest move
@@ -140,17 +138,24 @@ jobs:
           tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
           "$RUNNER_TEMP/gitleaks-bin/gitleaks" version
 
-      # The decision: main's scripts/lesson_gate.py over the fetched data
-      # (-I: no PYTHON* variable, no user site, no current-directory import).
+      # The decision: main's scripts/lesson_gate.py over the fetched objects
+      # (-I: no PYTHON* variable, no user site, no current-directory import),
+      # given rev-parsed commit SHAs, never ref names.
       - name: Judge
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The head sha is not 40 hex characters."; exit 1; }
+          G=(git -c core.fsmonitor=false -c protocol.file.allow=never)
+          STAGING=$("${G[@]}" rev-parse --verify 'refs/remotes/origin/staging^{commit}')
+          MAIN=$("${G[@]}" rev-parse --verify 'refs/remotes/origin/main^{commit}')
+          echo "head $HEAD_SHA; staging $STAGING; main $MAIN"
           D="$RUNNER_TEMP/gate"
           rc=0
-          python3 -I scripts/lesson_gate.py --files "$D/files.json" --base "$D/base.md" --head "$D/head.md" \
-            --ahead-by "$D/ahead.txt" --open-prs-json "$D/prs.json" --pr-number "$PR_NUMBER" \
+          python3 -I scripts/lesson_gate.py --repo . --head "$HEAD_SHA" --staging "$STAGING" --main "$MAIN" \
+            --open-prs-json "$D/prs.json" --pr-number "$PR_NUMBER" \
             --rows-out "$D/rows.txt" > "$D/gate.out" 2>&1 || rc=$?
           # The script prints PR text only through its sanitiser (no workflow command).
           cat "$D/gate.out"
