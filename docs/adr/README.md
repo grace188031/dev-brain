@@ -10,7 +10,8 @@ One file per decision: `docs/adr/NNNN-short-title.md`, numbered from 0001, never
 
 Each record starts with four header lines:
 
-- **Status**: Accepted, or Superseded by NNNN.
+- **Status**: Accepted, or Superseded by NNNN. Proposed only for a decision the maintainer has
+  taken whose first part is being built; it says what makes it Accepted.
 - **Date**: the date the decision was made, YYYY-MM-DD.
 - **Decided**: who made it.
 - **Replaces**: the record it supersedes, or none.
@@ -44,3 +45,4 @@ sentences.
 | [0004](0004-lesson-publishing-needs-confirmation.md) | A lesson is published only after its author's confirmation, and reaches consumers only through a reviewed release | Accepted | 2026-12-03 |
 | [0005](0005-one-planning-workflow.md) | One planning workflow: epics and stories with a linted index | Accepted | 2026-12-05 |
 | [0006](0006-one-supported-stack.md) | One supported kind of stack | Accepted | 2026-12-06 |
+| [0007](0007-lesson-gate-and-staging.md) | Lesson PRs land on staging automatically through the Lesson gate; consumers get them only through a reviewed release | Proposed | 2026-12-08 |

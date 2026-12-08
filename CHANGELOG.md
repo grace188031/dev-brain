@@ -4,6 +4,17 @@ Consumers pin a release: the full SHA of the commit a `v<version>` tag points at
 consumer's CI checks this). Each entry names the merge commit it was tagged on, added in the
 following release.
 
+## Unreleased
+
+- **Lesson gate (first step of the staging lesson loop, ADR 0007, Proposed).**
+  `.github/workflows/lesson-gate.yml` judges PRs into `staging` with `scripts/lesson_gate.py`
+  (rules in its docstring): a main -> staging sync passes; otherwise only rows appended to
+  `skills/lessons/LESSONS.md` pass, with the next ids, a clean shape check, a clean gitleaks
+  scan and no duplicate. It runs on `pull_request_target` from `main`'s code, checks out no PR
+  code, and reads the PR as data with a read-only token. `test-literals.sh` section 11 pins
+  these properties. Nothing changes for consumers yet: lesson PRs still target `main` until
+  `/dev-brain:promote-lesson` moves to `staging`.
+
 ## v0.1.9
 
 2026-12-08. A plan-lint trigger that could skip in silence, the lessons sweep's PR list paging,
