@@ -27,8 +27,9 @@
 #     and do not say whether it may READ another public repository's pull requests,
 #     so when that call is refused, unauthenticated REST calls read the same public
 #     list page by page, oldest first (at most 10 pages of 100; 60 calls an hour per
-#     runner address), and read it twice when it spans more than one page. A list
-#     that may be cut short is said so in the report and the issue.
+#     runner address), and read it twice when the first read fills a whole page (100
+#     or more open PRs), sweeping the union of both reads. A list that may be cut
+#     short is said so in the report and the issue.
 # A failure to obtain either input, or a sweep that does not produce a valid
 # result, means the sweep could not run: a warning in the job summary, a
 # comment on the open sweep issue when there is one, and exit 0, never a false
@@ -104,11 +105,15 @@ git -C "$PLUGIN" show "refs/remotes/upstream/$BRANCH:skills/lessons/LESSONS.md" 
 # MAX_PRS: gh with that --limit, REST page by page until a short page, at most
 # MAX_PAGES pages (a broken or hostile server cannot loop it), oldest first, and a PR
 # seen on two pages counts once. A PR that closes between two page requests moves a
-# later PR up across the page boundary, where neither request sees it, so a list of
-# more than one page is read a second time and the two sets of PR numbers must be
-# equal. A list that may be cut short (the limit or the cap reached, a later page
-# failed, the two reads differ) still runs the sweep, on the last read, whose report
-# then says so (a lesson already proposed may be listed as missed).
+# later PR up across the page boundary, where neither request sees it, so when the first
+# REST read fills a whole page (100 or more open PRs) and reaches its end, the list is read
+# a second time (so at most 2 x MAX_PAGES requests). The sweep runs on the UNION of the PRs
+# of both reads, so the first complete read is never thrown away: a failed second read
+# (on any page) and two reads whose PR numbers differ each mark the list incomplete. A
+# list that may be cut short (the limit or the cap reached, a later page of the first read
+# failed, the second read failed, the two reads differ) still runs the sweep, whose report
+# then says so (a lesson already proposed may be listed as missed). Only page 1 of the
+# first read failing means the sweep could not run.
 PER_PAGE=100; MAX_PAGES=10; MAX_PRS=$((PER_PAGE * MAX_PAGES))
 INCOMPLETE=''
 # add_page <page file> <list file>: append a page (a JSON array of PRs) to the list,
@@ -144,44 +149,64 @@ print(len(d) if isinstance(d, list) else 0)' "$T/pulls.json" 2>/dev/null) || N=0
   [ "$N" -ge "$MAX_PRS" ] && INCOMPLETE="gh pr list returned $N PRs, its limit"
 else
   SHAPE=rest
-  # read_rest: the whole list into pulls.json; sets PAGES to the number of pages read.
+  # read_rest <list file>: the whole list into <list file>. Sets PAGES to the number of
+  # pages that held a PR, and FAILED to "" (the read reached a short page), or to the reason
+  # it stopped early. FAILED_PAGE is the page that failed (0 when none). Never exits.
   read_rest() {
-    printf '[]' > "$T/pulls.json"
-    PAGES=1
+    local page=1 n
+    printf '[]' > "$1"
+    PAGES=0; FAILED=''; FAILED_PAGE=0
     while :; do
       if ! curl -fsS --max-time 30 -H 'Accept: application/vnd.github+json' \
-           "$API/repos/$SLUG/pulls?state=open&sort=created&direction=asc&per_page=$PER_PAGE&page=$PAGES" -o "$T/page.json" 2> "$T/curl.err"; then
-        [ "$PAGES" -eq 1 ] && cannot "could not list dev-brain's open PRs (gh: $(head -c 150 "$T/gh-pr.err" | tr '\n' ' '); unauthenticated API: $(head -c 150 "$T/curl.err" | tr '\n' ' '))"
-        INCOMPLETE="page $PAGES of the unauthenticated list failed"
+           "$API/repos/$SLUG/pulls?state=open&sort=created&direction=asc&per_page=$PER_PAGE&page=$page" -o "$T/page.json" 2> "$T/curl.err"; then
+        FAILED="page $page of the unauthenticated list failed"; FAILED_PAGE=$page
         break
       fi
-      if ! N=$(add_page "$T/page.json" "$T/pulls.json"); then
-        [ "$PAGES" -eq 1 ] && cannot "dev-brain's open PR list is not a JSON array of pull requests"
-        INCOMPLETE="page $PAGES of the unauthenticated list is not a JSON array of pull requests"
+      if ! n=$(add_page "$T/page.json" "$1"); then
+        FAILED="page $page of the unauthenticated list is not a JSON array of pull requests"; FAILED_PAGE=$page
         break
       fi
-      [ "$N" -lt "$PER_PAGE" ] && break
-      if [ "$PAGES" -ge "$MAX_PAGES" ]; then
-        INCOMPLETE="the unauthenticated list stopped at $MAX_PAGES pages ($MAX_PRS PRs)"
+      [ "$n" -gt 0 ] && PAGES=$((PAGES + 1))
+      [ "$n" -lt "$PER_PAGE" ] && break
+      if [ "$page" -ge "$MAX_PAGES" ]; then
+        FAILED="the unauthenticated list stopped at $MAX_PAGES pages ($MAX_PRS PRs)"; FAILED_PAGE=0
         break
       fi
-      PAGES=$((PAGES + 1))
+      page=$((page + 1))
     done
+    LAST_PAGE=$page
   }
   # numbers <list file>: the list's PR numbers, sorted, one per line.
   numbers() { python3 -I -c 'import json, sys
 print("\n".join(sorted(str(p["number"]) for p in json.load(open(sys.argv[1], encoding="utf-8")))))' "$1"; }
-  read_rest
-  if [ "$PAGES" -gt 1 ] && [ -z "$INCOMPLETE" ]; then
+  # The first read. Its page 1 failing means there is no list at all: the sweep cannot run.
+  read_rest "$T/pulls.json"
+  if [ "$FAILED_PAGE" -eq 1 ]; then
+    case $FAILED in
+      *"not a JSON array"*) cannot "dev-brain's open PR list is not a JSON array of pull requests" ;;
+      *) cannot "could not list dev-brain's open PRs (gh: $(head -c 150 "$T/gh-pr.err" | tr '\n' ' '); unauthenticated API: $(head -c 150 "$T/curl.err" | tr '\n' ' '))" ;;
+    esac
+  fi
+  INCOMPLETE=$FAILED
+  HELD=$PAGES; READS=once
+  # The first read filled at least one whole page (100 or more open PRs) and reached its
+  # end: read it again. The first complete read is never thrown away: the sweep runs on the
+  # union of both reads (a PR counts once), so a PR either read saw counts as proposed.
+  if [ "$LAST_PAGE" -gt 1 ] && [ -z "$INCOMPLETE" ]; then
+    READS=twice
+    read_rest "$T/second.json"
     numbers "$T/pulls.json" > "$T/first.txt" || cannot "dev-brain's open PR list could not be read back"
-    read_rest
-    if [ -z "$INCOMPLETE" ]; then
-      numbers "$T/pulls.json" > "$T/second.txt" || cannot "dev-brain's open PR list could not be read back"
-      cmp -s "$T/first.txt" "$T/second.txt" \
-        || INCOMPLETE="the open-PR list changed between two reads (a PR opened or closed meanwhile)"
+    numbers "$T/second.json" > "$T/second.txt" || cannot "dev-brain's open PR list could not be read back"
+    add_page "$T/second.json" "$T/pulls.json" > /dev/null || cannot "dev-brain's open PR list could not be read back"
+    if [ "$FAILED_PAGE" -gt 0 ]; then
+      INCOMPLETE="the second read of the open-PR list failed on page $FAILED_PAGE ($FAILED); the sweep used the first read plus what the second returned"
+    elif [ -n "$FAILED" ]; then
+      INCOMPLETE="the second read of the open-PR list did not end ($FAILED); the sweep used the first read plus what the second returned"
+    elif ! cmp -s "$T/first.txt" "$T/second.txt"; then
+      INCOMPLETE="the open-PR list changed between two reads (a PR opened or closed meanwhile); the sweep used the PRs of both reads"
     fi
   fi
-  echo "lessons sweep: read $(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1], encoding="utf-8"))))' "$T/pulls.json") open dev-brain PRs ($PAGES page(s), unauthenticated)"
+  echo "lessons sweep: read $(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1], encoding="utf-8"))))' "$T/pulls.json") open dev-brain PRs ($HELD page(s) holding a PR, read $READS, unauthenticated)"
 fi
 python3 -I - "$T/pulls.json" "$T/prs.json" "$SHAPE" <<'PY' || cannot "dev-brain's open PR list is not a JSON array of pull requests"
 import json, sys

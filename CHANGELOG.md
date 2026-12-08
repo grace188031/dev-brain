@@ -25,12 +25,17 @@ Lessons:
 
 - `lessons-sweep.sh`, when `gh` is refused and the unauthenticated REST list is read: pages are
   asked for oldest first (`sort=created&direction=asc`), a PR seen on two pages counts once, and
-  a list of more than one page is read a second time. When the two sets of PR numbers differ (a
-  PR that closed between page requests can move another PR across a page boundary, where
-  neither request sees it), the report says the list may be incomplete; the second read is the
-  one swept. A run prints how many open PRs it read. The "may be incomplete" note on a clean
-  report that a consumer reported was not reproduced; new cases check that a clean report over
-  one or two pages carries no note.
+  when the first read fills a whole page (100 or more open PRs) and reaches its end, the list is
+  read a second time (at most 2 x 10 page requests). The sweep runs on the union of the PRs of
+  both reads, so the first complete read is never thrown away and a PR either read saw counts as
+  proposed. When the second read fails on any page, or the two sets of PR numbers differ (a PR
+  that closed between page requests can move another PR across a page boundary, where neither
+  request sees it), the report says the list may be incomplete and why ("the second read ...
+  failed on page N" or "the open-PR list changed between two reads"). Only a failure on page 1
+  of the first read means the sweep could not run. A run prints how many open PRs it read, the
+  number of pages that held a PR, and whether the list was read once or twice. The "may be
+  incomplete" note on a clean report that a consumer reported was not reproduced; new cases check
+  that a clean report over one or two pages carries no note.
 
 Pin bump (`update-plugin.sh --prepare`):
 
@@ -77,9 +82,9 @@ Upgrading from v0.1.8, in the pin-bump PR:
    (expected). If it ends "1 check(s) failed" and the only FAIL is "the local plugin is not
    verified", that is expected before the merge: after the merge, run
    `bash <clone>/scripts/update-plugin.sh` (without `--prepare`) from the consumer.
-5. The weekly lessons sweep, when it falls back to the unauthenticated list, reads a list of
-   more than 100 open dev-brain PRs twice, so it makes up to twice as many API calls (at most
-   20 of the 60 an hour).
+5. The weekly lessons sweep, when it falls back to the unauthenticated list, reads the list
+   twice when dev-brain has 100 or more open PRs, so it makes up to twice as many API calls (at
+   most 20 of the 60 an hour). Nothing to do.
 
 ## v0.1.8
 

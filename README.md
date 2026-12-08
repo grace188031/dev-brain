@@ -283,6 +283,9 @@ a release.
   session restarted before the merge on the old pin shows the SessionStart version mismatch
   warning. A "local plugin is not verified" FAIL before the merge is expected: run the script
   without `--prepare` after the merge.
+- The weekly lessons sweep, on its unauthenticated fallback, reads the open-PR list twice when
+  dev-brain has 100 or more open PRs (the first read fills a whole page) and sweeps the union of
+  both reads; nothing to do.
 - The full list is in CHANGELOG.md, "Upgrading from v0.1.8".
 
 #### Upgrading to v0.1.8 from v0.1.7
