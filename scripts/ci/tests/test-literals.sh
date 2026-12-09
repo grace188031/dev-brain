@@ -512,5 +512,107 @@ PERMS=$(awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+: / { sub(
 [ "$PERMS" = "$(printf '      contents: read\n      pull-requests: read')" ] || H="${H}the job's permissions are not exactly contents: read, pull-requests: read: $PERMS"$'\n'
 report "$H" "ci.yml: --maintainer-edit only under a live label added after this run was created, a failed read fails the step, only the label step holds the token" "ci.yml: the maintainer-edit label"
 
+# 12. The lesson batch notice (.github/workflows/lesson-batch-notice.yml): a daily run with a
+# write token (issues) that reads staging, a public branch anyone's lesson can reach. It must
+# stay a scheduled or manual run of main's code: no pull request trigger, no checkout of
+# staging (staging is fetched as git objects and read by main's script), the token in one step
+# only (the step that runs gh, never the one that runs Python), nothing interpolated into run:
+# text, no step output or environment file, one run at a time. Not pinned by a digest (the
+# file is expected to change); each property below is checked, and each check is shown to
+# fail on a deliberately broken copy of the file (12b), so none of them can rot into a pass.
+NB=.github/workflows/lesson-batch-notice.yml
+# notice_findings <file>: one `[tag] reason` line per broken property, nothing when sound.
+notice_findings() {
+  local f=$1 trig perms runs n
+  trig=$(awk '/^on:/ { v = $0; sub(/^on:[[:space:]]*/, "", v); if (v != "") print "inline:" v; inb = 1; next }
+              inb && /^[^[:space:]#]/ { inb = 0 }
+              inb && /^  [A-Za-z_]+:/ { k = $1; sub(/:.*/, "", k); print k }' "$f" | sort | tr '\n' ' ')
+  [ "$trig" = "schedule workflow_dispatch " ] || echo "[triggers] the triggers are not exactly schedule and workflow_dispatch: $trig"
+  n=$(grep -nE 'pull_request|workflow_run|repository_dispatch|issue_comment' "$f" || true)
+  [ -z "$n" ] || echo "[triggers] an event other than schedule or workflow_dispatch is named: $n"
+  grep -qxF 'permissions: {}' "$f" || echo "[permissions] workflow-level permissions is not {}"
+  [ "$(grep -cE '^[[:space:]]*permissions:' "$f")" -eq 2 ] || echo "[permissions] not exactly two permissions: keys (the workflow's {} and the job's)"
+  perms=$(awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+: / { print; next } p { p = 0 }' "$f")
+  [ "$perms" = "$(printf '      contents: read\n      issues: write')" ] || echo "[permissions] the job's permissions are not exactly contents: read, issues: write: $perms"
+  n=$(grep -nE 'write-all|read-all|secrets\.' "$f" || true)
+  [ -z "$n" ] || echo "[permissions] a blanket permission or a secret: $n"
+  # shellcheck disable=SC2016  # literal workflow text
+  { [ "$(grep -c 'GH_TOKEN' "$f")" -eq 1 ] && [ "$(grep -c 'github\.token' "$f")" -eq 1 ] \
+    && grep -qxF '          GH_TOKEN: ${{ github.token }}' "$f"; } \
+    || echo "[token] GH_TOKEN / github.token is not on exactly one line, the env of one step"
+  runs=$(awk '
+    r && /^[[:space:]]*$/ { print; next }
+    r { match($0, /^ */); if (RLENGTH > ind) { print; next } r = 0 }
+    /^[[:space:]]*(- )?run:/ { v = $0; sub(/^[[:space:]]*(- )?run:[[:space:]]*/, "", v)
+      if (v ~ /^[|>]/) { match($0, /^ */); ind = RLENGTH; r = 1 } else print v }' "$f")
+  [ -n "$runs" ] || echo "[run] no run: block found (the checks read nothing)"
+  # The token step: the one whose env holds GH_TOKEN, from its `- name:` to the next step.
+  n=$(awk '/^      - name:/ { if (hit) exit; buf = "" } { buf = buf $0 "\n" } /GH_TOKEN/ { hit = 1 } END { if (hit) printf "%s", buf }' "$f" \
+      | grep -nE 'python|scripts/' || true)
+  [ -z "$n" ] || echo "[token] the step with the token runs a script: $n"
+  # shellcheck disable=SC2016  # the literal `${{` is the pattern
+  n=$(grep -nF '${{' <<< "$runs" || true)
+  [ -z "$n" ] || echo "[run] an expression interpolated into run: text: $n"
+  n=$(grep -nE 'GITHUB_(OUTPUT|ENV|PATH)' "$f" || true)
+  [ -z "$n" ] || echo "[run] a step output or environment-file write: $n"
+  n=$(grep -nE '\b(checkout|switch|worktree|archive|restore)\b' <<< "$runs" || true)
+  [ -z "$n" ] || echo "[staging] a checkout/switch/worktree/archive/restore in a run: block: $n"
+  n=$(grep -nE '^[[:space:]]*(ref|repository):' "$f" || true)
+  [ -z "$n" ] || echo "[staging] a ref:/repository: key (the checkout must take the default branch, never staging): $n"
+  [ "$(grep -cE 'uses:' "$f")" -eq 1 ] || echo "[staging] more or fewer than one uses: (only the checkout)"
+  grep -qxF '          persist-credentials: false' "$f" || echo "[staging] the checkout does not set persist-credentials: false"
+  grep -qF 'fetch --no-tags --no-recurse-submodules --quiet origin +refs/heads/staging:refs/notice/staging' "$f" \
+    || echo "[staging] staging is not fetched as objects into refs/notice/staging"
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qF 'python3 -I scripts/lesson_notice.py --repo . --main "$MAIN" --staging "$STAGING"' "$f" \
+    || echo "[run] the decision is not python3 -I scripts/lesson_notice.py on the rev-parsed commits"
+  # shellcheck disable=SC2016  # literal workflow text
+  [ "$(grep -cF -- '--body-file "$D/body.md"' "$f")" -eq 2 ] || echo "[run] the issue body is not passed as a file on create and edit"
+  { grep -qE '^concurrency:$' "$f" && grep -qxF '  cancel-in-progress: false' "$f"; } \
+    || echo "[concurrency] no workflow-level concurrency group with cancel-in-progress: false"
+}
+if [ ! -f "$NB" ]; then
+  bad "the lesson batch notice workflow exists" "missing: $NB"
+else
+  H=$(notice_findings "$NB")
+  report "$H" "lesson-batch-notice.yml: schedule + workflow_dispatch only, permissions {} then contents read + issues write, the token in one step that runs no script, staging never checked out, nothing interpolated into run: text, one run at a time" "lesson-batch-notice.yml"
+  # 12b. Each check fails on a broken copy. break_copy <mode> <anchor line> <text>: the file
+  # with <text> inserted after (mode after) or put in place of (mode replace) the first line
+  # equal to <anchor>; nothing is written when the anchor is missing (the case then fails).
+  NT=$(mktemp -d "${TMPDIR:-/tmp}/notice-test.XXXXXX")
+  break_copy() {
+    awk -v mode="$1" -v anchor="$2" -v text="$3" '
+      !done && $0 == anchor { done = 1; if (mode == "after") print; print text; next } { print }
+      END { if (!done) exit 1 }' "$NB" > "$NT/broken.yml" || : > "$NT/broken.yml"
+  }
+  H=""
+  # case <tag> <mode> <anchor> <text>
+  bcase() {
+    local got
+    break_copy "$2" "$3" "$4"
+    if [ ! -s "$NT/broken.yml" ]; then H="${H}$1: the anchor '$3' is not in $NB"$'\n'; return; fi
+    got=$(notice_findings "$NT/broken.yml")
+    grep -qF "[$1]" <<< "$got" || H="${H}$1: no finding for: $2 '$3' -> '$4' (got: $got)"$'\n'
+  }
+  bcase triggers after 'on:' '  pull_request:'
+  bcase triggers after '  workflow_dispatch:' '  push:'
+  bcase permissions replace 'permissions: {}' 'permissions: write-all'
+  bcase permissions after '      issues: write' '      pull-requests: write'
+  bcase permissions replace '      contents: read' '      contents: write'
+  bcase token after '      - name: Decide' '        env: { GH_TOKEN: x }'
+  bcase token after "          TITLE='Lesson batch ready for review'" '          python3 scripts/x.py'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase run after '          D="$RUNNER_TEMP/notice"' '          echo "${{ github.event.inputs.x }}"'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase run after '          D="$RUNNER_TEMP/notice"' '          echo "x=1" >> "$GITHUB_OUTPUT"'
+  bcase staging after '          persist-credentials: false' '          ref: staging'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase staging after '          D="$RUNNER_TEMP/notice"' '          git checkout refs/notice/staging'
+  bcase staging replace '          persist-credentials: false' '          persist-credentials: true'
+  bcase concurrency replace '  cancel-in-progress: false' '  cancel-in-progress: true'
+  rm -rf "$NT"
+  report "$H" "lesson-batch-notice.yml: every section-12 check fails on a broken copy (triggers, permissions, token, run text, staging, concurrency)" "lesson-batch-notice.yml: a section-12 check passed a broken copy"
+fi
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

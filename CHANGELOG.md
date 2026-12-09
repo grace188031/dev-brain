@@ -6,6 +6,16 @@ following release.
 
 ## Unreleased
 
+- **Lesson batch notice.** `.github/workflows/lesson-batch-notice.yml` runs once a day (and by
+  hand, from `main` only) and asks
+  `scripts/lesson_notice.py` how many lesson rows wait on `staging` without being on `main`,
+  and how long the oldest has waited, counted from the date GitHub merged it into staging (a
+  date the contributor wrote is never read). At 15 rows, or when the oldest is 14 days old,
+  it opens one issue "Lesson batch ready for review" holding the batch summary of
+  `scripts/lesson_batch.py`, or updates the open one; when no row waits any more it closes
+  it. It writes only to this repository's issues with the built-in token, reads staging as
+  git objects only, and `test-literals.sh` section 12 pins its triggers, permissions and
+  token use. GitHub turns a scheduled workflow off after 60 days without repository activity.
 - **Lesson gate (first step of the staging lesson loop; not yet live).**
   `.github/workflows/lesson-gate.yml` judges PRs into `staging` with `scripts/lesson_gate.py`
   (rules in its docstring), from git objects bound to the PR's head SHA: a PR whose head is on
