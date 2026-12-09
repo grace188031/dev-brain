@@ -25,35 +25,46 @@ printf 'staging lesson/app-2026-12-09-quote-globs %s false\n' "$HEAD_SHA" > "$GH
 CHECK="[[ \"\$(git -C $D remote get-url origin)\" =~ ^(https://github\\.com/|git@github\\.com:|ssh://git@github\\.com/)o/dev-brain(\\.git)?\$ ]] && [[ \"\$(git -C $D branch --show-current)\" == lesson/* ]]"
 CHECKD=${CHECK//lesson\/\*/lesson-check/*}
 
+# sub <placeholder> <value>: replace every occurrence in FILLED, literally. No ${t//p/r}:
+# bash 5.2 reads `&` in the replacement as the match (patsub_replacement), and `&&` is in <CHECK>.
+sub() {
+  local rest=$FILLED out=""
+  while [[ $rest == *"$1"* ]]; do
+    out+=${rest%%"$1"*}$2
+    rest=${rest#*"$1"}
+  done
+  FILLED=$out$rest
+}
+
 # fill <command text>: the placeholders, longest first.
 fill() {
-  local t=$1 slug='<owner>/<repo>'      # a `/` in a pattern must come from a variable
-  t=${t//'${CLAUDE_PLUGIN_ROOT}'/$PLUGIN}
-  t=${t//'<CHECKD>'/$CHECKD}
-  t=${t//'<CHECK>'/$CHECK}
-  t=${t//"$slug"/o/dev-brain}
-  t=${t//'<source repo>'/acme/app}
-  t=${t//'<repo name>'/app}
-  t=${t//'<source slug>'/app}
-  t=${t//'<short>'/app}
-  t=${t//'<head sha>'/$HEAD_SHA}
-  t=${t//'<staging sha>'/$HEAD_SHA}
-  t=${t//'<main sha>'/$HEAD_SHA}
-  t=${t//'<number of kept lessons>'/1}
-  t=${t//'<P|C|D|O|S|F|B|L>'/C}
-  t=${t//'<path:line>'/plan_sync/LESSONS.md:3}
-  t=${t//'<id k>'/C40}
-  t=${t//'<branch>'/lesson/app-2026-12-09-quote-globs}
-  t=${t//'<date>'/2026-12-09}
-  t=${t//'<slug>'/quote-globs}
-  t=${t//'<pr>'/77}
-  t=${t//'<n>'/12}
-  t=${t//'<k>'/1}
-  t=${t//'<D>'/$D}
-  t=${t//'<S>'/$S}
-  t=${t//'<TOP>'/$R}
-  t=${t//'{pr-number}'/41}
-  printf '%s' "$t"
+  FILLED=$1
+  sub '${CLAUDE_PLUGIN_ROOT}' "$PLUGIN"
+  sub '<CHECKD>' "$CHECKD"
+  sub '<CHECK>' "$CHECK"
+  sub '<owner>/<repo>' o/dev-brain
+  sub '<source repo>' acme/app
+  sub '<repo name>' app
+  sub '<source slug>' app
+  sub '<short>' app
+  sub '<head sha>' "$HEAD_SHA"
+  sub '<staging sha>' "$HEAD_SHA"
+  sub '<main sha>' "$HEAD_SHA"
+  sub '<number of kept lessons>' 1
+  sub '<P|C|D|O|S|F|B|L>' C
+  sub '<path:line>' plan_sync/LESSONS.md:3
+  sub '<id k>' C40
+  sub '<branch>' lesson/app-2026-12-09-quote-globs
+  sub '<date>' 2026-12-09
+  sub '<slug>' quote-globs
+  sub '<pr>' 77
+  sub '<n>' 12
+  sub '<k>' 1
+  sub '<D>' "$D"
+  sub '<S>' "$S"
+  sub '<TOP>' "$R"
+  sub '{pr-number}' 41
+  printf '%s' "$FILLED"
 }
 
 # blocks <file> [<from heading> <to heading>]: each ```bash block, NUL-separated, with
