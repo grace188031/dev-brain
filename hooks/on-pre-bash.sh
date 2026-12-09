@@ -3,7 +3,8 @@
 # - .env reads (catches bypasses around the Read(.env*) deny rules).
 # - autopilot guards: pushes to or from a protected branch (release tags
 #   excepted), gh pr merge --admin or without a GREEN marker bound to the PR
-#   head SHA, gh api merge calls, review-label writes, git stash in a worktree,
+#   head SHA (one exception: the auto-merge /dev-brain:promote-lesson turns on for the
+#   lesson PR it just opened into dev-brain's staging, lesson_auto_merge), gh api merge calls, review-label writes, git stash in a worktree,
 #   --theirs on an index file, and, without the user's .claude/.approval-<story>:
 #   test deletion, coverage-floor writes, an oversized gh pr create, Bash writes
 #   to locked files and to the guards (this plugin, .claude/guard.conf,
@@ -219,8 +220,49 @@ check_push() {
   done
 }
 
+# lesson_auto_merge: /dev-brain:promote-lesson turns on auto-merge for the lesson PR it
+# just opened into dev-brain's staging, and nothing else passes here. GitHub's required
+# "Lesson gate" check on staging decides the merge; auto-merge only waits for it. ALL must
+# hold, else the ordinary merge rules below apply (a GREEN marker): exactly
+# `gh pr merge <n> --repo <slug> --auto --merge --match-head-commit <sha>` (no other flag,
+# no global -R); the call's cwd is the top level of the throwaway clone (a directory named
+# .dev-brain-promote.*, with no .claude/guard.conf) on a lesson/... branch whose HEAD is
+# <sha>; its origin is <slug> on github.com; and the live PR reads base staging, head that
+# branch at <sha>, not cross-repository.
+lesson_auto_merge() {
+  local a next="" auto=no how="" repo="" pr="" mhc="" top branch url got
+  for a in "${HARGS[@]:2}"; do
+    case $next in repo) repo=$a; next=""; continue ;; mhc) mhc=$a; next=""; continue ;; esac
+    case $a in
+      --auto) auto=yes ;;
+      --merge) how=merge ;;
+      --repo) next=repo ;;
+      --repo=*) repo=${a#--repo=} ;;
+      --match-head-commit) next=mhc ;;
+      --match-head-commit=*) mhc=${a#--match-head-commit=} ;;
+      -*) return 1 ;;
+      *) [ -z "$pr" ] || return 1; pr=$a ;;
+    esac
+  done
+  { [ "$auto" = yes ] && [ "$how" = merge ] && [[ $pr =~ ^[0-9]+$ ]] && [[ $mhc =~ ^[0-9a-f]{40}$ ]] \
+    && [[ $repo =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]]; } || return 1
+  top=$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null) || return 1
+  { [ "$(cd "$CWD" && pwd -P)" = "$(cd "$top" && pwd -P)" ] && [[ ${top##*/} =~ ^\.dev-brain-promote\.[A-Za-z0-9]+$ ]] \
+    && [ ! -e "$top/.claude/guard.conf" ]; } || return 1
+  branch=$(guard_branch "$top")
+  [[ $branch == lesson/* ]] || return 1
+  url=$(git -C "$top" remote get-url origin 2>/dev/null)
+  [[ $url =~ ^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9-]+/[A-Za-z0-9._-]+)$ ]] || return 1
+  [ "${BASH_REMATCH[2]%.git}" = "$repo" ] || return 1
+  [ "$(git -C "$top" rev-parse HEAD 2>/dev/null)" = "$mhc" ] || return 1
+  got=$(cd "$CWD" && gh pr view "$pr" --repo "$repo" --json baseRefName,headRefName,headRefOid,isCrossRepository \
+    --jq '[.baseRefName, .headRefName, .headRefOid, (.isCrossRepository | tostring)] | join(" ")' 2>/dev/null)
+  [ "$got" = "staging $branch $mhc false" ]
+}
+
 check_merge() {
   local a pr="" skip=no next="" mhc="" md f msha mts mscript head now blob
+  lesson_auto_merge && return 0
   for a in "${HARGS[@]:2}"; do
     if [ "$next" = mhc ]; then mhc=$a; next=""; continue; fi
     if [ "$skip" = yes ]; then skip=no; continue; fi

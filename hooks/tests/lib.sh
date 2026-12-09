@@ -127,7 +127,7 @@ _check() {
 }
 
 # gh stub: answers the few gh calls the hooks and wait-green.sh make from
-# files in $GH_STUB_DIR (head_sha[.N], pr_number, files, checks[.N].json).
+# files in $GH_STUB_DIR (head_sha[.N], pr_number, files, checks[.N].json, lesson_pr).
 make_gh_stub() {
   mkdir -p "$TMPROOT/bin" "$TMPROOT/stub"
   cat > "$TMPROOT/bin/gh" <<'EOS'
@@ -138,6 +138,8 @@ count() { local c; c=$(grep -c . "$S/files" 2>/dev/null); echo "${c:-0}"; }
 case "$1 $2" in
   "pr view")
     case "$*" in
+      # The promote-lesson re-read before auto-merge: "<base> <head ref> <head sha> <cross-repo>".
+      *baseRefName*) cat "$S/lesson_pr" 2>/dev/null ;;
       *headRefOid*) n=$(next sha); if [ -f "$S/head_sha.$n" ]; then cat "$S/head_sha.$n"; else cat "$S/head_sha"; fi ;;
       # changedFiles: the true count, or a forced one (changed_files) to fake a short listing.
       *changedFiles*) if [ -f "$S/changed_files" ]; then cat "$S/changed_files"; else count; fi ;;

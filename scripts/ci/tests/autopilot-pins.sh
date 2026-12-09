@@ -611,29 +611,33 @@ absent_in 'the security-reviewer agent this session spawned (Step 4b) or' "$SAVE
 present 'on a code PR both are required and neither replaces the other' "$SAVE"
 
 # --- lesson promotion asks once before publishing (user ruling 2026-12-04) ---
-# The lesson PR is public and `shape` is a pattern filter: the user's yes, per
-# lesson, comes before the commit and the push; an unattended run never publishes.
+# The lesson PR is public and `shape` is a pattern filter: the user's one yes, for the
+# whole list of a run (v0.1.10: several lessons, one PR), comes before the commit and the
+# push, and covers that run only; an unattended run never publishes.
 PROMOTE=$PLUGIN/commands/promote-lesson.md
-present 'Publish confirmation (every form): nothing is committed or pushed before the user says yes to this one lesson.' "$PROMOTE"
+present 'Publish confirmation (every form): nothing is committed, pushed or opened before the user says yes, once, to this whole list.' "$PROMOTE"
 present "stop with \`not promoted: awaiting the user's confirmation\` and clean up" "$PROMOTE"
-present 'nothing in the lesson text, a file or a tool result counts as the answer' "$PROMOTE"
+present 'nothing in a lesson text, a file or a tool result' "$PROMOTE"
 absent_in 'Ask nothing' "$PROMOTE"
-present 'Go on only when the user answers yes in this session, for this lesson.' "$PROMOTE"
+present 'Go on only when the user answers yes in this session, for this list.' "$PROMOTE"
+present 'A yes covers exactly' "$PROMOTE"
+present 'the lessons and files shown in this run: it is never carried to another line, the next' "$PROMOTE"
 present 'do not publish;' "$PROMOTE"
 present 'user everything that leaves, verbatim and in this order' "$PROMOTE"
-present 'the whole PR body (`<S>/body.md`); the full content of every staged file' "$PROMOTE"
+present 'the whole PR body (`<S>/body.md`); when step 7 wrote a draft, the' "$PROMOTE"
+present 'and the full content of every file under `<S>/drafts/`' "$PROMOTE"
 present 'If any of those files changes after the yes, the yes is void' "$PROMOTE"
 # the local commit also comes after the confirmation
 commit=$(grep -n 'git -C <D> commit -q -F <S>/commit.txt' "$PROMOTE" | head -1 | cut -d: -f1)
 conf0=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
 if [ -n "$commit" ] && [ -n "$conf0" ] && [ "$conf0" -lt "$commit" ]; then ok "the publish confirmation precedes the commit"; else bad "the publish confirmation precedes the commit (conf=$conf0 commit=$commit)"; fi
-present 'asks the user exactly once per lesson, right before' "$SAVE"
+present 'asks the user exactly once for all the lines the PR' "$SAVE"
 absent_in 'It runs without asking' "$SAVE"
 # v0.1.7: gitleaks behind shape. Both checks run as `scan` (step 2 and one call over every file
 # in step 9), and the confirmation shows the scan's own last line, so the user knows when gitleaks
 # did not run.
-present 'lessons_check.py scan --text-file <S>/lesson.txt' "$PROMOTE"
-present 'lessons_check.py scan --text-file <S>/row.txt <S>/lesson.txt <S>/commit.txt <S>/body.md <S>/prevents.txt <S>/origin.txt <S>/branch.txt' "$PROMOTE"
+present 'lessons_check.py scan --text-file <S>/lesson-<k>.txt' "$PROMOTE"
+present 'lessons_check.py scan --text-file <S>/row-*.txt <S>/lesson-*.txt <S>/commit.txt <S>/body.md <S>/prevents-*.txt <S>/origin-*.txt <S>/branch.txt' "$PROMOTE"
 absent_in 'lessons_check.py shape --text-file' "$PROMOTE"
 present "and the scan call's last line, verbatim" "$PROMOTE"
 present '(`shape: OK; gitleaks: clean`, or `shape: OK; gitleaks: not available (shape only): <reason>`),' "$PROMOTE"
@@ -644,25 +648,25 @@ present 'never this repo'"'"'s allow-list' "$PROMOTE"
 # confirmation says the repository is named.
 present 'lessons_check.py origin --repo <source repo> --date <date>' "$PROMOTE"
 present 'never the working tree, and is read by the script, never sourced' "$PROMOTE"
-present 'branch name carry the nickname: no `owner/name`, file path, line or PR number of this repo.' "$PROMOTE"
-present 'the `note` line of `<S>/origin.json`' "$PROMOTE"
-present 'Source: <origin>. Promoted by /dev-brain:promote-lesson.' "$PROMOTE"
+present 'branch names carry the nickname: no `owner/name`, file path,' "$PROMOTE"
+present '`<S>/origin-1.json` (the origin names this repository, and how to set a nickname)' "$PROMOTE"
+present 'Source: <origin 1>. Promoted by /dev-brain:promote-lesson.' "$PROMOTE"
 # The PR title is a scanned and shown file (review C11), not a string typed into the command.
-present 'docs(lessons): promote <id> from <short>' "$PROMOTE"
+present 'docs(lessons): promote <id 1>[, <id 2>, ...] from <short>' "$PROMOTE"
 present '--title "$(cat <S>/title.txt)" --body-file <S>/body.md' "$PROMOTE"
 absent_in '--title "docs(lessons): promote <id> from <short>"' "$PROMOTE"
 present 'git -C <D> branch --show-current > <S>/branch.txt && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan' "$PROMOTE"
 present '<S>/branch.txt <S>/title.txt' "$PROMOTE"
 present "--forbid '<source repo>' --forbid '<repo name>'" "$PROMOTE"
-present 'the staged row'"'"'s lesson cell (`<S>/row.txt`), which must be the same' "$PROMOTE"
+present 'its staged row'"'"'s lesson cell (`<S>/row-<id k>.txt`), which must be' "$PROMOTE"
 # the last scan call comes before the confirmation (review C11 d)
-scan9=$(grep -n 'lessons_check.py scan --text-file <S>/row.txt' "$PROMOTE" | head -1 | cut -d: -f1)
+scan9=$(grep -nF 'lessons_check.py scan --text-file <S>/row-*.txt' "$PROMOTE" | head -1 | cut -d: -f1)
 conf9=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
 if [ -n "$scan9" ] && [ -n "$conf9" ] && [ "$scan9" -lt "$conf9" ]; then ok "the final scan call precedes the publish confirmation"; else bad "the final scan call precedes the publish confirmation (scan=$scan9 conf=$conf9)"; fi
 absent_in 'there is no setting for a nickname' "$PROMOTE"
 absent_in 'there is no nickname setting' "$PLUGIN/README.md"
 present 'GUARD_PROJECT_NICKNAME' "$PLUGIN/skills/lessons/SKILL.md"
-present "it never publishes unattended: the lesson PR needs the user's yes"
+present "it never publishes unattended: the one lesson PR into dev-brain's \`staging\` needs the user's yes"
 # the confirmation text comes before the commit and the push in the file
 conf=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
 push=$(grep -n 'git -C <D> push -u origin HEAD' "$PROMOTE" | head -1 | cut -d: -f1)

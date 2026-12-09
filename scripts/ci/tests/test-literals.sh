@@ -512,5 +512,43 @@ PERMS=$(awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+: / { sub(
 [ "$PERMS" = "$(printf '      contents: read\n      pull-requests: read')" ] || H="${H}the job's permissions are not exactly contents: read, pull-requests: read: $PERMS"$'\n'
 report "$H" "ci.yml: --maintainer-edit only under a live label added after this run was created, a failed read fails the step, only the label step holds the token" "ci.yml: the maintainer-edit label"
 
+# 12. /dev-brain:promote-lesson turns on auto-merge for the lesson PR it just opened into
+# dev-brain's staging, and for nothing else. The one line that does it exists exactly once in
+# all command, agent and skill text, and runs only behind the comparisons (the clone's top
+# level, the lesson branch and origin, the pushed head, and the live PR's base, head branch,
+# head SHA and origin), bound to the pushed head. No other text enables auto-merge in any form.
+# The lesson PR targets staging, the local gate runs after the commit and before the push, and
+# a draft check goes in its own PR into main. The plugin's guard hook enforces the same form
+# (hooks/tests/test-pre-bash.sh, "lesson auto-merge").
+PL=commands/promote-lesson.md
+H=""
+# shellcheck disable=SC2016  # literal command text
+AUTO='   [ "$(git rev-parse --show-toplevel)" = "<D>" ] && <CHECK> && [ "$(git rev-parse HEAD)" = "<head sha>" ] && [ "$(gh pr view <pr> --repo <owner>/<repo> --json baseRefName,headRefName,headRefOid,isCrossRepository --jq '"'"'[.baseRefName, .headRefName, .headRefOid, (.isCrossRepository | tostring)] | join(" ")'"'"')" = "staging <branch> <head sha> false" ] && gh pr merge <pr> --repo <owner>/<repo> --auto --merge --match-head-commit <head sha>'
+n=$(grep -cxF -- "$AUTO" "$PL")
+[ "$n" = 1 ] || H="${H}$PL holds the auto-merge line $n times (want exactly 1, behind its comparisons)"$'\n'
+# shellcheck disable=SC2016  # literal command text
+h=$(grep -nE -- '--auto([^-[:alnum:]]|$)|enablePullRequestAutoMerge|auto_merge|automerge|pulls/[^[:space:]/]+/merge([^a-z-]|$)' commands/*.md agents/*.md skills/*/*.md \
+  | grep -vxF -- "$PL:$(grep -nxF -- "$AUTO" "$PL" | cut -d: -f1):$AUTO" | grep -vF 'never `gh pr merge --auto`' || true)
+[ -z "$h" ] || H="${H}other text enables auto-merge (or names a merge endpoint):"$'\n'"$h"$'\n'
+# shellcheck disable=SC2016  # literal command text
+h=$(grep -nE 'gh pr merge' "$PL" | grep -vxF -- "$(grep -nxF -- "$AUTO" "$PL" | cut -d: -f1):$AUTO" | grep -vE '`gh pr merge`' || true)
+[ -z "$h" ] || H="${H}$PL runs gh pr merge outside the one auto-merge line:"$'\n'"$h"$'\n'
+grep -qF 'gh repo clone <owner>/<repo> <D> -- --depth 1 --branch staging' "$PL" || H="${H}the clone is not of staging"$'\n'
+grep -qF -- '--head <branch> --base staging ' "$PL" || H="${H}the lesson PR is not opened into staging"$'\n'
+# shellcheck disable=SC2016  # literal command text
+h=$(grep -nE 'gh pr create' "$PL" | grep -vE -- '--head <branch> --base staging |--head lesson-check/.* --base main |`gh pr create`' || true)
+[ -z "$h" ] || H="${H}a gh pr create other than the lesson PR (staging) and the draft-check PR (main):"$'\n'"$h"$'\n'
+grep -qF '?ref=staging' "$PL" || H="${H}the sweep does not read staging"$'\n'
+c=$(grep -nF 'git -C <D> commit -q -F <S>/commit.txt' "$PL" | head -1 | cut -d: -f1)
+gt=$(grep -nF 'scripts/lesson_gate.py --repo <D> --head <head sha>' "$PL" | head -1 | cut -d: -f1)
+pu=$(grep -nF 'git -C <D> push -u origin HEAD' "$PL" | head -1 | cut -d: -f1)
+pr=$(grep -nF -- '--head <branch> --base staging ' "$PL" | head -1 | cut -d: -f1)
+am=$(grep -nxF -- "$AUTO" "$PL" | head -1 | cut -d: -f1)
+{ [ -n "$c" ] && [ -n "$gt" ] && [ -n "$pu" ] && [ -n "$pr" ] && [ -n "$am" ] && [ "$c" -lt "$gt" ] && [ "$gt" -lt "$pu" ] && [ "$pu" -lt "$pr" ] && [ "$pr" -lt "$am" ]; } \
+  || H="${H}the order is not commit, local gate, push, PR, auto-merge (lines ${c:-?}, ${gt:-?}, ${pu:-?}, ${pr:-?}, ${am:-?})"$'\n'
+grep -qF 'git -C <D> add skills/lessons/LESSONS.md' "$PL" && ! grep -qE 'git -C <D> add skills/lessons/LESSONS.md .*checks/drafts' "$PL" \
+  || H="${H}the lesson commit stages more than skills/lessons/LESSONS.md"$'\n'
+report "$H" "promote-lesson: one auto-merge line, behind its comparisons, for the lesson PR into staging only; local gate before the push; drafts in their own PR" "promote-lesson: the lesson PR flow"
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

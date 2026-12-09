@@ -67,7 +67,9 @@ could get wrong, so none of them depends on the model noticing:
           carries; no path, line or PR number. Without it: source is owner/name,
           short the repository name, and origin
           `owner/name, date[, path:line][, PR #n]`, with a one-line note on how
-          to set a nickname. Exit 2 on a malformed nickname, repo or date.
+          to set a nickname. Exit 2 on a malformed nickname, repo or date, and
+          on a nickname that names the repository (equal, after the slug's
+          normalisation, to the bare name or to owner/name).
   append  --lessons LESSONS.md --prefix P --lesson T|--lesson-file F --origin O --prevents R|--prevents-file F
           Append one row to the section whose ids carry prefix P, with the next
           id never used in the file (an id named anywhere in it, prose
@@ -438,17 +440,21 @@ def pr_holding(text: str, prs: list[dict]) -> int | None:
     `lesson/...`): anyone can open a fork PR whose title says docs(lessons), and a
     body stuffed with every word of the corpus would otherwise "hold" any lesson
     (2026-12-03 security review P1-1). The lesson must match the body's `## Lesson`
-    section by the same DUPLICATE rule as a row, not merely be contained in it."""
+    section by the same DUPLICATE rule as a row, not merely be contained in it: the whole
+    section, or one line of it (a PR that appends several rows lists one lesson per line)."""
     a = tokens(candidate_text(text))
     if not a:
         return None
     for p in prs:
         if p["isCrossRepository"] or not p["headRefName"].startswith("lesson/"):
             continue
-        b = tokens(lesson_section(p.get("body") or ""))
-        j, c, _ = scores(a, b)
-        if j >= DUP_J or (j >= DUP_J_WITH_C and c >= DUP_C):
-            return p["number"]
+        section = lesson_section(p.get("body") or "")
+        # The whole section (one lesson), then each of its lines (a PR carrying several
+        # lessons lists one per line): each is judged by the same DUPLICATE rule.
+        for part in [section] + [ln for ln in section.splitlines() if ln.strip()]:
+            j, c, _ = scores(a, tokens(part))
+            if j >= DUP_J or (j >= DUP_J_WITH_C and c >= DUP_C):
+                return p["number"]
     return None
 
 
@@ -1141,7 +1147,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         out.append(f"  - `{u['path']}:{u['line']}` looks like a lesson but could not be read; fix the line or its table")
     if result["missed"]:
         out += ["", "### Not yet in dev-brain", "",
-                "Promote each with the command shown (one lesson per run), or mark a project-only line with "
+                "Promote one with the command shown, or all of them in one PR with `/dev-brain:promote-lesson --all` "
+                "(one confirmation for the list), or mark a project-only line with "
                 "`<!-- dev-brain:skip project-only -->` in a PR here.", ""]
         for m in result["missed"]:
             near = ""
@@ -1206,6 +1213,10 @@ def lesson_origin(repo: str, date: str, nickname: str, path: str | None, pr: int
         if not NICKNAME_RE.fullmatch(nickname):
             raise ParseError("GUARD_PROJECT_NICKNAME must be a short plain name: letters, digits, space, - _ . "
                              "(no / # @), starting with a letter or digit, at most 40 characters")
+        name = repo.split("/", 1)[1]
+        if _slug(nickname) in (_slug(name), _slug(repo)):
+            raise ParseError("GUARD_PROJECT_NICKNAME names the repository itself, so it hides nothing: choose a "
+                             "nickname that does not name the repository (a normal PR to .claude/guard.conf)")
         item = ITEM_ID_RE.search(lesson)
         origin = f"{nickname}, {date}" + (f", {item.group(0)}" if item else "")
         return {"nickname": nickname, "source": nickname, "short": nickname, "slug": _slug(nickname),

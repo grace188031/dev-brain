@@ -516,5 +516,80 @@ expect_bash deny  "lesson clone: a push to main is still a protected target"    
 expect_bash allow "lesson clone: gh pr create --repo <slug> --head lesson/... --base main with the cwd inside the clone" "gh pr create --repo o/dev-brain --head lesson/app-2026-12-03-quote-globs --base main --title t --body-file b.md" "$LN"
 expect_bash deny  "lesson clone: the same gh pr create typed from the consumer checkout (cd in the command does not move the cwd)" "cd $LN && gh pr create --base main --title t --body-file b.md" "$R"
 expect_bash deny  "lesson clone: --repo does not lift the consumer's base rule (the cwd decides)" "gh pr create --repo o/dev-brain --head lesson/x --base main --title t --body-file b.md" "$R"
+expect_bash allow "lesson clone: gh pr create --base staging (lesson PRs go to dev-brain's staging) with the cwd inside the clone" "gh pr create --repo o/dev-brain --head lesson/app-2026-12-03-quote-globs --base staging --title t --body-file b.md" "$LN"
+
+echo "## /dev-brain:promote-lesson: auto-merge of the lesson PR it just opened, and nothing else"
+# After the lesson PR into dev-brain's staging opens, the command re-reads it and turns on
+# auto-merge (a merge commit) bound to the pushed head; GitHub's required "Lesson gate" check
+# merges it. Allowed without a GREEN marker only from the throwaway clone (.dev-brain-promote.*,
+# no guard.conf, on the lesson/... branch, origin on github.com equal to --repo), with exactly
+# --auto --merge --repo <slug> --match-head-commit <the clone's HEAD>, and the live PR reads base
+# staging, head that branch at that SHA, not cross-repository.
+LA0=$(mkrepo lesson/app-2026-12-09-quote-globs none)
+LA="$R/.dev-brain-promote.auto1"
+mv "$LA0" "$LA"
+g -C "$LA" remote add origin https://github.com/o/dev-brain.git
+LSHA=$(g -C "$LA" rev-parse HEAD)
+AM="gh pr merge 77 --repo o/dev-brain --auto --merge --match-head-commit $LSHA"
+lesson_pr() { printf '%s\n' "$1" > "$GH_STUB_DIR/lesson_pr"; }
+lesson_pr "staging lesson/app-2026-12-09-quote-globs $LSHA false"
+expect_bash allow "lesson auto-merge: the exact form, cwd in the clone, the live PR matches" "$AM" "$LA"
+expect_bash allow "lesson auto-merge: behind the command's own re-read (the line in promote-lesson.md)" \
+  "[ \"\$(git rev-parse --show-toplevel)\" = \"$LA\" ] && [[ \"\$(git -C $LA remote get-url origin)\" =~ ^(https://github\\.com/|git@github\\.com:|ssh://git@github\\.com/)o/dev-brain(\\.git)?\$ ]] && [[ \"\$(git -C $LA branch --show-current)\" == lesson/* ]] && [ \"\$(git rev-parse HEAD)\" = \"$LSHA\" ] && [ \"\$(gh pr view 77 --repo o/dev-brain --json baseRefName,headRefName,headRefOid,isCrossRepository --jq '[.baseRefName, .headRefName, .headRefOid, (.isCrossRepository | tostring)] | join(\" \")')\" = \"staging lesson/app-2026-12-09-quote-globs $LSHA false\" ] && $AM" "$LA"
+expect_bash allow "lesson auto-merge: flags in another order, --repo= and --match-head-commit=" "gh pr merge 77 --merge --match-head-commit=$LSHA --auto --repo=o/dev-brain" "$LA"
+expect_bash deny  "lesson auto-merge: typed from the consumer checkout"          "$AM" "$R"
+expect_bash deny  "lesson auto-merge: cd into the clone inside the command"       "cd $LA && $AM" "$R"
+expect_bash deny  "lesson auto-merge: without --auto (a direct merge)"           "gh pr merge 77 --repo o/dev-brain --merge --match-head-commit $LSHA" "$LA"
+expect_bash deny  "lesson auto-merge: --squash"                                  "gh pr merge 77 --repo o/dev-brain --auto --squash --match-head-commit $LSHA" "$LA"
+expect_bash deny  "lesson auto-merge: --rebase instead of --merge"               "gh pr merge 77 --repo o/dev-brain --auto --rebase --match-head-commit $LSHA" "$LA"
+expect_bash deny  "lesson auto-merge: --admin"                                   "$AM --admin" "$LA"
+expect_bash deny  "lesson auto-merge: an extra flag (--delete-branch)"           "$AM --delete-branch" "$LA"
+expect_bash deny  "lesson auto-merge: an extra flag (--body)"                    "$AM --body x" "$LA"
+expect_bash deny  "lesson auto-merge: without --match-head-commit"               "gh pr merge 77 --repo o/dev-brain --auto --merge" "$LA"
+expect_bash deny  "lesson auto-merge: --match-head-commit is not the clone's HEAD" "gh pr merge 77 --repo o/dev-brain --auto --merge --match-head-commit $SHA" "$LA"
+expect_bash deny  "lesson auto-merge: no --repo (gh would pick the repository itself)" "gh pr merge 77 --auto --merge --match-head-commit $LSHA" "$LA"
+expect_bash deny  "lesson auto-merge: global -R instead of --repo"               "gh -R o/dev-brain pr merge 77 --auto --merge --match-head-commit $LSHA" "$LA"
+expect_bash deny  "lesson auto-merge: --repo is not the clone's origin"          "gh pr merge 77 --repo o/other --auto --merge --match-head-commit $LSHA" "$LA"
+expect_bash deny  "lesson auto-merge: by branch name, not number"                "gh pr merge lesson/app-2026-12-09-quote-globs --repo o/dev-brain --auto --merge --match-head-commit $LSHA" "$LA"
+expect_bash deny  "lesson auto-merge: two PR arguments"                          "gh pr merge 77 78 --repo o/dev-brain --auto --merge --match-head-commit $LSHA" "$LA"
+lesson_pr "main lesson/app-2026-12-09-quote-globs $LSHA false"
+expect_bash deny  "lesson auto-merge: the live PR's base is main"                "$AM" "$LA"
+lesson_pr "staging lesson/other $LSHA false"
+expect_bash deny  "lesson auto-merge: the live PR's head is another branch"      "$AM" "$LA"
+lesson_pr "staging lesson/app-2026-12-09-quote-globs $SHA false"
+expect_bash deny  "lesson auto-merge: the live PR's head moved"                  "$AM" "$LA"
+lesson_pr "staging lesson/app-2026-12-09-quote-globs $LSHA true"
+expect_bash deny  "lesson auto-merge: the live PR comes from a fork"             "$AM" "$LA"
+rm -f "$GH_STUB_DIR/lesson_pr"
+expect_bash deny  "lesson auto-merge: the PR could not be read"                  "$AM" "$LA"
+lesson_pr "staging lesson/app-2026-12-09-quote-globs $LSHA false"
+expect_bash deny  "lesson auto-merge: a GraphQL enablePullRequestAutoMerge from the clone" \
+  "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }'" "$LA"
+# The same form anywhere else is an ordinary merge: a GREEN marker is required.
+LB0=$(mkrepo lesson/app-2026-12-09-quote-globs none)
+LB="$R/not-a-promote-clone"
+mv "$LB0" "$LB"
+g -C "$LB" remote add origin https://github.com/o/dev-brain.git
+LBSHA=$(g -C "$LB" rev-parse HEAD)
+lesson_pr "staging lesson/app-2026-12-09-quote-globs $LBSHA false"
+expect_bash deny  "lesson auto-merge: a lesson/... checkout not named .dev-brain-promote.*" "gh pr merge 77 --repo o/dev-brain --auto --merge --match-head-commit $LBSHA" "$LB"
+LG0=$(mkrepo lesson/app-2026-12-09-quote-globs)
+LG="$R/.dev-brain-promote.auto2"
+mv "$LG0" "$LG"
+g -C "$LG" remote add origin https://github.com/o/dev-brain.git
+LGSHA=$(g -C "$LG" rev-parse HEAD)
+lesson_pr "staging lesson/app-2026-12-09-quote-globs $LGSHA false"
+expect_bash deny  "lesson auto-merge: the checkout has a guard.conf (a consumer, not the clone)" "gh pr merge 77 --repo o/dev-brain --auto --merge --match-head-commit $LGSHA" "$LG"
+lesson_pr "staging lesson/app-2026-12-09-quote-globs $LSHA false"
+g -C "$LA" remote set-url origin https://evilgithub.com/o/dev-brain.git
+expect_bash deny  "lesson auto-merge: origin is not on github.com"               "$AM" "$LA"
+g -C "$LA" remote set-url origin https://github.com/o/dev-brain.git
+g -C "$LA" checkout -q -b feat/not-a-lesson
+lesson_pr "staging feat/not-a-lesson $LSHA false"
+expect_bash deny  "lesson auto-merge: the clone is not on a lesson/... branch"   "gh pr merge 77 --repo o/dev-brain --auto --merge --match-head-commit $LSHA" "$LA"
+g -C "$LA" checkout -q lesson/app-2026-12-09-quote-globs
+lesson_pr "staging lesson/app-2026-12-09-quote-globs $LSHA false"
+expect_bash allow "lesson auto-merge: back on the lesson branch, allowed again (the cases above changed one thing each)" "$AM" "$LA"
+rm -f "$GH_STUB_DIR/lesson_pr"
 
 summary
