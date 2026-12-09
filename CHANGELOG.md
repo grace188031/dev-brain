@@ -17,6 +17,30 @@ following release.
   `test-literals.sh` section 11 pins the workflow by its sha256. The workflow's header states
   what it does not protect against. Nothing changes for consumers: lesson PRs still target
   `main` until `/dev-brain:promote-lesson` moves to `staging`.
+- **Lesson gate: the round-2 review gaps closed.** A lesson PR must keep every row of `main`'s
+  `LESSONS.md` in the head byte for byte (rule RELEASED), and the next id counts `main`'s ids
+  too, so a released id is never reused. A retraction removes whole candidate rows only, never
+  a line that is on `main`; it is not bound by RELEASED, so a candidate whose id `main` took
+  for another row can still be retracted. The tree check lists tree entries
+  (`git diff-tree -t`), so an added empty tree is refused like any other path, and a refusal
+  names the offending path, not its parent trees. A new row may not hide text (rule R10):
+  outside code spans no backslash except `\|`, no HTML or autolink, nothing that may be a
+  character reference, no Markdown link, image or footnote, and no `$` (GitHub math); no
+  backtick or backslash in a URL token (GitHub's autolink would swallow it); and its
+  unescaped `|` count must match its table, since GitHub splits a row on a `|` inside
+  backticks too. The head commit may carry only the tree, parent, author, committer and
+  gpgsig headers. An empty commit message or PR title is refused, and the gate scans the
+  message and the PR title itself (the title reaches it through `env:` and
+  `--pr-title-file`); the one email address allowed is `noreply@anthropic.com` on a whole
+  `Co-Authored-By:` trailer line. The secret scan reads each inserted row, the title and the
+  message as separate files (`--scan-dir`), so no pattern runs from one text into the next,
+  and the gate's own verdict covers those exact texts. A refusal names every rule that
+  refused. The workflow has no `concurrency` group any more (a PR's own workflow could join
+  it and cancel the gate). `test-literals.sh` section 11 fails if any other workflow on
+  `main` or in the template mentions "lesson gate": a mistake guard on `main`'s own
+  workflows only; a job name built from an expression, or a workflow on a PR branch, is not
+  caught by it. In the live experiment (2026-12-09) a PR's own same-named passing job left
+  the PR blocked while the real gate's run failed or was cancelled.
 
 ## v0.1.9
 

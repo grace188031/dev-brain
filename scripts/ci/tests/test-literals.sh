@@ -312,7 +312,7 @@ report "$H" "check 9 reads the arch-docs starters" "check 9 found no arch-docs s
 # `continue-on-error`, a second job, `|| true`), a digest cannot. The checks after it say
 # what the file must keep, and why.
 LG=.github/workflows/lesson-gate.yml
-LG_SHA256=d921bf608653ca4be092531f4099c15a4d567c7f12c7dc4a9c16cf98f5f8d06e
+LG_SHA256=0ac3b290094c738868df972ae9fc53806cb18da23a42b5803b0eea4d6e2e513f
 if [ ! -f "$LG" ]; then
   bad "the Lesson gate workflow exists" "missing: $LG"
 else
@@ -393,7 +393,42 @@ and set LG_SHA256 in scripts/ci/tests/test-literals.sh section 11."
   grep -qF 'python3 -I scripts/lesson_gate.py' "$LG" || H="${H}the gate is not run as python3 -I scripts/lesson_gate.py"$'\n'
   grep -qF '"shape: OK; gitleaks: clean"' "$LG" || H="${H}gitleaks is not required clean (shape-only would pass)"$'\n'
   report "$H" "lesson-gate.yml: gitleaks pinned as in ci.yml and required clean; the gate runs isolated from main's tree" "lesson-gate.yml: gitleaks or gate invocation"
+  # No concurrency group: a PR's own workflow (pull_request runs the PR's files) could
+  # name the same group and cancel the gate's run (seen in the live experiment).
+  H=$(grep -nE '^[[:space:]]*concurrency[[:space:]]*:' "$LG" || true)
+  report "$H" "lesson-gate.yml: no concurrency key (a PR's own workflow could join the group and cancel the gate)" "lesson-gate.yml: a concurrency key"
+  # The PR title reaches the gate through env: and a file, never through ${{ }} in run: text.
+  H=""
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qE '^          PR_TITLE: \$\{\{ github\.event\.pull_request\.title \}\}$' "$LG" || H="${H}the title is not passed as env PR_TITLE"$'\n'
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qF "printf '%s' \"\$PR_TITLE\" > \"\$D/title.txt\"" "$LG" || H="${H}the title is not written to \$D/title.txt with printf '%s'"$'\n'
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qF -- '--pr-title-file "$D/title.txt"' "$LG" || H="${H}the gate is not given --pr-title-file"$'\n'
+  report "$H" "lesson-gate.yml: the PR title is judged (env: to a file to --pr-title-file)" "lesson-gate.yml: the PR title"
+  # The secret scan reads the gate's texts one file each (a pattern cannot span two texts).
+  H=""
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qF -- '--scan-dir "$D/scan"' "$LG" || H="${H}the gate is not given --scan-dir \$D/scan"$'\n'
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qF 'scan --text-file "${FILES[@]}"' "$LG" || H="${H}the scan does not read the scan directory's files one by one"$'\n'
+  report "$H" "lesson-gate.yml: the secret scan reads each text the gate wrote as its own file" "lesson-gate.yml: the scan files"
 fi
+
+# 11b. One judge, as a mistake guard on main's own workflows: no file under .github/workflows/
+# or template/.github/workflows/ other than lesson-gate.yml mentions "lesson gate" at all (any
+# case; spaces, `_`, `-` or a literal `\x20` between the words), so no key spelling, quoting,
+# folded scalar, flow mapping or matrix value can name a second "Lesson gate" job. The required
+# check is matched by name. Not caught: a name built from an expression, and a workflow on a PR
+# branch (this check runs on main's files).
+H=""
+for f in .github/workflows/* template/.github/workflows/*; do
+  [ -f "$f" ] || continue
+  [ "$f" = "$LG" ] && continue
+  h=$(grep -niE 'lesson([[:space:]_-]|\\x20)*gate' "$f" || true)
+  [ -z "$h" ] || H="$H$f: $h"$'\n'
+done
+report "$H" "no workflow but lesson-gate.yml mentions 'lesson gate'" "a workflow other than lesson-gate.yml mentions 'lesson gate' (the required check is matched by name)"
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
