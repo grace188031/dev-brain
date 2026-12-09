@@ -456,10 +456,12 @@ digest this check prints."
 H="${H:+$H$'\n'}"
 grep -qxF '    name: Python tools' <<< "$JOB" || H="${H}the python-tools job is not named exactly 'Python tools'"$'\n'
 h=$(grep -nE '^    if:' <<< "$JOB" || true); [ -z "$h" ] || H="${H}a job-level if: on Python tools: $h"$'\n'
+# Split in two: the whole word would read to lint-shell as this file turning the option on.
+want_set="          set -euo pipe""fail"
 for s in "$LSTEP" "$STEP"; do
   grep -qxF "        if: github.event_name == 'pull_request' && github.base_ref == 'main'" <<< "$s" \
     || H="${H}a lesson batch step's if: is not exactly pull_request events into main"$'\n'
-  grep -qxF '          set -euo pipefail' <<< "$s" || H="${H}a lesson batch step does not start with set -euo pipefail"$'\n'
+  grep -qxF -- "$want_set" <<< "$s" || H="${H}a lesson batch step does not start with set -eu and the pipe option"$'\n'
 done
 # shellcheck disable=SC2016  # literal workflow text
 grep -qF 'python3 -I scripts/lesson_batch.py --repo . --base "$BASE_SHA" --head "$HEAD_SHA" --check' <<< "$STEP" \
