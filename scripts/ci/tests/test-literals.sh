@@ -312,7 +312,7 @@ report "$H" "check 9 reads the arch-docs starters" "check 9 found no arch-docs s
 # `continue-on-error`, a second job, `|| true`), a digest cannot. The checks after it say
 # what the file must keep, and why.
 LG=.github/workflows/lesson-gate.yml
-LG_SHA256=3ea323599122f474ab1bf202042de68964e1005a94282ea677c37044cf421f63
+LG_SHA256=0ac3b290094c738868df972ae9fc53806cb18da23a42b5803b0eea4d6e2e513f
 if [ ! -f "$LG" ]; then
   bad "the Lesson gate workflow exists" "missing: $LG"
 else
@@ -406,19 +406,29 @@ and set LG_SHA256 in scripts/ci/tests/test-literals.sh section 11."
   # shellcheck disable=SC2016  # literal workflow text
   grep -qF -- '--pr-title-file "$D/title.txt"' "$LG" || H="${H}the gate is not given --pr-title-file"$'\n'
   report "$H" "lesson-gate.yml: the PR title is judged (env: to a file to --pr-title-file)" "lesson-gate.yml: the PR title"
+  # The secret scan reads the gate's texts one file each (a pattern cannot span two texts).
+  H=""
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qF -- '--scan-dir "$D/scan"' "$LG" || H="${H}the gate is not given --scan-dir \$D/scan"$'\n'
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qF 'scan --text-file "${FILES[@]}"' "$LG" || H="${H}the scan does not read the scan directory's files one by one"$'\n'
+  report "$H" "lesson-gate.yml: the secret scan reads each text the gate wrote as its own file" "lesson-gate.yml: the scan files"
 fi
 
-# 11b. One judge: no other workflow here or in the template defines a job named "Lesson gate"
-# (any case, quoted or not). The required check is matched by name; a second job with that
-# name could report a pass the gate never gave.
+# 11b. One judge, as a mistake guard on main's own workflows: no file under .github/workflows/
+# or template/.github/workflows/ other than lesson-gate.yml mentions "lesson gate" at all (any
+# case; spaces, `_`, `-` or a literal `\x20` between the words), so no key spelling, quoting,
+# folded scalar, flow mapping or matrix value can name a second "Lesson gate" job. The required
+# check is matched by name. Not caught: a name built from an expression, and a workflow on a PR
+# branch (this check runs on main's files).
 H=""
-for f in .github/workflows/*.y*ml template/.github/workflows/*.y*ml; do
+for f in .github/workflows/* template/.github/workflows/*; do
   [ -f "$f" ] || continue
   [ "$f" = "$LG" ] && continue
-  h=$(grep -niE '^[[:space:]-]*name:[[:space:]]*["'"'"']?[[:space:]]*lesson[[:space:]]+gate[[:space:]]*["'"'"']?[[:space:]]*(#.*)?$' "$f" || true)
+  h=$(grep -niE 'lesson([[:space:]_-]|\\x20)*gate' "$f" || true)
   [ -z "$h" ] || H="$H$f: $h"$'\n'
 done
-report "$H" "no workflow but lesson-gate.yml has a job named 'Lesson gate'" "a second job named 'Lesson gate' (the required check is matched by name)"
+report "$H" "no workflow but lesson-gate.yml mentions 'lesson gate'" "a workflow other than lesson-gate.yml mentions 'lesson gate' (the required check is matched by name)"
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

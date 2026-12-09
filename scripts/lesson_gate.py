@@ -10,14 +10,14 @@ environment, a timeout); the open-PR list is the only other input.
 
 What a pass means (the workflow's header comment has the whole threat model): the
 judge's code always comes from main, but GitHub matches the required check "Lesson
-gate" by name, so until the live experiment proves otherwise this is a control
-against mistakes and against people without write access, not against a malicious
-writer. main and the apps are protected by the batch check and the human batch
-review before a release, which do not depend on check names. staging is public:
-a row that lands there is published, and RETRACT does not unpublish history.
+gate" by name, so this is a control against mistakes and against people without
+write access, not against a malicious writer. main and the apps are protected by the
+batch check and the human batch review before a release, which do not depend on check
+names. staging is public: a row that lands there is published, and RETRACT does not
+unpublish history.
 
   lesson_gate.py --repo PATH --head SHA --staging SHA --main SHA
-                 [--open-prs-json PRS.json --pr-number N] [--rows-out ROWS.txt]
+                 [--open-prs-json PRS.json --pr-number N] [--scan-dir DIR]
                  [--pr-title-file TITLE.txt]
 
   --repo        a git repository holding the three commits (the workflow's checkout of main).
@@ -28,16 +28,21 @@ a row that lands there is published, and RETRACT does not unpublish history.
   --open-prs-json  optional: every open PR into staging as `gh api --paginate --slurp
                 repos/{owner}/{repo}/pulls?state=open&base=staging` returns it (a list of
                 pages, each a list of pull objects); needs --pr-number, this PR's.
-  --rows-out    on a pass that adds text (LESSON-ONLY, RETRACT), the inserted rows one per
-                line, then the PR title (with --pr-title-file) on one line, then the head
-                commit's message, each as the scan reads it (MESSAGE: the allowed trailer's
-                address set aside), are written here (the workflow's gitleaks scan reads
-                them). Never written on SYNC or on a refusal.
+  --scan-dir    a directory that does not exist yet or is empty (else exit 2). On a pass
+                that adds text (LESSON-ONLY, RETRACT) the gate writes the texts the
+                workflow's secret scan reads, ONE FILE EACH, so no pattern can run from one
+                text into the next: row-01.txt ... (each inserted row and a newline),
+                title.txt (with --pr-title-file) and message.txt (the head commit's message),
+                each as the scan reads it (MESSAGE: the allowed trailer's address set aside).
+                Rule SCAN: before it passes, the gate runs lessons_check.shape_findings on
+                each of these texts exactly as written, so its verdict covers them. Nothing
+                is written on SYNC or on a refusal.
   --pr-title-file  optional: a file holding the PR title exactly (the workflow writes it from
                 env:, never interpolated); rule MESSAGE applies to it.
 
-Exit 0 = PASS, 1 = REFUSED (one `REFUSED: <reason>` line per reason), 2 = usage, a
-git failure or malformed input (never a pass).
+Exit 0 = PASS, 1 = REFUSED (a `Lesson gate: REFUSED (rule X)` or `(rules X, Y)` line naming
+every rule that refused, then one `REFUSED: <reason>` line per reason), 2 = usage, a git
+failure or malformed input (never a pass).
 
 ## Rules (the contract)
 
@@ -48,7 +53,9 @@ G. Inputs. --head, --staging and --main are each 40 lowercase hex characters nam
    protocol.file.allow=never` and a timeout; any git failure (a non-zero exit where
    the rule does not define one, a timeout, a missing object) is exit 2, never a pass.
    A malformed --open-prs-json, or more than OPEN_PRS_CAP same-repository lesson PRs
-   in it, is exit 2, and so is an unreadable --pr-title-file. Past SYNC and TREE, main's
+   in it, is exit 2, and so are an unreadable --pr-title-file and a --scan-dir that is
+   not empty. The staging blob of skills/lessons/LESSONS.md over BLOB_CAP or not UTF-8
+   is exit 2 (staging is input, not the PR's change). Past SYNC and TREE, main's
    skills/lessons/LESSONS.md is read too: missing, over BLOB_CAP or not UTF-8 is exit 2.
 
 SYNC. `git merge-base --is-ancestor <head> <main>` succeeds (head is main's tip or one
@@ -62,7 +69,10 @@ ONE-COMMIT. Otherwise the PR is exactly one commit on the staging tip: <head> is
    tip)"), two or more commits over staging, or a parent not on staging at all is
    REFUSED, each with its own message.
 
-MESSAGE. The head commit's message (the text after the commit header, not the
+MESSAGE. The head commit object (`git cat-file commit`) has only the headers tree,
+   parent, author, committer and gpgsig (COMMIT_HEADERS; a line starting with a space
+   only continues gpgsig): an `encoding` or any other header, which could carry text
+   no reviewer sees, is REFUSED. Its message (the text after the headers, not the
    author or committer name and email, which are not checked or scanned) is UTF-8,
    not empty or whitespace only, at most MESSAGE_CAP characters, holds only newlines
    and the characters rule R1 allows in a row, and lessons_check.shape_findings finds
@@ -70,34 +80,32 @@ MESSAGE. The head commit's message (the text after the commit header, not the
    to the scan: a whole line that is exactly `Co-Authored-By: <name> <noreply@anthropic.com>`
    (CO_AUTHOR: that address only, the trailer Claude Code writes) is scanned without
    its address; the same address anywhere else, or any other address, is refused.
-   With --pr-title-file the PR title is held to the same rules (UTF-8, not empty, the
-   cap, R1's characters with no newline, the scan); the workflow's gitleaks scan reads
-   both through --rows-out.
+   With --pr-title-file the PR title is held to the same rules (UTF-8, not empty or
+   whitespace only, the cap, R1's characters with no newline, the scan).
 
 TREE. `git diff-tree -r -t --no-renames --raw <staging> <head>` (-t: tree entries too,
    so an added empty tree is seen) lists path skills/lessons/LESSONS.md, status M, old
-   and new mode 100644, and otherwise only the trees that hold it (skills,
-   skills/lessons) as 040000 -> 040000, status M. Any other path is REFUSED (a path
-   under checks/drafts/ as "needs the maintainer's review": draft checks are code),
-   an added empty tree, a gitlink or a symlink beside the file included; a mode
-   change, a symlink (120000), a gitlink (160000), an add, a delete or a type change
-   of the file is REFUSED. Both blobs are read with `git cat-file`; a blob over
-   BLOB_CAP bytes, or a head blob that is not UTF-8, is REFUSED (a staging blob that
-   is not UTF-8 is exit 2).
+   and new mode 100644. A tree entry 040000 -> 040000, status M, whose path is a proper
+   parent of another listed path only holds that change and is dropped (skills and
+   skills/lessons for the file; a refusal names an offending path, not its parent
+   trees). Any other entry is REFUSED: another path (a path under checks/drafts/ as
+   "needs the maintainer's review": draft checks are code), an added, deleted or
+   type-changed tree (an added empty tree included), a gitlink or a symlink beside the
+   file; a mode change, a symlink (120000), a gitlink (160000), an add, a delete or a
+   type change of the file. Both blobs are read with `git cat-file`; a head blob over
+   BLOB_CAP bytes or not UTF-8 is REFUSED.
 
 Both texts are then split on "\\n" only, so a CR, the final newline and every byte of
-every line count.
-
-RELEASED. Every `|` line of main's skills/lessons/LESSONS.md is a whole line of the
-   head, byte for byte (a line of the head that merely contains it does not count):
-   a released row is never changed or removed, by LESSON-ONLY or RETRACT alike (SYNC
-   is exempt, as it checks nothing). A staging that is behind main is synced first.
-
-The head is either:
+every line count. The head is either:
 
 LESSON-ONLY. The parent text with one to MAX_ROWS lines INSERTED and nothing else
-   (every parent line appears in the head, in order and byte-identical). Each
-   inserted line:
+   (every parent line appears in the head, in order and byte-identical), and:
+   RELEASED. every `|` line of main's skills/lessons/LESSONS.md is a whole line of the
+       head, byte for byte (a line of the head that merely contains it does not
+       count): a lesson PR never lands on a staging that lacks or changed a released
+       row. A staging that is behind main is synced first. (RETRACT has its own,
+       narrower rule; SYNC checks nothing.)
+   Each inserted line:
    R1. is at most ROW_CAP characters, and holds only printable ASCII (U+0020 to
        U+007E) and the characters of ALLOWED_EXTRA; any other character is refused,
        named by its code point (`U+XXXX`, never the character itself);
@@ -107,12 +115,13 @@ LESSON-ONLY. The parent text with one to MAX_ROWS lines INSERTED and nothing els
    R4. sits directly after the last row of an existing lessons table of the parent:
        a table outside fenced code with a header row and a separator row, whose
        header's first column is `#` or `Id` and which has a Lesson or Rule column
-       (lessons_check.header_columns), not marked `dev-brain:skip`, and whose rows'
-       ids (lessons_check.ID_RE: a letter suffix allowed) share one prefix. That
-       table must hold the LAST row, in file order, whose first cell has that prefix
-       (where lessons_check.append_row appends). Several inserted rows at one place
-       are appended in order; a row mid-table, before the separator, after the blank
-       line below a table, in prose or in a new section is refused;
+       (lessons_check.header_columns), not marked `dev-brain:skip` (on the header line
+       or the line above it), and whose rows' ids (lessons_check.ID_RE: a letter
+       suffix allowed) share one prefix. That table must hold the LAST row, in file
+       order, whose first cell has that prefix (where lessons_check.append_row
+       appends). Several inserted rows at one place are appended in order; a row
+       mid-table, before the separator, after the blank line below a table, in prose
+       or in a new section is refused;
    R5. has as many cells as its table's header (lessons_check.split_cells), none empty,
        and exactly that many plus one unescaped `|` (a `|` with no `\\` before it),
        counting those inside backticks: GitHub splits a row on every unescaped `|`
@@ -136,25 +145,33 @@ LESSON-ONLY. The parent text with one to MAX_ROWS lines INSERTED and nothing els
        same repository as its base and on a `lesson/...` branch, holds the same lesson
        (lessons_check.pr_holding), so of two PRs with one lesson the older one wins.
        Fork PRs and other branches are dropped before anything is counted.
-   R10. outside code spans it holds no hidden text: no `<` followed by a letter, `/`,
-       `!` or `?` (an HTML tag, comment, declaration or processing instruction, or an
-       autolink such as `<https://...>`), no character reference (`&name;`, `&#123;`,
-       `&#x1f;`), and no Markdown link, image, reference or footnote (`](`, `][`, `![`,
-       `[^`), so no link title or target hides text. Code spans are read per cell (GitHub
-       splits cells first) as CommonMark does: a run of n backticks opens a span the
-       next run of exactly n backticks closes; a run with no closer is literal text, so
-       what follows it is checked. A backslash before ASCII punctuation outside a span
-       makes that character literal (visible). Inside a code span all of these are
-       allowed; a bare URL is visible text and allowed.
+   R10. it holds no text that renders as something other than itself. Each cell (GitHub
+       splits cells on unescaped `|` first) is read for code spans as CommonMark does:
+       a run of n backticks opens a span the next run of exactly n backticks closes; a
+       run with no closer is literal text, so what follows it is checked. Outside code
+       spans the gate refuses: a backslash, except in `\\|` (no escape can turn markup
+       on or off); `<` followed by a letter, `/`, `!` or `?` (an HTML tag, comment,
+       declaration or processing instruction, or an autolink such as `<https://...>`);
+       `&#`, and `&` followed by letters or digits and `;` (a character reference);
+       `](`, `][`, `![` and `[^` (a link, image, reference or footnote: a link title or
+       target is not shown); and `$` (GitHub renders `$...$`, `$$...$$` and a `$` next
+       to a code span as math, and `\\phantom{...}` hides text). Inside a code span all
+       of these are allowed. On the whole raw line, a whitespace-delimited token that
+       contains `://`, or `www.` at its start or after a character that is not a
+       letter or digit, holds no backtick and no backslash: GitHub's extended autolink
+       takes them into the URL, so a code span written after it never opens. A bare
+       URL with a space after it is visible text and allowed.
    The head must still parse (lessons_check.parse_file: no ParseError).
 
 RETRACT. The parent text with one to MAX_ROWS whole lines REMOVED and nothing else
    changed. Every removed line is a WHOLE row of a lessons table of the parent (as R4
    recognises tables): R6's raw id cell (a letter suffix allowed), a final unescaped
-   `|`, and its header's number of cells (split_cells and R5's `|` count). It is not
-   equal to any line of main's skills/lessons/LESSONS.md, and its id is not the first
-   cell of any `|` line there: only candidates, rows that never reached main, can be
-   retracted. The head must still parse. The removed ids are printed.
+   `|`, and its header's number of cells (split_cells and R5's `|` count); and it is
+   not, as a whole line, a line of main's skills/lessons/LESSONS.md: only candidates,
+   rows that never reached main, can be retracted. RELEASED does not apply and the id
+   is not compared with main's: when main took a candidate's id for another row (staging
+   `| C2 | A |`, main `| C2 | B |`), the sync conflicts and retracting the candidate is
+   the way out. The head must still parse. The removed ids are printed.
 
 A change that both inserts and removes lines (an edit is both) is REFUSED: one kind
 per PR.
@@ -165,6 +182,14 @@ through shown(): control, format and line-separator characters become `?`, `::` 
 command escape) and a run of three backticks is broken. A refused row is never
 echoed. A passing row is printed in full: its id, its sha256, and every cell under
 its header's name, so the batch reviewer's summary hides nothing.
+
+Known limits (not judged here):
+- A shortcut reference `[foo]` passes R10: it links only to a definition `[foo]: ...`,
+  the file has none, and a row cannot add one (a definition is not a `|` line).
+- A RETRACT verdict can go stale: a candidate released to main after the gate
+  passed its retraction but before the merge. The batch check before a release and
+  RELEASED on the next lesson PR catch it afterwards.
+- The PR body and the message GitHub's merge box writes are not judged.
 """
 
 from __future__ import annotations
@@ -200,17 +225,18 @@ ALLOWED_EXTRA = frozenset("§")
 # R1. The longest `|` line of that file is 783 characters; 1,500 leaves room and bounds
 # the shape check's time (ten rows of 19,900 characters took 29 s).
 ROW_CAP = 1500
-# TREE. Besides the file itself, only the trees that hold it change (040000 M).
-ANCESTORS = ("skills", "skills/lessons")
 # MESSAGE. The one email address a commit message may carry, and only as this whole line
 # (the trailer Claude Code writes): the scan sees the line with the address set aside.
+COMMIT_HEADERS = frozenset((b"tree", b"parent", b"author", b"committer", b"gpgsig"))
 CO_AUTHOR = re.compile(r"(Co-Authored-By: [^\s<>@](?:[^<>@\n]{0,98}[^\s<>@])?) <noreply@anthropic\.com>")
 # R10. Outside code spans: an HTML tag, comment, declaration or processing instruction
-# (also an autolink), a character reference, and a link, image, reference or footnote.
+# (also an autolink), anything that may be a character reference, a link, image,
+# reference or footnote, and math. URL_TOKEN: a whitespace-delimited token GitHub's
+# extended autolink may read as a URL.
 HTML_START = re.compile(r"<[A-Za-z/!?]")
-CHAR_REF = re.compile(r"&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#[xX][0-9A-Fa-f]+);")
-LINK = re.compile(r"\]\s*[(\[]|!\[|\[\^")
-ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+CHAR_REF = re.compile(r"&(?:#|[A-Za-z0-9]+;)")
+LINK = re.compile(r"\][(\[]|!\[|\[\^")
+URL_TOKEN = re.compile(r"://|(?:^|[^A-Za-z0-9])www\.", re.I)
 UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
 
 
@@ -378,13 +404,13 @@ def content_findings(line: str) -> list[str]:
 def outside_code(cell: str) -> str:
     """The text of one table cell outside its code spans, as CommonMark reads them: a
     run of n backticks opens a span that the next run of exactly n backticks closes
-    (backslashes inside are literal); a run with no such closer is literal text. Outside
-    a span a backslash before ASCII punctuation makes it literal (visible), so the pair
-    becomes a space; a code span becomes a space too."""
+    (backslashes inside are literal); a run with no such closer is literal text. A code
+    span becomes a space, and so does `\\|` (the table's escaped pipe); every other
+    character outside a span, a backslash included, is kept as it is for R10 to judge."""
     out, i, n = [], 0, len(cell)
     while i < n:
         c = cell[i]
-        if c == "\\" and i + 1 < n and cell[i + 1] in ASCII_PUNCT:
+        if c == "\\" and i + 1 < n and cell[i + 1] == "|":
             out.append(" ")
             i += 2
             continue
@@ -418,19 +444,39 @@ def outside_code(cell: str) -> str:
 
 def hidden_findings(line: str) -> list[str]:
     """R10 for one inserted line: markup that renders as something other than its text.
-    GitHub splits a row into cells on every unescaped `|` before it reads code spans."""
-    text = " ".join(outside_code(cell) for cell in UNESCAPED_PIPE.split(line))
-    out = []
-    if HTML_START.search(text):
-        out.append("HTML outside a code span (`<` then a letter, `/`, `!` or `?`: a tag or an autolink can "
-                   "hide text); write it inside backticks")
-    if CHAR_REF.search(text):
-        out.append("a character reference outside a code span (`&name;`, `&#123;`, `&#x1f;`: it renders as "
-                   "another character); write it inside backticks")
-    if LINK.search(text):
-        out.append("a Markdown link, image, reference or footnote outside a code span (a link title or target "
-                   "is not shown); write the URL as plain text")
-    return out
+    GitHub splits a row into cells on every unescaped `|` before it reads code spans,
+    so each cell is read on its own."""
+    cells = [outside_code(cell) for cell in UNESCAPED_PIPE.split(line)]
+    found = set()
+    for text in cells:
+        if "\\" in text:
+            found.add("backslash")
+        if HTML_START.search(text):
+            found.add("html")
+        if CHAR_REF.search(text):
+            found.add("ref")
+        if LINK.search(text):
+            found.add("link")
+        if "$" in text:
+            found.add("math")
+    # The extended autolink reads a URL up to the next whitespace before any code span
+    # opens, so a backtick or backslash in such a token is refused wherever it stands.
+    if any(URL_TOKEN.search(t) and ("`" in t or "\\" in t) for t in line.split()):
+        found.add("url")
+    messages = {
+        "backslash": "a backslash outside a code span other than `\\|` (an escape can turn markup on or off)",
+        "html": "HTML outside a code span (`<` then a letter, `/`, `!` or `?`: a tag or an autolink can "
+                "hide text); write it inside backticks",
+        "ref": "a character reference outside a code span (`&#`, or `&name;`: it renders as another "
+               "character); write it inside backticks",
+        "link": "a Markdown link, image, reference or footnote outside a code span (a link title or target "
+                "is not shown); write the URL as plain text",
+        "math": "a `$` outside a code span (GitHub renders `$...$`, `$$...$$` and `$` next to a code span "
+                "as math, which can hide text); write it inside backticks",
+        "url": "a backtick or backslash in a URL token (GitHub's autolink takes it into the URL, so a code "
+               "span after it never opens); put a space after the URL",
+    }
+    return [messages[k] for k in ("backslash", "html", "ref", "link", "math", "url") if k in found]
 
 
 def raw_id(line: str) -> str | None:
@@ -454,8 +500,15 @@ def duplicate_of(results: tuple) -> str | None:
     return None
 
 
-def first_cells(lines: list[str]) -> set[str]:
-    return {lc.split_cells(line)[0] for line in lines if line.startswith("|")}
+def without_parent_trees(entries: list[tuple[list[str], list[str]]]) -> list[tuple[list[str], list[str]]]:
+    """diff-tree -t entries without each tree that only holds a listed change: a
+    040000 -> 040000, M entry whose path is a proper parent of another listed path
+    (skills and skills/lessons for the file itself). An added, deleted or type-changed
+    tree, or a modified one that holds nothing listed, stays."""
+    listed = [p for _, paths in entries for p in paths]
+    return [(meta, paths) for meta, paths in entries
+            if not (len(paths) == 1 and meta[0] == meta[1] == "040000" and meta[4] == "M"
+                    and any(q.startswith(paths[0] + "/") for q in listed))]
 
 
 # ── the change ───────────────────────────────────────────────────────────────
@@ -528,9 +581,7 @@ def check_tree(git: Git, parent: str, head: str) -> tuple[list[str], tuple[str, 
     reasons = []
     if not entries:
         return ["no file is changed"], None
-    # The trees that hold the file change with it: each is dropped only as 040000 -> 040000, M.
-    entries = [(meta, paths) for meta, paths in entries
-               if not (len(paths) == 1 and paths[0] in ANCESTORS and meta[0] == meta[1] == "040000" and meta[4] == "M")]
+    entries = without_parent_trees(entries)
     for meta, paths in entries:
         for p in paths:
             if p.startswith(DRAFTS):
@@ -577,10 +628,30 @@ def text_findings(what: str, text: str, newline: bool) -> list[str]:
     return reasons
 
 
+def header_findings(header: bytes) -> list[str]:
+    """MESSAGE: the commit object's headers are tree, parent, author, committer and
+    gpgsig (whose signature continues on lines that start with a space), nothing else:
+    an `encoding` or any other header could carry text no reviewer sees."""
+    out, prev = [], None
+    for line in header.split(b"\n"):
+        if line.startswith(b" "):
+            if prev != b"gpgsig":
+                out.append("a header continuation line outside gpgsig in the commit object")
+            continue
+        prev = line.split(b" ", 1)[0]
+        if prev not in COMMIT_HEADERS:
+            out.append(f"the commit object has a `{shown(prev.decode('ascii', 'replace'), 40)}` header: only "
+                       "tree, parent, author, committer and gpgsig are allowed")
+    return out[:5]
+
+
 def commit_message(git: Git, head: str) -> tuple[str | None, list[str]]:
     """(the message as the secret scan reads it, refusal reasons)."""
     raw = git.out("cat-file", "commit", head)
-    _, sep, body = raw.partition(b"\n\n")
+    header, sep, body = raw.partition(b"\n\n")
+    bad = header_findings(header)
+    if bad:
+        return None, bad
     try:
         msg = body.decode("utf-8") if sep else ""
     except UnicodeDecodeError:
@@ -740,7 +811,6 @@ def retract(parent_text: str, head_text: str, gone: list[int], main_lines: list[
     if len(gone) > MAX_ROWS:
         return [f"{len(gone)} lines removed: at most {MAX_ROWS} rows per PR"], []
     rows = {r: t for t in tables(base) if t.lessons for r in t.rows}
-    on_main = first_cells(main_lines)
     main_set = set(main_lines)
     reasons, ids = [], []
     for j in gone:
@@ -755,9 +825,9 @@ def retract(parent_text: str, head_text: str, gone: list[int], main_lines: list[
             reasons.append(f"removed line {j + 1} ({shown(rid, 20)}) is not a whole row of its table (a final `|` "
                            "and the header's cells): a retraction removes whole candidate rows only")
             continue
-        if base[j] in main_set or rid in on_main:
-            reasons.append(f"removed row {shown(rid, 20)} is on main: only a candidate (a row that never "
-                           "reached main) can be retracted")
+        if base[j] in main_set:
+            reasons.append(f"removed row {shown(rid, 20)} is a line of main's {LESSONS_PATH}: a released row "
+                           "is never retracted, only a candidate (a row that never reached main)")
             continue
         ids.append(rid)
     if not reasons and not parses(head_text):
@@ -794,11 +864,38 @@ def load_open_prs(path: str) -> list[dict]:
     return out
 
 
-def refused(reasons: list[str], rule: str) -> int:
-    print(f"Lesson gate: REFUSED (rule {rule})")
-    for r in reasons:
+def refused(reasons: list[str] | list[tuple[str, str]], rule: str | None = None) -> int:
+    """Print the refusal: reasons as (rule, reason) pairs, or plain reasons of one rule.
+    The header names every rule that refused, in the order they were checked."""
+    pairs = [(rule, r) for r in reasons] if rule is not None else reasons
+    rules = list(dict.fromkeys(name for name, _ in pairs))
+    print(f"Lesson gate: REFUSED (rule{'s' if len(rules) > 1 else ''} {', '.join(rules)})")
+    for _, r in pairs:
         print(f"REFUSED: {r}")
     return 1
+
+
+def scan_dir(path: str) -> Path:
+    """--scan-dir: a directory that does not exist yet or is empty (exit 2 otherwise),
+    so every file in it after a pass is one the gate wrote and checked."""
+    d = Path(path)
+    try:
+        if d.exists() and (not d.is_dir() or any(d.iterdir())):
+            raise InputError("--scan-dir: exists and is not an empty directory")
+    except OSError as exc:
+        raise InputError("--scan-dir: unreadable") from exc
+    return d
+
+
+def scan_files(rows: list[str], title: str | None, msg: str | None) -> dict[str, str]:
+    """The texts the workflow's secret scan reads, one file each (lessons_check.py scan
+    reads every file on its own), so no pattern can run from one text into the next."""
+    files = {f"row-{n:02d}.txt": s + "\n" for n, s in enumerate(rows, 1)}
+    if title is not None:
+        files["title.txt"] = title
+    if msg is not None:
+        files["message.txt"] = msg
+    return files
 
 
 def decide(args: argparse.Namespace) -> int:
@@ -807,6 +904,7 @@ def decide(args: argparse.Namespace) -> int:
             raise InputError(f"--{name}: not 40 lowercase hex characters")
     if args.open_prs_json is not None and args.pr_number is None:
         raise InputError("--open-prs-json needs --pr-number")
+    out_dir = scan_dir(args.scan_dir) if args.scan_dir is not None else None
     git = Git(args.repo)
     head, staging, main = args.head, args.staging, args.main
     for sha, what in ((head, "--head"), (staging, "--staging"), (main, "--main")):
@@ -839,17 +937,20 @@ def decide(args: argparse.Namespace) -> int:
                    "staging): a lesson PR is exactly one commit on the staging tip")
         return refused([why], "ONE-COMMIT")
 
-    # MESSAGE (the commit message and the PR title) and TREE
-    msg, reasons = commit_message(git, head)
-    title, title_reasons = pr_title(args.pr_title_file)
-    reasons += title_reasons
+    # MESSAGE (the commit object, its message and the PR title) and TREE
+    reasons: list[tuple[str, str]] = []
+    msg, why = commit_message(git, head)
+    title, title_why = pr_title(args.pr_title_file)
+    reasons += [("MESSAGE", r) for r in why + title_why]
     tree_reasons, blobs = check_tree(git, parent, head)
-    reasons += tree_reasons
+    reasons += [("TREE", r) for r in tree_reasons]
     if blobs is None:
-        return refused(reasons, "TREE")
+        return refused(reasons)
     old_raw, new_raw = git.blob(blobs[0]), git.blob(blobs[1])
-    if old_raw is None or new_raw is None:
-        return refused(reasons + [f"{LESSONS_PATH} is over {BLOB_CAP // (1024 * 1024)} MB"], "TREE")
+    if old_raw is None:
+        raise InputError(f"the staging {LESSONS_PATH} is over {BLOB_CAP} bytes")
+    if new_raw is None:
+        return refused(reasons + [("TREE", f"{LESSONS_PATH} is over {BLOB_CAP // (1024 * 1024)} MB")])
     try:
         parent_text = old_raw.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -857,17 +958,32 @@ def decide(args: argparse.Namespace) -> int:
     try:
         head_text = new_raw.decode("utf-8")
     except UnicodeDecodeError:
-        return refused(reasons + [f"the head {LESSONS_PATH} is not UTF-8"], "TREE")
+        return refused(reasons + [("TREE", f"the head {LESSONS_PATH} is not UTF-8")])
 
     base, new = parent_text.split("\n"), head_text.split("\n")
     main_lines = main_text_lines(git, main)
-    reasons += released_missing(main_lines, new)        # RELEASED
     added, missing = inserted(base, new)
     if missing is None:
+        reasons += [("RELEASED", r) for r in released_missing(main_lines, new)]
         r2, notes, accepted = lesson_only(parent_text, head_text, added, main_lines, prs, args.pr_number)
-        reasons += r2
-        if reasons:
-            return refused(reasons, "LESSON-ONLY")
+        reasons += [("LESSON-ONLY", r) for r in r2]
+        rows = [s for _, s, _ in accepted]
+    else:
+        gone = removed(base, new)
+        if gone is None:
+            return refused(reasons + [("LESSON-ONLY", f"{LESSONS_PATH} both removes or changes lines and inserts "
+                                       "others (an edit is both): a PR either appends rows or retracts candidate "
+                                       "rows, one kind per PR")])
+        r2, ids = retract(parent_text, head_text, gone, main_lines)
+        reasons += [("RETRACT", r) for r in r2]
+        rows = []
+    files = scan_files(rows, title, msg)
+    if not reasons:                 # the scan's texts exactly as written: the verdict covers them
+        reasons += [("SCAN", f"{name}: {cls}: {shown(seen_as)}")
+                    for name, text in files.items() for cls, seen_as in lc.shape_findings(text)]
+    if reasons:
+        return refused(reasons)
+    if missing is None:
         print(f"Lesson gate: PASS (rule LESSON-ONLY): {len(accepted)} row(s) appended: "
               + ", ".join(shown(rid, 20) for rid, _, _ in accepted))
         for rid, s, table in accepted:      # in full: ROW_CAP bounds it, the batch review reads it all
@@ -876,23 +992,13 @@ def decide(args: argparse.Namespace) -> int:
                 print(f"    {shown(name, 60)}: {shown(cell, 4 * ROW_CAP)}")
         for note in notes:
             print(f"note: {note}")
-        rows_text = "".join(s + "\n" for _, s, _ in accepted)
     else:
-        gone = removed(base, new)
-        if gone is None:
-            return refused(reasons + [f"{LESSONS_PATH} both removes or changes lines and inserts others (an edit "
-                                      "is both): a PR either appends rows or retracts candidate rows, one kind "
-                                      "per PR"], "LESSON-ONLY")
-        r2, ids = retract(parent_text, head_text, gone, main_lines)
-        reasons += r2
-        if reasons:
-            return refused(reasons, "RETRACT")
         print(f"Lesson gate: PASS (rule RETRACT): {len(ids)} candidate row(s) removed: "
               + ", ".join(shown(i, 20) for i in ids))
-        rows_text = ""
-    if args.rows_out:
-        title_text = "" if title is None else title + "\n"
-        Path(args.rows_out).write_text(rows_text + title_text + (msg or ""), encoding="utf-8")
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for name, text in files.items():
+            (out_dir / name).write_text(text, encoding="utf-8")
     return 0
 
 
@@ -911,7 +1017,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--main", required=True)
     ap.add_argument("--open-prs-json")
     ap.add_argument("--pr-number", type=int)
-    ap.add_argument("--rows-out")
+    ap.add_argument("--scan-dir")
     ap.add_argument("--pr-title-file")
     args = ap.parse_args(argv)
     try:

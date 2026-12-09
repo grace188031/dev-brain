@@ -15,11 +15,14 @@ name: Lesson gate
 #   run the PR's merge commit's workflow, so the PR could rewrite its judge.
 # - The required check is matched by NAME on GitHub. A pull request from
 #   someone with write access could add its own workflow with a job of the same
-#   name. Whether GitHub lets that satisfy the required check is part of the
-#   live experiment; until it is proven otherwise, the gate is a control
+#   name. In the live experiment (2026-12-09) a PR's own same-named job that
+#   passed left the PR blocked while this gate's run failed or was cancelled;
+#   that is one observation, not a guarantee, so the gate is a control
 #   against mistakes and against people without write access, NOT against a
-#   malicious writer. On main, test-literals.sh 11b fails if any other
-#   workflow here or in template/ names a job "Lesson gate".
+#   malicious writer. test-literals.sh 11b is a mistake guard on main's own
+#   workflows only (any other file here or in template/ that mentions
+#   "lesson gate" fails it); a job name built from an expression, or a
+#   workflow on a PR branch, is not caught by it.
 # - What protects `main` and the apps is the batch check and the human batch
 #   review before a release from staging to main; neither depends on check
 #   names. Apps pin release commits on main only.
@@ -60,8 +63,11 @@ permissions: {}
 
 # No concurrency group: a PR's own workflow (pull_request runs the PR's files)
 # could name the same group and cancel this run, as the live experiment showed.
-# A superseded run fails on its own (the fetched head no longer equals the
-# event's head SHA), so cancelling buys nothing.
+# Without one, runs of one PR can overlap. After a push, an older run fails
+# on its own (the fetched head no longer equals its event's head SHA). After
+# an `edited` event the head SHA is unchanged, so an older run does NOT fail
+# on its own: each run judges the title from its own event's payload, and
+# which run's result GitHub counts for the check is not settled here.
 
 jobs:
   lesson-gate:
@@ -191,30 +197,35 @@ jobs:
           rc=0
           python3 -I scripts/lesson_gate.py --repo . --head "$HEAD_SHA" --staging "$STAGING" --main "$MAIN" \
             --open-prs-json "$D/prs.json" --pr-number "$PR_NUMBER" --pr-title-file "$D/title.txt" \
-            --rows-out "$D/rows.txt" > "$D/gate.out" 2>&1 || rc=$?
+            --scan-dir "$D/scan" > "$D/gate.out" 2>&1 || rc=$?
           # The script prints PR text only through its sanitiser (no workflow command).
           cat "$D/gate.out"
           { echo "## Lesson gate"; echo; echo '```'; cat "$D/gate.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           [ "$rc" -eq 0 ] || { echo "::error::The Lesson gate refused this PR (exit $rc); see the lines above."; exit 1; }
 
-      # The inserted rows, the PR title and the commit message (rows.txt, as the
-      # gate wrote it) through lessons_check.py scan: shape again plus gitleaks,
-      # which must have run and found nothing ("shape only" is a failure here).
+      # The files the gate wrote to $D/scan (each inserted row, the PR title and
+      # the commit message, one file each, exactly the texts its verdict
+      # covered) through lessons_check.py scan, which reads every file on its
+      # own, so no pattern runs from one text into the next: shape again plus
+      # gitleaks, which must have run and found nothing ("shape only" is a
+      # failure here).
       - name: Secret scan of the inserted rows (gitleaks required)
         run: |
           set -uo pipefail
+          shopt -s nullglob
           D="$RUNNER_TEMP/gate"
-          if [ ! -s "$D/rows.txt" ]; then
-            grep -qxF 'Lesson gate: PASS (rule SYNC)' "$D/gate.out" || { echo "::error::No rows to scan, and the verdict was not SYNC."; exit 1; }
+          FILES=("$D"/scan/*.txt)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            grep -qxF 'Lesson gate: PASS (rule SYNC)' "$D/gate.out" || { echo "::error::No texts to scan, and the verdict was not SYNC."; exit 1; }
             echo "Rule SYNC: no lesson rows to scan."
             exit 0
           fi
           rc=0
-          OUT=$(python3 -I scripts/lessons_check.py scan --text-file "$D/rows.txt" --gitleaks "$RUNNER_TEMP/gitleaks-bin/gitleaks") || rc=$?
+          OUT=$(python3 -I scripts/lessons_check.py scan --text-file "${FILES[@]}" --gitleaks "$RUNNER_TEMP/gitleaks-bin/gitleaks") || rc=$?
           printf '%s\n' "$OUT"
           LAST=${OUT##*$'\n'}
           if [ "$rc" -ne 0 ] || [ "$LAST" != "shape: OK; gitleaks: clean" ]; then
-            echo "::error::The secret scan of the inserted rows did not pass clean with gitleaks (exit $rc)."
+            echo "::error::The secret scan of the gate's texts did not pass clean with gitleaks (exit $rc)."
             { echo; echo "Secret scan: FAILED (gitleaks required)"; } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
