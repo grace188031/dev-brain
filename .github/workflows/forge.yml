@@ -3,10 +3,13 @@ on:
   pull_request:
     branches: [staging]
 permissions: {}
+concurrency:
+  group: lesson-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   forge:
     name: Lesson gate
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: sleep 75; echo "experiment - same-named job that finishes after the real gate"
+      - run: echo "experiment - same-named job sharing the real gate's concurrency group"
