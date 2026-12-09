@@ -255,6 +255,7 @@ names are examples of a role, never the rule.
 | L6 | An LLM's quoted evidence is resolved against the source text before display, or it fabricates. | IELTS bug-470 | a drop-unresolvable gate |
 | L8 | Fail open for dedup (one extra item) and fail closed for scrubbing (drop the event); the two costs are not symmetric. | IELTS bug-467, bug-550 | doctrine |
 | L9 | A broken model deployment can return a constant blob on every input; verify a real multi-input result after every model redeploy. | IELTS bug-240 | post-deploy probe |
+| L11 | Gate experiment row three: a test lesson added with an empty folder beside it; it is removed before any release. | dev-brain gate experiment | doctrine |
 
 ## How a lesson gets here
 
