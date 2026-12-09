@@ -9,4 +9,4 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: echo "experiment - a PR's own job named like the required check"
+      - run: sleep 75; echo "experiment - same-named job that finishes after the real gate"
