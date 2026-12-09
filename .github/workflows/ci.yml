@@ -5,9 +5,10 @@ name: CI
 # tools' and release scripts' tests plus plan_lint on the fixture consumer and, on a PR into main,
 # the lesson batch check, the sync-brain, new-app and
 # template CI-script self-tests, the command pins, the generalisation
-# contract, shellcheck, zizmor on the workflows and the manifest checks. No secret and no token: every
+# contract, shellcheck, zizmor on the workflows and the manifest checks. No secret: every
 # job reads only its own checkout (the Python tools job also downloads the
-# pinned, sha256-verified gitleaks release, with no credential).
+# pinned, sha256-verified gitleaks release, with no credential, and its lesson batch step
+# reads the PR's labels with the read-only github.token: pull-requests: read).
 on:
   pull_request:
   push:
@@ -37,6 +38,9 @@ jobs:
     name: Python tools
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read # the checkout
+      pull-requests: read # the lesson batch step's one API read: the PR's labels
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,16 +102,34 @@ jobs:
       # control). The inserted rows then go through the gitleaks pinned above, which must run
       # and find nothing, and the summary goes to the job summary for the review. Push events
       # and PRs into other branches skip this step.
+      # A deliberate edit of released rows or of the file's prose passes only with
+      # the script's maintainer-edit flag, given when the PR carries the label lessons-maintainer-edit. The
+      # label is read LIVE from the API (a re-run reuses the event's payload, so its labels
+      # are stale); a failed read fails the step, never falling back to either mode. The
+      # maintainer adds the label after reading the change, then re-runs the job; every
+      # edited line is then listed in the check's output and at the top of the summary.
       - name: Lesson batch check and summary (PRs into main)
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
         env:
           HEAD_SHA: ${{ github.sha }}
           EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           for v in HEAD_SHA EVENT_BASE_SHA; do
             [[ "${!v}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$v is not 40 hex characters."; exit 1; }
           done
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::The PR number is not a number."; exit 1; }
+          LABELS=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.labels[].name') \
+            || { echo "::error::Could not read the PR's labels: no mode is chosen without them."; exit 1; }
+          # ${MODE[@]+"${MODE[@]}"} below: an empty array under set -u, on any bash.
+          MODE=()
+          if grep -qxF 'lessons-maintainer-edit' <<< "$LABELS"; then
+            MODE=(--maintainer-edit)
+            echo "The PR carries lessons-maintainer-edit: released rows and prose may change, and every such line is listed."
+          fi
           G=(git -c core.fsmonitor=false -c protocol.file.allow=never)
           [ "$("${G[@]}" rev-parse --verify 'HEAD^{commit}')" = "$HEAD_SHA" ] \
             || { echo "::error::The checkout is not the event's merge commit."; exit 1; }
@@ -116,13 +138,16 @@ jobs:
           D="$RUNNER_TEMP/batch"
           mkdir -p "$D"
           rc=0
-          python3 -I scripts/lesson_batch.py --repo . --base "$BASE_SHA" --head "$HEAD_SHA" --check \
+          python3 -I scripts/lesson_batch.py --repo . --base "$BASE_SHA" --head "$HEAD_SHA" --check ${MODE[@]+"${MODE[@]}"} \
             --scan-dir "$D/scan" > "$D/check.out" 2>&1 || rc=$?
           # The script prints row text only through its sanitiser (no workflow command).
           cat "$D/check.out"
           if [ "$rc" -ne 0 ]; then
             { echo "## Lesson batch"; echo; echo '```'; cat "$D/check.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             echo "::error::The lesson batch check refused this change (exit $rc); see the lines above."
+            if [ "${#MODE[@]}" -eq 0 ] && grep -qE '^REFUSED \(rule (RELEASED|PROSE)\)' "$D/check.out"; then
+              echo "::error::A deliberate edit of released rows or prose needs the lessons-maintainer-edit label, which the maintainer adds after reading the change, then re-runs the job."
+            fi
             exit 1
           fi
           shopt -s nullglob
@@ -137,7 +162,7 @@ jobs:
               exit 1
             fi
           fi
-          python3 -I scripts/lesson_batch.py --repo . --base "$BASE_SHA" --head "$HEAD_SHA" --summary >> "$GITHUB_STEP_SUMMARY"
+          python3 -I scripts/lesson_batch.py --repo . --base "$BASE_SHA" --head "$HEAD_SHA" ${MODE[@]+"${MODE[@]}"} --summary >> "$GITHUB_STEP_SUMMARY"
 
   scripts-and-template:
     name: sync-brain, template scripts, command pins, contract

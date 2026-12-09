@@ -456,6 +456,25 @@ grep -qF -- '--summary >> "$GITHUB_STEP_SUMMARY"' <<<"$STEP" || H="${H}the summa
 h=$(grep -nE 'continue-on-error|\|\|[[:space:]]*true' <<< "$JOB" || true); [ -z "$h" ] || H="${H}the job can pass a failed step: $h"$'\n'
 grep -qxF '          fetch-depth: 2' <<< "$JOB" || H="${H}the checkout does not fetch the merge commit's parents (fetch-depth: 2)"$'\n'
 report "$H" "ci.yml: the Python tools job runs lesson_batch.py --check on PRs into main, and a refusal fails it" "ci.yml: the lesson batch check step"
+# 11d. --maintainer-edit (released rows or prose may change) is given only when the PR carries
+# the label lessons-maintainer-edit, read LIVE from the API in the step (a re-run reuses the
+# event's payload, whose labels are stale), and a failed read fails the step (no fallback to
+# either mode). The job's token reads contents and pull requests, nothing more.
+H=""
+[ "$(grep -c -- '--maintainer-edit' "$CI")" -eq 1 ] || H="${H}--maintainer-edit appears other than once in ci.yml"$'\n'
+GATE=$(grep -A1 -xF "          if grep -qxF 'lessons-maintainer-edit' <<< \"\$LABELS\"; then" <<< "$STEP" || true)
+[ "$(sed -n 2p <<< "$GATE")" = "            MODE=(--maintainer-edit)" ] \
+  || H="${H}MODE=(--maintainer-edit) is not set only under the label test on \$LABELS"$'\n'
+grep -qxF '          MODE=()' <<< "$STEP" || H="${H}MODE is not reset to () before the label test"$'\n'
+want="          LABELS=\$(gh api \"repos/\$REPO/pulls/\$PR_NUMBER\" --jq '.labels[].name') \\"
+grep -qxF -- "$want" <<< "$STEP" \
+  || H="${H}the labels are not read live with gh api repos/\$REPO/pulls/\$PR_NUMBER"$'\n'
+grep -qxF "            || { echo \"::error::Could not read the PR's labels: no mode is chosen without them.\"; exit 1; }" <<< "$STEP" \
+  || H="${H}a failed label read does not fail the step"$'\n'
+h=$(grep -nE 'pull_request\.labels|\.labels\b' "$CI" | grep -vF "'.labels[].name'" || true); [ -z "$h" ] || H="${H}labels read from elsewhere (the event payload?): $h"$'\n'
+PERMS=$(awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+: / { sub(/[[:space:]]*#.*/, ""); print; next } p { p = 0 }' <<< "$JOB")
+[ "$PERMS" = "$(printf '      contents: read\n      pull-requests: read')" ] || H="${H}the job's permissions are not exactly contents: read, pull-requests: read: $PERMS"$'\n'
+report "$H" "ci.yml: --maintainer-edit only under the live lessons-maintainer-edit label read, a failed read fails the step, the job reads contents and pull requests only" "ci.yml: the maintainer-edit label"
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

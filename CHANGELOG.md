@@ -58,8 +58,17 @@ following release.
   code spans and blocks it cannot close. `ci.yml`'s "Python tools" job runs both on every PR
   into `main`, scans the new rows with the pinned gitleaks, and writes the summary to the job
   summary; a refusal fails the job. The check runs the PR's own copy of the script, so the
-  human review stays the control. It also refuses an in-place rewrite of a released row or an
-  edit of the file's prose, on any PR into `main`.
+  human review stays the control. A deliberate edit of released rows or of the file's prose
+  (a superseded rule rewritten in place, a preamble change) passes only with
+  `--maintainer-edit`, which CI gives when the PR carries the label `lessons-maintainer-edit`.
+  The label is read live from the API, so the maintainer adds it after reading the change and
+  re-runs the job; a failed read fails the step, and the "Python tools" job's token gains
+  `pull-requests: read` for that one read. Every changed, removed, moved or added line is then
+  listed old and new, in the check's output and at the top of the summary. Every other rule
+  still holds: new rows are judged as before, a rewritten row keeps its id and section and
+  passes the row, hidden-text, shape and duplicate rules, and a released row removed for good
+  must have its id added to `lessons_check.RESERVED_IDS` in the same PR, so the id is never
+  reused. Without the label, a refusal under RELEASED or PROSE says how to get the label.
 
 ## v0.1.9
 

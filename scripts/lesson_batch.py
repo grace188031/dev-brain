@@ -9,8 +9,8 @@ judges the WHOLE difference in skills/lessons/LESSONS.md between main (the base)
 that PR (the head), and writes the review body the maintainer reads before merging.
 `main` is what consumer apps pin, and its rows are instructions AI agents read.
 
-  lesson_batch.py --repo PATH --base SHA --head SHA --check [--scan-dir DIR]
-  lesson_batch.py --repo PATH --base SHA --head SHA --summary
+  lesson_batch.py --repo PATH --base SHA --head SHA --check [--maintainer-edit] [--scan-dir DIR]
+  lesson_batch.py --repo PATH --base SHA --head SHA --summary [--maintainer-edit]
 
   --repo      a git repository holding both commits.
   --base      main's commit (in CI: the first parent of the PR's merge commit).
@@ -21,10 +21,14 @@ that PR (the head), and writes the review body the maintainer reads before mergi
               malformed input (never a pass).
   --scan-dir  with --check: a directory that does not exist yet or is empty (else exit
               2). On a pass that inserts rows, one file per inserted row (row-001.txt,
-              ...: the row and a newline) for the workflow's gitleaks step; nothing is
-              written on a refusal or when no row is inserted.
+              ...: the row and a newline) for the workflow's gitleaks step, and with
+              --maintainer-edit one per new or changed line of the edit (edit-001.txt,
+              ...); nothing is written on a refusal or when no text is new.
   --summary   the Markdown review body on stdout (exit 0, or 2 on bad input). It does
               not judge: run --check for the verdict.
+  --maintainer-edit  a deliberate edit of released rows or prose (rule MAINTAINER EDIT
+              below). In CI it is given only when the PR carries the label
+              lessons-maintainer-edit, which the maintainer adds after reading the change.
 
 Every git call is lesson_gate.Git's: an argument list (never a shell), a fixed
 environment, `-c core.fsmonitor=false -c protocol.file.allow=never` and a timeout.
@@ -45,8 +49,8 @@ RELEASED. Every `|` line of the base is a whole line of the head, and in the sam
    relative order: a released row is never changed, removed or moved.
 PROSE. Every other line of the base (prose, headings, separators, blank lines) is
    unchanged and in place, and every inserted line is a `|` line: the only difference
-   between base and head is inserted rows. A prose edit of the file goes into main in a
-   PR of its own, which this rule refuses too (see Known limits).
+   between base and head is inserted rows. A refusal under RELEASED or PROSE names the
+   way to a deliberate edit (LABEL_HINT): the maintainer edit below.
 CAP. At most MAX_ROWS (100) inserted rows.
 ROW. Each inserted row passes the gate's rules for an inserted row (lesson_gate.row_shape:
    R1 length and characters, R2 no HTML comment, R10 no hidden text, R3 a whole row that
@@ -66,13 +70,44 @@ DUPLICATE. Each inserted lesson is not a duplicate (lesson_gate.duplicate_check,
 SCAN. lessons_check.shape_findings finds nothing in an inserted row, and nothing in the
    text of each --scan-dir file exactly as written.
 
+MAINTAINER EDIT (--maintainer-edit). RELEASED and PROSE do not refuse; what they would
+   have refused is listed instead, in full. The new rows are the head's `|` lines whose
+   first-cell id the base does not have; the rest of the head is the maintainer's edited
+   file (the view), compared with the base line by line (difflib): every base line
+   changed, removed or moved away and every view line added or moved here is printed
+   under `MAINTAINER EDIT (N lines)` with its old and new text (a new text the shape
+   check refuses is withheld, its SCAN refusal names the class). Every other rule still
+   holds:
+   - the new rows answer to CAP, ROW, ID, DUPLICATE and SCAN as above, judged against the
+     view (R4: after the last row of the last lessons table of their prefix in the edited
+     file), and a new row may not duplicate a rewritten row's new text either;
+   - a view line that is new and carries a base id is that released row's new text: it
+     keeps its id in a lessons table of its own prefix (lesson_gate.tables keeps only
+     one-prefix tables, so a row moved into another section is refused), is a whole row
+     of it (lesson_gate.whole_row: the raw `| <id> |` cell, the header's cells and
+     unescaped `|` count, a final `|`), has no empty cell, passes R1, R2 and R10, the
+     shape check, and is not a duplicate (R8, both readings) of any OTHER released row
+     or of a rewrite before it: its own old text is left out, so a reworded lesson is
+     not its own duplicate;
+   - an id may not move to another row: ID still refuses two rows with one id, and an
+     id's new text must stay in its prefix's table (within that table the edit is read
+     as a rewrite and shown old and new, for the maintainer to judge);
+   - a released row removed for good leaves its id reserved: its id must be in
+     lessons_check.RESERVED_IDS (this PR's copy, so the same PR adds it), else RELEASED
+     refuses. append_row and lesson_gate.used_numbers count RESERVED_IDS, so the id is
+     never given out again;
+   - every new or changed text (rows and prose, not blank lines) passes the shape check
+     and goes to --scan-dir for gitleaks.
+
 Output: every text from the change is printed through lesson_gate.shown() (no workflow
 command, no `%` escape, no control character, no run of three backticks).
 
 ## The summary (--summary)
 
-Markdown, deterministic for a given base and head (file order, no time): the totals by
-section; "Needs your eyes": each row that matches a risk rule, with its reasons; "Low
+Markdown, deterministic for a given base and head (file order, no time). With
+--maintainer-edit and an edit, it opens with "Maintainer edit: released rows or prose
+changed (N lines)", every line old and new in code blocks, before anything else. Then the
+totals by section; "Needs your eyes": each row that matches a risk rule, with its reasons; "Low
 risk": the count and a collapsed list; the counts per origin; then every inserted row in
 full beside the nearest existing row. Risk rules:
   security  its section heading holds the word "security" (SECURITY_HEADING; on the live
@@ -95,10 +130,9 @@ longer than any run in the text, with control and format characters replaced by 
 so no row can close its block, open HTML or hide anything.
 
 Known limits:
-- PROSE and RELEASED hold on every PR into main: rewriting a released row in place
-  (the file's closing section describes it) or editing the file's prose fails this
-  check too, and the check runs inside the required "Python tools" job: such a PR
-  cannot merge without an administrator's bypass until the rule gains a way for it.
+- The maintainer edit's pairing of old and new lines is difflib's: a large edit can be
+  shown as removals and additions rather than changes. Every line is still listed.
+- A rewritten row moved within its own table is read as a rewrite, not refused.
 - The gate's R9 (open lesson PRs) does not apply: a batch has no open PRs to race.
 """
 
@@ -126,6 +160,9 @@ DOCTRINE = re.compile(r"doctrine\.?", re.I)
 ORIGIN_COLUMNS = ("source", "origin")
 PREVENTS_COLUMN = re.compile(r"what prevents", re.I)
 ID_NUMBER = re.compile(r"([A-Z]{1,3})(\d+)([a-z]?)")
+MAINTAINER_LABEL = "lessons-maintainer-edit"
+LABEL_HINT = (f"A deliberate edit of released rows or prose needs the `{MAINTAINER_LABEL}` label (this script's "
+              "--maintainer-edit), which the maintainer adds after reading the change, then re-runs the job.")
 
 
 class InputError(lg.InputError):
@@ -223,14 +260,140 @@ def change(base: list[str], head: list[str]) -> tuple[list[tuple[str, str]], lis
                                                 "byte and in place: a released row is never changed, removed or moved"))
                 else:
                     reasons.append(("PROSE", f"the base's line {i + 1} (prose, a heading or a blank line) is changed, "
-                                             "removed or moved: a batch only inserts rows (a prose edit goes in a "
-                                             "PR of its own)"))
+                                             "removed or moved: a batch only inserts rows"))
         return reasons[:40] + ([("PROSE", f"... and {len(reasons) - 40} more base lines")] if len(reasons) > 40 else []), []
     for _, lineno, line in added:
         if not line.startswith("|"):
             reasons.append(("PROSE", f"head line {lineno} is inserted and is not a table row: a batch only inserts "
-                                     "rows (a prose edit goes in a PR of its own)"))
+                                     "rows"))
     return reasons[:40], added
+
+
+def first_id(line: str) -> str | None:
+    """The id in a `|` line's first cell (lessons_check.ID_RE), or None."""
+    if not line.startswith("|"):
+        return None
+    first = lc.split_cells(line)[0]
+    return first if lc.ID_RE.match(first) else None
+
+
+class Edit:
+    """One line of a maintainer edit: old = (base line number, text), new = (head line
+    number, text, index in the view)."""
+
+    def __init__(self, kind: str, old: tuple | None, new: tuple | None) -> None:
+        self.kind, self.old, self.new = kind, old, new
+
+
+def maintainer_view(base: list[str], head: list[str]) -> tuple[list[str], list[int]]:
+    """(view, the head index of each view line): the head without its new rows, the `|`
+    lines whose first-cell id the base does not have. The view is what the maintainer
+    edited; the new rows are inserted into it and judged against it."""
+    base_ids = {i for i in map(first_id, base) if i}
+    keep = [j for j, line in enumerate(head) if first_id(line) is None or first_id(line) in base_ids]
+    return [head[j] for j in keep], keep
+
+
+def edits_of(base: list[str], view: list[str], vmap: list[int]) -> list[Edit]:
+    """Every base line the view changes, removes or moves, and every line it adds."""
+    out: list[Edit] = []
+    sm = difflib.SequenceMatcher(None, base, view, autojunk=False)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        olds = [(i + 1, base[i]) for i in range(i1, i2)]
+        news = [(vmap[j] + 1, view[j], j) for j in range(j1, j2)]
+        pairs = min(len(olds), len(news)) if tag == "replace" else 0
+        out += [Edit("changed", olds[k], news[k]) for k in range(pairs)]
+        out += [Edit("removed", o, None) for o in olds[pairs:]]
+        out += [Edit("added", None, n) for n in news[pairs:]]
+    gone = {e.old[1] for e in out if e.kind == "removed"}
+    came = {e.new[1] for e in out if e.kind == "added"}
+    for e in out:
+        if e.kind == "removed" and e.old[1] in came:
+            e.kind = "moved away"
+        elif e.kind == "added" and e.new[1] in gone:
+            e.kind = "moved here"
+    return out
+
+
+def edit_lines(edits: list[Edit]) -> list[str]:
+    """The MAINTAINER EDIT listing of --check, every text in full through shown(), except
+    a new text the shape check refuses, which is withheld (its refusal names the class)."""
+    def text(s: str, new: bool) -> str:
+        if new and lc.shape_findings(s):
+            return "[withheld: the shape check refuses it, see the SCAN refusal]"
+        return lg.shown(s, 4 * lg.ROW_CAP)
+
+    out = []
+    for e in edits:
+        if e.old and e.new:
+            out += [f"- changed: base line {e.old[0]} -> head line {e.new[0]}",
+                    f"    old: {text(e.old[1], False)}", f"    new: {text(e.new[1], True)}"]
+        elif e.old:
+            out.append(f"- {e.kind}: base line {e.old[0]}: {text(e.old[1], False)}")
+        else:
+            out.append(f"- {e.kind}: head line {e.new[0]}: {text(e.new[1], True)}")
+    return out
+
+
+def maintainer_findings(base: list[str], view: list[str], edits: list[Edit], corpus: list[lc.Entry]
+                        ) -> tuple[list[tuple[str, str]], list[lc.Entry], list[str]]:
+    """The rules a maintainer edit still answers to: ([(rule, reason)], the rewritten rows
+    as entries, every new text for the secret scan).
+
+    A released row whose id is gone from the view must have its id in
+    lessons_check.RESERVED_IDS (in this PR's copy), so the id is never reused. A line of
+    the view that is new and carries a base id is a released row's new text: it keeps its
+    id in a lessons table of that id's prefix, is a whole row of it (lesson_gate.whole_row:
+    the raw id cell, the header's cells and unescaped `|` count), has no empty cell, and
+    passes R1, R2 and R10 (lesson_gate.content_findings), the shape check and the
+    duplicate check against every other released row and the rewrites before it."""
+    reasons: list[tuple[str, str]] = []
+    view_ids = {i for i in map(first_id, view) if i}
+    rows_of = {r: t for t in lg.tables(view) if t.lessons for r in t.rows}
+    rewrites: list[lc.Entry] = []
+    texts: list[str] = []
+    where: list[int] = []
+    for e in edits:
+        rid = first_id(e.old[1]) if e.old else None
+        if rid is not None and rid not in view_ids and rid not in lc.RESERVED_IDS:
+            reasons.append(("RELEASED", f"released row {lg.shown(rid, 20)} (base line {e.old[0]}) is removed: its id "
+                                        f"stays reserved: add {lg.shown(rid, 20)} to lessons_check.RESERVED_IDS in "
+                                        "this PR"))
+        if e.new is None:
+            continue
+        lineno, line, j = e.new
+        if line.strip():
+            texts.append(line)
+            where.append(lineno)
+        rid = first_id(line)
+        if rid is None:
+            continue                                   # prose, a heading, a header or separator: listed, scanned
+        label = f"{lg.shown(rid, 20)} (head line {lineno}, a released row's new text)"
+        bad = lg.content_findings(line)
+        table = rows_of.get(j)
+        if not bad:
+            if table is None:          # tables() keeps only one-prefix tables as lessons tables
+                bad =["not a row of a lessons table of its own prefix: a released row keeps its id in its own section"]
+            elif not lg.whole_row(line, table) or lg.raw_id(line) != rid:
+                bad = ["not a whole row of its table (`| <id> |`, the header's cells, a final unescaped `|`)"]
+            elif any(not c.strip() for c in lc.split_cells(line)):
+                bad = ["an empty cell"]
+        if bad:
+            reasons += [("ROW", f"{label}: {b}") for b in bad]
+            continue
+        lesson = lc.split_cells(line)[lg.lesson_column(view, table)]
+        others = [x for x in corpus if x.id != rid]
+        dup, _, _ = lg.duplicate_check(lesson, others, lg.plain_entries(others), rewrites)
+        if dup is not None:
+            reasons.append(("DUPLICATE", f"{label}: {dup}"))
+            continue
+        rewrites.append(lc.Entry(rid, lesson, "this batch", lineno))
+    for lineno, text in zip(where, texts):
+        reasons += [("SCAN", f"head line {lineno} (a maintainer edit): {cls}: {lg.shown(seen_as)}")
+                    for cls, seen_as in lc.shape_findings(text)]
+    return reasons, rewrites, texts
 
 
 def id_findings(rows: list[Row], base: list[str], head: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
@@ -283,22 +446,33 @@ def check(args: argparse.Namespace, git: lg.Git, base_text: str, head_text: str 
         return refused([("FILE", f"the head: {why}")])
     base, head = base_text.split("\n"), head_text.split("\n")
     corpus = base_lessons(base_text)
-    reasons, added = change(base, head)
-    if reasons:
-        return refused(reasons)
-    if len(added) > MAX_ROWS:
-        return refused([("CAP", f"{len(added)} rows inserted: at most {MAX_ROWS} in one batch")])
-    if not lg.parses(head_text):
-        return refused([("FILE", f"the head {LESSONS_PATH} does not parse as a lessons file")])
-    by_point = lg.lessons_tables(base)
-    sections = headings(base)
-    plain_corpus = lg.plain_entries(corpus)
-    rows = [Row(n, p, ln, line, base, by_point, sections) for n, (p, ln, line) in enumerate(added, 1)]
+    edits: list[Edit] = []
     seen: list[lc.Entry] = []
+    texts: list[str] = []
+    if args.maintainer_edit:
+        view, vmap = maintainer_view(base, head)
+        edits = edits_of(base, view, vmap)
+        added = lg.inserted(view, head)[0]
+        reasons, seen, texts = maintainer_findings(base, view, edits, corpus)
+    else:
+        view = base
+        reasons, added = change(base, head)
+        if reasons:
+            return refused(reasons)
+    listing = ([f"MAINTAINER EDIT ({len(edits)} lines): released rows or prose changed, read every line"]
+               + edit_lines(edits)) if edits else []
+    if len(added) > MAX_ROWS:
+        return refused(reasons + [("CAP", f"{len(added)} rows inserted: at most {MAX_ROWS} in one batch")], listing)
+    if not lg.parses(head_text):
+        return refused(reasons + [("FILE", f"the head {LESSONS_PATH} does not parse as a lessons file")], listing)
+    by_point = lg.lessons_tables(view)
+    sections = headings(view)
+    plain_corpus = lg.plain_entries(corpus)
+    rows = [Row(n, p, ln, line, view, by_point, sections) for n, (p, ln, line) in enumerate(added, 1)]
     notes: list[str] = []
     good: list[Row] = []
     for r in rows:
-        bad, _, _, _ = lg.row_shape(r.line, r.point, base, by_point)
+        bad, _, _, _ = lg.row_shape(r.line, r.point, view, by_point)
         if bad:
             reasons += [("ROW", f"{r.label}: {b}") for b in bad]
             continue
@@ -319,14 +493,18 @@ def check(args: argparse.Namespace, git: lg.Git, base_text: str, head_text: str 
     id_reasons, id_notes = id_findings(rows, base, head)
     reasons += id_reasons
     files = {f"row-{n:03d}.txt": r.line + "\n" for n, r in enumerate(good, 1)}
+    files.update({f"edit-{n:03d}.txt": t + "\n" for n, t in enumerate(texts, 1)})
     if not reasons:
         reasons += [("SCAN", f"{name}: {cls}: {lg.shown(seen_as)}")
                     for name, text in files.items() for cls, seen_as in lc.shape_findings(text)]
     if reasons:
-        return refused(reasons)
-    print(f"Lesson batch: PASS: {len(good)} row(s) inserted: " + ", ".join(lg.shown(r.id, 20) for r in good))
+        return refused(reasons, listing)
+    print(f"Lesson batch: PASS{' (maintainer edit)' if edits else ''}: {len(good)} row(s) inserted"
+          + (": " + ", ".join(lg.shown(r.id, 20) for r in good) if good else ""))
     for note in id_notes + notes:
         print(f"note: {note}")
+    for line in listing:
+        print(line)
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
         for name, text in files.items():
@@ -334,11 +512,15 @@ def check(args: argparse.Namespace, git: lg.Git, base_text: str, head_text: str 
     return 0
 
 
-def refused(pairs: list[tuple[str, str]]) -> int:
+def refused(pairs: list[tuple[str, str]], listing: list[str] | None = None) -> int:
     rules = list(dict.fromkeys(rule for rule, _ in pairs))
     print(f"Lesson batch: REFUSED (rule{'s' if len(rules) > 1 else ''} {', '.join(rules)})")
     for rule, reason in pairs:
         print(f"REFUSED (rule {rule}): {reason}")
+    if listing is None and {"RELEASED", "PROSE"} & set(rules):
+        print(LABEL_HINT)
+    for line in listing or []:
+        print(line)
     return 1
 
 
@@ -393,7 +575,22 @@ def risks(r: Row, near: list[str], base_origins: list[str]) -> list[str]:
     return out
 
 
-def summary(base_text: str, head_text: str | None, why: str | None) -> list[str]:
+def maintainer_section(edits: list[Edit]) -> list[str]:
+    """The summary's first section on a maintainer edit: every changed line, old and new."""
+    out = [f"### Maintainer edit: released rows or prose changed ({len(edits)} lines)", ""]
+    for e in edits:
+        if e.old and e.new:
+            out += [f"- Changed: base line {e.old[0]}, head line {e.new[0]}", ""]
+            out += block([f"old: {e.old[1]}", f"new: {e.new[1]}"])
+        elif e.old:
+            out += [f"- {e.kind.capitalize()}: base line {e.old[0]}", ""] + block([e.old[1]])
+        else:
+            out += [f"- {e.kind.capitalize()}: head line {e.new[0]}", ""] + block([e.new[1]])
+        out.append("")
+    return out
+
+
+def summary(base_text: str, head_text: str | None, why: str | None, maintainer: bool = False) -> list[str]:
     out = ["## Lesson batch", ""]
     if head_text == base_text:
         return out + ["No lesson rows in this change."]
@@ -401,15 +598,23 @@ def summary(base_text: str, head_text: str | None, why: str | None) -> list[str]
         return out + [f"The head's file cannot be read ({safe(why or '')}): see the check's output."]
     base, head = base_text.split("\n"), head_text.split("\n")
     corpus = base_lessons(base_text)
-    reasons, added = change(base, head)
-    if reasons:
-        return out + [f"{LESSONS_PATH} changes beyond inserted rows ({len(reasons)} finding(s)): see the check's output."]
-    by_point = lg.lessons_tables(base)
-    sections = headings(base)
-    rows = [Row(n, p, ln, line, base, by_point, sections) for n, (p, ln, line) in enumerate(added, 1)
+    if maintainer:
+        view, vmap = maintainer_view(base, head)
+        edits = edits_of(base, view, vmap)
+        added = lg.inserted(view, head)[0]
+        out += maintainer_section(edits) if edits else []
+    else:
+        view = base
+        reasons, added = change(base, head)
+        if reasons:
+            return out + [f"{LESSONS_PATH} changes beyond inserted rows ({len(reasons)} finding(s)): see the check's "
+                          f"output. {LABEL_HINT}"]
+    by_point = lg.lessons_tables(view)
+    sections = headings(view)
+    rows = [Row(n, p, ln, line, view, by_point, sections) for n, (p, ln, line) in enumerate(added, 1)
             if line.startswith("|")]
     if not rows:
-        return out + ["No lesson rows in this change."]
+        return out + ["No new lesson rows in this change."]
     plain_corpus = lg.plain_entries(corpus)
     base_origins = []
     for t in lg.tables(base):
@@ -489,7 +694,7 @@ def decide(args: argparse.Namespace) -> int:
     head_text, head_why = lessons_at(git, args.head)
     if args.check:
         return check(args, git, base_text, head_text, head_why)
-    print("\n".join(summary(base_text, head_text, head_why)))
+    print("\n".join(summary(base_text, head_text, head_why, args.maintainer_edit)))
     return 0
 
 
@@ -508,6 +713,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--summary", action="store_true")
     ap.add_argument("--scan-dir")
+    ap.add_argument("--maintainer-edit", action="store_true")
     args = ap.parse_args(argv)
     try:
         return decide(args)

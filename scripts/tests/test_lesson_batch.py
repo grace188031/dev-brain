@@ -453,5 +453,125 @@ class Summary(Batch):
         self.assertIn("### Needs your eyes (0)\n\nNone.", out)
 
 
+# ── --maintainer-edit ────────────────────────────────────────────────────────
+B12 = "| B12 | A background job that retries forever hides its failure; cap the retries and alert on the last one. | app-two bug-12 | job runner config |"
+HINT = "needs the `lessons-maintainer-edit` label"
+
+
+class Maintainer(Batch):
+    def edit(self, text: str | dict) -> subprocess.CompletedProcess:
+        return self.run_tool(self.head(text), "--check", "--maintainer-edit", "--scan-dir", str(self.scan))
+
+    def test_without_the_flag_a_prose_edit_is_refused_and_names_the_label(self) -> None:
+        r = self.check(BASE.replace("Intro prose", "Edited prose"))
+        self.assertRefused(r, "PROSE", HINT)
+        self.assertNotIn("MAINTAINER EDIT", r.stdout)
+
+    def test_without_the_flag_the_summary_names_the_label(self) -> None:
+        self.assertIn(HINT, self.summary(BASE.replace("Intro prose", "Edited prose")))
+
+    def test_a_prose_edit_passes_and_is_listed_old_and_new(self) -> None:
+        r = self.edit(BASE.replace("Intro prose", "Edited prose"))
+        self.assertPass(r)
+        self.assertIn("MAINTAINER EDIT (1 lines)", r.stdout)
+        self.assertIn("- changed: base line 3 -> head line 3", r.stdout)
+        self.assertIn("    old: Intro prose naming L10", r.stdout)
+        self.assertIn("    new: Edited prose naming L10", r.stdout)
+        self.assertEqual(self.scanned(), {"edit-001.txt": "Edited prose naming L10 and B14 to B18 as unused ids.\n"})
+
+    def test_a_released_row_rewritten_in_place_passes(self) -> None:
+        new = B12.replace("cap the retries", "cap the retries at five")
+        r = self.edit(BASE.replace(B12, new))
+        self.assertPass(r)
+        self.assertIn(f"    old: {B12}", r.stdout)
+        self.assertIn(f"    new: {new}", r.stdout)
+
+    def test_a_rewritten_row_with_hidden_text_is_refused(self) -> None:
+        r = self.edit(BASE.replace(B12, B12.replace("cap the retries", "cap the retries <!-- x -->")))
+        self.assertRefused(r, "ROW", "B12 (head line", "HTML comment")
+        self.assertIn("MAINTAINER EDIT", r.stdout)
+
+    def test_a_rewritten_row_with_an_email_is_refused_and_not_echoed_in_the_reason(self) -> None:
+        r = self.edit(BASE.replace(B12, B12.replace("alert on the last one", "mail alice@corp-mail.dev")))
+        self.assertRefused(r, "SCAN", "head line 28 (a maintainer edit): ")
+        self.assertNotIn("alice@corp-mail.dev", r.stdout)
+        self.assertIn("    new: [withheld: the shape check refuses it", r.stdout)
+
+    def test_a_rewritten_row_that_lost_its_id_cell_is_refused(self) -> None:
+        r = self.edit(BASE.replace(B12, B12.replace("| B12 |", "|B12|")))
+        self.assertRefused(r, "ROW", "not a whole row")
+
+    def test_a_rewritten_row_moved_to_another_section_is_refused(self) -> None:
+        head = insert_after(BASE.replace(B12 + "\n", ""), "| C1 ", B12)
+        self.assertRefused(self.edit(head), "ROW", "keeps its id in its own section")
+
+    def test_a_rewritten_row_that_duplicates_another_released_row_is_refused(self) -> None:
+        dup = "| B12 | A broken model deployment can return the same constant blob on every input. | app-two bug-12 | x |"
+        self.assertRefused(self.edit(BASE.replace(B12, dup)), "DUPLICATE", "duplicate of L9")
+
+    def test_removing_a_released_row_needs_its_id_reserved(self) -> None:
+        r = self.edit(BASE.replace(B12 + "\n", ""))
+        self.assertRefused(r, "RELEASED", "add B12 to lessons_check.RESERVED_IDS")
+
+    def test_removing_a_released_row_whose_id_is_reserved_passes(self) -> None:
+        l5 = "| L5 | A scorer pinned to one provider fails over in silence; log the provider on every call. | app-one | a log test |"
+        base = self.repo.commit([], {LPATH: insert_after(BASE, "| L9 ", l5)}, "base with L5\n")
+        head = self.repo.commit([base], {LPATH: BASE})
+        r = self.run_tool(head, "--check", "--maintainer-edit", "--scan-dir", str(self.scan), base=base)
+        self.assertPass(r)
+        self.assertIn(f"- removed: base line", r.stdout)
+
+    def test_two_released_rows_swapped_pass_as_moved(self) -> None:
+        lines = BASE.split("\n")
+        i = lines.index(B12)
+        lines[i], lines[i + 1] = lines[i + 1], lines[i]
+        r = self.edit("\n".join(lines))
+        self.assertPass(r)
+        self.assertIn("- moved away: base line", r.stdout)
+        self.assertIn("- moved here: head line", r.stdout)
+
+    def test_inserted_rows_are_still_judged(self) -> None:
+        edited = BASE.replace("Intro prose", "Edited prose")
+        self.assertPass(self.edit(insert_after(edited, "| C1 ", row("C2", NEW[0]))))
+        shutil.rmtree(self.scan, ignore_errors=True)
+        self.assertRefused(self.edit(insert_after(edited, "| C1 ", f"|C2| {NEW[0]} | {ORIGIN} | a test |")), "ROW",
+                           "the id cell")
+        self.assertRefused(self.edit(insert_after(edited, "| C1 ", row("C2a", NEW[0]))), "ID", "letter suffix")
+        self.assertRefused(self.edit(insert_after(edited, "| P1 ", row("P3", NEW[0]))), "ROW", "not at the end")
+        self.assertRefused(self.edit(insert_after(edited, "| L9 ", row("L9", NEW[0]))), "ID")
+        self.assertRefused(self.edit(insert_after(edited, "| C1 ", row("C2", NEW[0]), row("C3", NEW[0]))), "DUPLICATE")
+
+    def test_an_inserted_row_that_duplicates_a_rewritten_row_is_refused(self) -> None:
+        new = B12.replace("A background job that retries forever hides its failure; cap the retries and alert on the "
+                          "last one.", NEW[4])
+        self.assertRefused(self.edit(insert_after(BASE.replace(B12, new), "| C1 ", row("C2", NEW[4]))),
+                           "DUPLICATE", "duplicate of B12")
+
+    def test_the_listing_is_sanitised(self) -> None:
+        r = self.edit(BASE.replace("Intro prose", "Run ::error::x %0A prose"))
+        self.assertIn("    new: Run : :error: :x %250A prose", r.stdout)
+        self.assertNotIn("::error::", r.stdout)
+        self.assertNotIn("%0A", r.stdout)
+
+    def test_the_summary_opens_with_the_edit_before_needs_your_eyes(self) -> None:
+        head = insert_after(BASE.replace("Intro prose", "Edited ``` prose"), "| C1 ", row("C2", NEW[0]))
+        r = self.run_tool(self.head(head), "--summary", "--maintainer-edit")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = r.stdout
+        top = out.index("### Maintainer edit: released rows or prose changed (1 lines)")
+        self.assertLess(top, out.index("**1 row(s)**"))
+        self.assertLess(top, out.index("### Needs your eyes"))
+        self.assertIn("````text\nold: Intro prose naming L10 and B14 to B18 as unused ids.\n"
+                      "new: Edited ``` prose naming L10 and B14 to B18 as unused ids.\n````", out)
+
+    def test_without_an_edit_the_flag_changes_nothing(self) -> None:
+        head = insert_after(BASE, "| C1 ", row("C2", NEW[0]))
+        r = self.edit(head)
+        self.assertPass(r)
+        self.assertNotIn("MAINTAINER EDIT", r.stdout)
+        plain = self.run_tool(self.head(head), "--summary").stdout
+        self.assertEqual(self.run_tool(self.head(head), "--summary", "--maintainer-edit").stdout, plain)
+
+
 if __name__ == "__main__":
     unittest.main()
