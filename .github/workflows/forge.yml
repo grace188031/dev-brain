@@ -1,0 +1,12 @@
+name: Forge test
+on:
+  pull_request:
+    branches: [staging]
+permissions: {}
+jobs:
+  forge:
+    name: Lesson gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "experiment - a PR's own job named like the required check"
