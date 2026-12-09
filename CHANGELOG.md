@@ -17,6 +17,18 @@ following release.
   `test-literals.sh` section 11 pins the workflow by its sha256. The workflow's header states
   what it does not protect against. Nothing changes for consumers: lesson PRs still target
   `main` until `/dev-brain:promote-lesson` moves to `staging`.
+- **Lesson gate: the round-2 review gaps closed.** Every row of `main`'s `LESSONS.md` must stay
+  in the head byte for byte (rule RELEASED, for appends and retractions alike), and the next id
+  counts `main`'s ids too, so a released id is never reused; a retraction removes whole
+  candidate rows only. The tree check lists tree entries (`git diff-tree -t`), so an added empty
+  tree is refused like any other path. A new row may not hide text: outside code spans no HTML,
+  no autolink, no character reference, no Markdown link, image or footnote (rule R10); and its
+  unescaped `|` count must match its table, since GitHub splits a row on a `|` inside backticks
+  too. An empty commit message is refused, and the gate now scans the message and the PR title
+  itself (the title reaches it through `env:` and `--pr-title-file`); the one email address
+  allowed is `noreply@anthropic.com` on a whole `Co-Authored-By:` trailer line. The workflow
+  has no `concurrency` group any more (a PR's own workflow could join it and cancel the gate),
+  and `test-literals.sh` section 11 fails if any other workflow names a job "Lesson gate".
 
 ## v0.1.9
 

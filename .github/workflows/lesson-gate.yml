@@ -18,7 +18,8 @@ name: Lesson gate
 #   name. Whether GitHub lets that satisfy the required check is part of the
 #   live experiment; until it is proven otherwise, the gate is a control
 #   against mistakes and against people without write access, NOT against a
-#   malicious writer.
+#   malicious writer. On main, test-literals.sh 11b fails if any other
+#   workflow here or in template/ names a job "Lesson gate".
 # - What protects `main` and the apps is the batch check and the human batch
 #   review before a release from staging to main; neither depends on check
 #   names. Apps pin release commits on main only.
@@ -52,14 +53,15 @@ name: Lesson gate
 on:
   pull_request_target: # zizmor: ignore[dangerous-triggers] the judge must be main's code: no PR code is checked out or run, the token is read-only, no secret is used, the PR is fetched as git objects only
     branches: [staging]
-    # edited: the base branch can be changed after opening; re-judge then.
+    # edited: the base branch or the title can be changed after opening; re-judge then.
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions: {}
 
-concurrency:
-  group: lesson-gate-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+# No concurrency group: a PR's own workflow (pull_request runs the PR's files)
+# could name the same group and cancel this run, as the live experiment showed.
+# A superseded run fails on its own (the fetched head no longer equals the
+# event's head SHA), so cancelling buys nothing.
 
 jobs:
   lesson-gate:
@@ -169,11 +171,14 @@ jobs:
 
       # The decision: main's scripts/lesson_gate.py over the fetched objects
       # (-I: no PYTHON* variable, no user site, no current-directory import),
-      # given rev-parsed commit SHAs, never ref names.
+      # given rev-parsed commit SHAs, never ref names. The PR title is judged
+      # like the commit message; it arrives through env: and a file, never as
+      # script text (the edited trigger re-judges a changed title).
       - name: Judge
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
           set -euo pipefail
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The head sha is not 40 hex characters."; exit 1; }
@@ -182,16 +187,18 @@ jobs:
           MAIN=$("${G[@]}" rev-parse --verify 'refs/remotes/origin/main^{commit}')
           echo "head $HEAD_SHA; staging $STAGING; main $MAIN"
           D="$RUNNER_TEMP/gate"
+          printf '%s' "$PR_TITLE" > "$D/title.txt"
           rc=0
           python3 -I scripts/lesson_gate.py --repo . --head "$HEAD_SHA" --staging "$STAGING" --main "$MAIN" \
-            --open-prs-json "$D/prs.json" --pr-number "$PR_NUMBER" \
+            --open-prs-json "$D/prs.json" --pr-number "$PR_NUMBER" --pr-title-file "$D/title.txt" \
             --rows-out "$D/rows.txt" > "$D/gate.out" 2>&1 || rc=$?
           # The script prints PR text only through its sanitiser (no workflow command).
           cat "$D/gate.out"
           { echo "## Lesson gate"; echo; echo '```'; cat "$D/gate.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           [ "$rc" -eq 0 ] || { echo "::error::The Lesson gate refused this PR (exit $rc); see the lines above."; exit 1; }
 
-      # The inserted rows through lessons_check.py scan: shape again plus gitleaks,
+      # The inserted rows, the PR title and the commit message (rows.txt, as the
+      # gate wrote it) through lessons_check.py scan: shape again plus gitleaks,
       # which must have run and found nothing ("shape only" is a failure here).
       - name: Secret scan of the inserted rows (gitleaks required)
         run: |
