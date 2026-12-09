@@ -17,11 +17,24 @@ only (lesson_gate.Git): nothing of staging is checked out, imported or executed.
 Rows are the rows of lessons tables in skills/lessons/LESSONS.md (lesson_gate.tables:
 outside fenced code, one id prefix per table, not skip-marked), each read as (id, line).
 
-- A candidate is a staging row whose id is not on main. Candidates are counted by id.
-- A staging row whose id is on main with another line, and a main id missing from staging,
-  are differences in released rows: listed in the body, never counted, never dated.
+What staging holds of its own is judged against FORK = `git merge-base main staging` (the
+one merge base; none or several is exit 2), so commits on main after the fork (a release,
+a row removed, renumbered or reworded there) never count and never date anything.
 
-Landing time of a candidate: the committer date (never the author date) of the commit on
+1. staging's file is the fork's or main's (the same blob): staging holds nothing of its
+   own. action close_released, count 0. This is the only way to close_released.
+2. Otherwise staging changed the file since the fork:
+   - new ids: ids of staging's rows that are neither at FORK nor on main. count = their
+     number.
+   - irregular when ANY of: a row at FORK is missing or different on staging; the file
+     changed but no new id was found (prose, a fence, rows no table holds); staging has
+     fewer lessons tables than FORK. The body's first lines say so; a person must look.
+   - due = irregular, or count >= DUE_COUNT (15), or the oldest new id has waited
+     DUE_DAYS (14) whole days. due: action notify; else close_not_due.
+main not being an ancestor of staging (staging lacks main's latest commit) is a note in
+the body only.
+
+Landing time of a new row: the committer date (never the author date) of the commit on
 staging's FIRST-PARENT history (newest first) where its exact line arrived: the oldest
 commit of the unbroken run, from the staging tip back, whose file holds that line. That is
 the merge commit GitHub wrote when the lesson PR merged; the contributor's own commit is a
@@ -29,33 +42,23 @@ second parent and its dates (forgeable) are never read. A row retracted and adde
 counts from its newest arrival, and editing a waiting row restarts its clock (the edited
 line is a new arrival). A commit dated after --now counts as age 0. An older first-parent
 commit whose file cannot be read (missing, not a regular file, too large, not UTF-8) holds
-no rows; a git failure is exit 2.
-
-Direction: `git merge-base --is-ancestor main staging`.
-- main is an ancestor of staging and released rows differ: staging edits or drops a
-  released row (or a table of it stopped parsing). That is due on its own, and the summary
-  is made in lesson_batch's maintainer-edit mode, which lists the edit.
-- main is not an ancestor: staging is behind main (sync it first). Not due on its own.
-
-Due when there are at least DUE_COUNT (15) candidates, the oldest landed at least DUE_DAYS
-(14) whole days before --now, or staging changes released rows (above).
+no rows; a git failure is exit 2. A local merge with main as the first parent puts main's
+history on that line and resets the dates: sync staging by pull request only.
 
 state.txt, one `key=value` per line, in this order, each value checked before it is
-written: count=<digits>, oldest_days=<digits>, due=true|false, staging=<sha>, main=<sha>,
-action=<one of ACTIONS>:
-  notify          due.
-  close_released  not due, no candidate, staging's rows equal main's.
-  close_not_due   not due, candidates wait.
-  refresh         not due, no candidate, the rows differ (staging behind main).
+written: count=<digits>, oldest_days=<digits>, due=true|false, irregular=true|false,
+staging=<sha>, main=<sha>, action=notify|close_released|close_not_due.
 
-body.md: a marker line `<!-- lesson-batch staging=<sha> -->`, a short header (the counts,
-the oldest age, both commits, the differences in released rows, where releasing a batch is
-described), then lesson_batch.py's summary for base=main, head=staging, without its advice
-about a CI label (an issue is not a PR). Over MAX_SUMMARY_ROWS (300) candidates, or when
-the summary cannot be made, the body says so and why instead: the state is written anyway,
-so a waiting batch is never hidden. The body is at most BODY_CAP (60000) characters and
-UTF-8 bytes; a cut one is closed (an open code block or <details>) and ends with a line
-saying it was truncated, or, when even that does not fit, is the header and that line.
+body.md: a marker line `<!-- lesson-batch staging=<sha> -->`, a short header (what is
+irregular, the counts, the oldest age, the three commits, where releasing a batch is
+described), then lesson_batch.py's summary of what staging changed since the fork
+(base=FORK, head=staging; with its maintainer-edit listing when irregular), without its
+advice about a CI label (an issue is not a PR). Over MAX_SUMMARY_ROWS (300) new ids, or
+when the summary cannot be made, the body says so and why instead: the state is written
+anyway, so a waiting batch is never hidden. The body is at most BODY_CAP (60000)
+characters and UTF-8 bytes; a cut one is closed (an open code block or <details>) and ends
+with a line saying it was truncated, or, when even that does not fit, is the header and
+that line.
 
 Exit 0 when both files are written (any action); 2 on bad arguments, a git failure, an
 unreadable file at either tip, or anything unexpected.
@@ -78,7 +81,7 @@ DUE_COUNT = 15
 DUE_DAYS = 14
 BODY_CAP = 60000                    # characters and UTF-8 bytes (GitHub's issue body limit is 65536)
 MAX_SUMMARY_ROWS = 300
-ACTIONS = ("notify", "close_released", "close_not_due", "refresh")
+ACTIONS = ("notify", "close_released", "close_not_due")
 NOW_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 DIGITS = re.compile(r"[0-9]+")
 BOOL = re.compile(r"true|false")
@@ -187,6 +190,32 @@ def ids_text(keys: list[str]) -> str:
     return shown + (f" and {len(keys) - 20} more" if len(keys) > 20 else "")
 
 
+def blob_id(git: lg.Git, sha: str) -> str:
+    """The file's blob id at a commit, or "" when it is not there."""
+    raw = git.out("ls-tree", "-z", "--full-tree", sha, "--", lb.LESSONS_PATH)
+    entries = [e for e in raw.split(b"\0") if e]
+    return entries[0].split(b"\t", 1)[0].decode("ascii", "replace").split()[-1] if entries else ""
+
+
+def fork_point(git: lg.Git, main: str, staging: str) -> str:
+    """The one merge base of main and staging; none or several is exit 2."""
+    rc, out = git.run("merge-base", "--all", main, staging, ok=(0, 1))
+    bases = out.decode("ascii").split()
+    if rc == 1 or not bases:
+        raise InputError("main and staging have no common commit (no merge base): the notice cannot tell what "
+                         "staging added")
+    if len(bases) > 1:
+        raise InputError(f"main and staging have {len(bases)} merge bases ("
+                         + ", ".join(b[:12] for b in bases[:5]) + "): sync main into staging by pull request")
+    if not lg.SHA_RE.fullmatch(bases[0]):
+        raise InputError("git merge-base gave no commit id")
+    return bases[0]
+
+
+def lesson_tables(text: str) -> int:
+    return sum(1 for t in lg.tables(text.split("\n")) if t.lessons)
+
+
 def notice(args: argparse.Namespace) -> int:
     for name in ("main", "staging"):
         if not lg.SHA_RE.fullmatch(getattr(args, name)):
@@ -202,77 +231,77 @@ def notice(args: argparse.Namespace) -> int:
     git.commit_object(args.staging, "--staging")
     main_text = read_tip(git, args.main, "main")
     staging_text = read_tip(git, args.staging, "staging")
-    main_keys, staging_keys = row_keys(main_text), row_keys(staging_text)
-    main_lines: dict[str, set[str]] = {}
-    for rid, line in main_keys:
-        main_lines.setdefault(rid, set()).add(line)
-    staging_ids = {rid for rid, _ in staging_keys}
-    new = [k for k in dict.fromkeys(staging_keys) if k[0] not in main_lines]
-    new_ids = list(dict.fromkeys(rid for rid, _ in new))
-    changed = list(dict.fromkeys(rid for rid, line in staging_keys
-                                 if rid in main_lines and line not in main_lines[rid]))
-    missing = [rid for rid in main_lines if rid not in staging_ids]
-    released_differ = bool(changed or missing)
-    ancestor = git.is_ancestor(args.main, args.staging)
+    fork = fork_point(git, args.main, args.staging)
+    fork_text = lb.lessons_at(git, fork)[0] or ""
+    synced = git.is_ancestor(args.main, args.staging)
 
-    landed = landing_times(git, args.staging, set(new))
-    age_of: dict[str, int] = {}
-    for key in new:
-        age = max(0, now - landed[key]) // 86400
-        age_of[key[0]] = max(age_of.get(key[0], 0), age)
-    count, oldest = len(new_ids), max(age_of.values(), default=0)
-    edits_released = ancestor and released_differ
-    due = count >= DUE_COUNT or oldest >= DUE_DAYS or edits_released
-    if due:
-        action = "notify"
-    elif count > 0:
-        action = "close_not_due"
-    elif set(staging_keys) == set(main_keys):
-        action = "close_released"
+    count, oldest, irregular, why = 0, 0, False, []
+    staging_blob = blob_id(git, args.staging)
+    if staging_blob in (blob_id(git, fork), blob_id(git, args.main)):
+        action = "close_released"           # staging holds nothing of its own (rule 2)
     else:
-        action = "refresh"
+        staging_keys = row_keys(staging_text)
+        on_staging = set(staging_keys)
+        known = {rid for rid, _ in row_keys(fork_text)} | {rid for rid, _ in row_keys(main_text)}
+        new = [k for k in dict.fromkeys(staging_keys) if k[0] not in known]
+        new_ids = list(dict.fromkeys(rid for rid, _ in new))
+        landed = landing_times(git, args.staging, set(new))
+        age_of: dict[str, int] = {}
+        for key in new:
+            age_of[key[0]] = max(age_of.get(key[0], 0), max(0, now - landed[key]) // 86400)
+        count, oldest = len(new_ids), max(age_of.values(), default=0)
+        changed = list(dict.fromkeys(rid for rid, line in row_keys(fork_text) if (rid, line) not in on_staging))
+        if changed:
+            why.append(f"{len(changed)} row(s) staging started from are missing or different on staging "
+                       f"({ids_text(changed)})")
+        if not new_ids:
+            why.append("the file changed on staging but no new lesson row was found (prose, a fence, or rows "
+                       "that no lessons table holds)")
+        fork_tables, staging_tables = lesson_tables(fork_text), lesson_tables(staging_text)
+        if staging_tables < fork_tables:
+            why.append(f"staging has {staging_tables} lessons table(s), {fork_tables} at the fork")
+        irregular = bool(why)
+        due = irregular or count >= DUE_COUNT or oldest >= DUE_DAYS
+        action = "notify" if due else "close_not_due"
+    due = action == "notify"
 
     state = [("count", str(count), DIGITS), ("oldest_days", str(oldest), DIGITS),
-             ("due", "true" if due else "false", BOOL), ("staging", args.staging, lg.SHA_RE),
-             ("main", args.main, lg.SHA_RE), ("action", action, ACTION_RE)]
+             ("due", "true" if due else "false", BOOL), ("irregular", "true" if irregular else "false", BOOL),
+             ("staging", args.staging, lg.SHA_RE), ("main", args.main, lg.SHA_RE), ("action", action, ACTION_RE)]
     for key, value, pat in state:
         if not pat.fullmatch(value):
             raise InputError(f"state {key}: {lg.shown(value, 60)} is not a valid value")
 
     head = [MARKER.format(sha=args.staging),
-            "# Lesson batch ready for review" if due else "# Lesson batch on staging (not due yet)", "",
-            f"- **{count}** new lesson id(s) on staging are not on main yet; the oldest landed **{oldest}** "
-            "day(s) ago. (This counts new ids; the summary below counts inserted lines and may differ.)",
-            f"- Due when at least {DUE_COUNT} new ids wait, the oldest has waited {DUE_DAYS} days, or staging "
-            f"changes released rows: {'**due**' if due else 'not due'}.",
-            f"- staging {lb.code(args.staging)}, main {lb.code(args.main)}.",
-            f"- {RELEASING}", ""]
-    if released_differ:
-        what = []
-        if changed:
-            what.append(f"{len(changed)} released row(s) read differently on staging ({ids_text(changed)})")
-        if missing:
-            what.append(f"{len(missing)} released row(s) of main are not rows on staging ({ids_text(missing)})")
-        if edits_released:
-            head += ["**Staging changes released rows:** " + "; ".join(what) + ". Staging edits or drops a row "
-                     "main has released, or a table of it no longer reads as a lessons table. Read the summary "
-                     "below before any release.", ""]
-        else:
-            head += ["**Staging is behind main:** " + "; ".join(what) + ". It needs a sync first: merge main "
-                     "into staging by pull request; until then the summary below cannot read the change as inserted rows.", ""]
-    if count > MAX_SUMMARY_ROWS:
+            "# Lesson batch ready for review" if due else "# Lesson batch on staging (not due yet)", ""]
+    if irregular:
+        head += ["**Staging changes the lessons file in a way that is not only new rows: "
+                 + "; ".join(why) + ". This needs a person now**, before any release.", ""]
+    head += [f"- **{count}** new lesson id(s) on staging are not on main yet; the oldest landed **{oldest}** "
+             "day(s) ago. (This counts new ids; the summary below counts inserted lines and may differ.)",
+             f"- Due when at least {DUE_COUNT} new ids wait, the oldest has waited {DUE_DAYS} days, or staging "
+             f"changes the file in another way: {'**due**' if due else 'not due'}.",
+             f"- staging {lb.code(args.staging)}, main {lb.code(args.main)}, forked at {lb.code(fork)}.",
+             f"- {RELEASING}"]
+    if not synced:
+        head += ["- staging does not contain main's latest commit; sync it before the release PR."]
+    head += [""]
+    if action == "close_released":
+        summary = ["Staging holds no lesson change of its own: nothing waits for review."]
+    elif count > MAX_SUMMARY_ROWS:
         summary = [f"**The batch summary was not generated**: {count} new ids are over {MAX_SUMMARY_ROWS}. "
-                   "To read it, run lesson_batch.py --summary locally on the two commits above."]
+                   "To read it, run lesson_batch.py --summary locally on the fork and staging commits above."]
     else:
-        ns = argparse.Namespace(base=args.main, head=args.staging, pr_number=None, maintainer_edit=edits_released)
+        # What staging changed since it forked: the fork is the base (main itself when synced).
+        ns = argparse.Namespace(base=fork, head=args.staging, pr_number=None, maintainer_edit=irregular)
         try:
             summary = [line.replace(" " + lb.LABEL_HINT, "").replace(lb.LABEL_HINT, "")
-                       for line in lb.summary(ns, main_text, staging_text, None)]
+                       for line in lb.summary(ns, fork_text, staging_text, None)]
         except Exception as exc:   # the notice must still go out
             summary = [f"**The batch summary could not be generated**: "
                        f"{lb.code(exc.__class__.__name__ + ': ' + str(exc))}. "
-                       "To read it, run lesson_batch.py --summary locally on the two commits above."]
-    tail = TRUNCATED.format(cap=BODY_CAP, main=args.main, staging=args.staging)
+                       "To read it, run lesson_batch.py --summary locally on the fork and staging commits above."]
+    tail = TRUNCATED.format(cap=BODY_CAP, main=fork, staging=args.staging)
     body = capped("\n".join(head) + "\n", "\n".join(summary) + "\n", BODY_CAP, tail)
 
     out = Path(args.out_dir)

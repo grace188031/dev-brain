@@ -104,7 +104,7 @@ class Notice(unittest.TestCase):
         lines = (self.out / "state.txt").read_text(encoding="utf-8").split("\n")
         self.assertEqual(lines[-1], "", "state.txt ends with a newline")
         keys = [ln.split("=", 1)[0] for ln in lines[:-1]]
-        self.assertEqual(keys, ["count", "oldest_days", "due", "staging", "main", "action"])
+        self.assertEqual(keys, ["count", "oldest_days", "due", "irregular", "staging", "main", "action"])
         state = dict(ln.split("=", 1) for ln in lines[:-1])
         return state, (self.out / "body.md").read_text(encoding="utf-8")
 
@@ -119,11 +119,11 @@ class Notice(unittest.TestCase):
 class Decisions(Notice):
     def test_no_candidates(self) -> None:
         state, body = self.ok()
-        self.assertEqual(state, {"count": "0", "oldest_days": "0", "due": "false",
+        self.assertEqual(state, {"count": "0", "oldest_days": "0", "due": "false", "irregular": "false",
                                  "staging": self.staging, "main": self.main, "action": "close_released"})
         self.assertEqual(body.split("\n")[0], f"<!-- lesson-batch staging={self.staging} -->")
         self.assertIn(self.staging, body)
-        self.assertIn("No lesson rows in this change.", body)
+        self.assertIn("nothing waits for review", body)
 
     def test_fourteen_rows_thirteen_days_old_are_not_due(self) -> None:
         self.land(rows(11, 7), NOW - timedelta(days=13, hours=1))
@@ -187,42 +187,191 @@ class Decisions(Notice):
         state, _ = self.ok()
         self.assertEqual((state["count"], state["oldest_days"], state["due"]), ("2", "20", "true"))
 
-    def test_staging_behind_main_is_reported_not_a_crash(self) -> None:
+    def test_staging_behind_main_is_a_note_not_an_action(self) -> None:
         self.land(rows(11, 1), NOW - timedelta(days=2))
         main_text = insert_after(BASE, "| S1 ", row("S2", unique_lesson(99)))
         main2 = self.repo.at(NOW - timedelta(days=1)).commit([self.main], {LPATH: main_text}, "release\n")
         state, body = self.ok(main=main2)
-        self.assertEqual((state["count"], state["main"], state["due"], state["action"]), ("1", main2, "false", "close_not_due"))
-        self.assertIn("behind main", body)
-        self.assertIn("sync", body)
-        self.assertIn("S2", body)
+        self.assertEqual((state["count"], state["main"], state["due"], state["irregular"], state["action"]),
+                         ("1", main2, "false", "false", "close_not_due"))
+        self.assertIn("staging does not contain main's latest commit; sync it before the release PR", body)
         self.assertNotIn("re-run", body)
+
+
+REWORD = ("the story doc lands before any code.", "the story doc lands first.")
 
 
 class Shapes(Notice):
-    """What counts: new ids only; released rows that differ are listed, never counted."""
+    """The fork-point rules: what staging changed since it forked from main."""
 
-    def test_row_reworded_on_main_with_nothing_waiting_refreshes(self) -> None:
-        # main rewords P1 after staging forked: main is not an ancestor of staging, so staging
-        # is behind; nothing waits, but the row sets differ, so the issue is only refreshed
-        # (a close would hide that staging must be synced first).
-        text = BASE.replace("the story doc lands before any code.", "the story doc lands first.")
-        main2 = self.repo.at(NOW - timedelta(days=1)).commit([self.main], {LPATH: text}, "reword\n")
-        state, body = self.ok(main=main2)
-        self.assertEqual((state["count"], state["due"], state["action"]), ("0", "false", "refresh"))
-        self.assertIn("behind main", body)
-        self.assertIn("P1", body)
+    # ── helpers ──────────────────────────────────────────────────────────────
+    def main_moves(self, text: str | None = None) -> str:
+        """main gains a commit after the fork (a release of something else): main is then
+        not an ancestor of staging."""
+        text = text if text is not None else insert_after(BASE, "| S1 ", row("S2", unique_lesson(99)))
+        self.main = self.repo.at(NOW - timedelta(days=5)).commit([self.main], {LPATH: text}, "main moves\n")
+        return self.main
 
-    def test_released_row_reworded_on_staging_is_due(self) -> None:
-        text = BASE.replace("the story doc lands before any code.", "the story doc lands first.")
-        self.staging = self.repo.at(NOW - timedelta(days=1)).commit([self.staging], {LPATH: text}, "reword\n")
-        state, body = self.ok()
-        self.assertEqual((state["count"], state["due"], state["action"]), ("0", "true", "notify"))
-        self.assertIn("staging changes released rows", body)
-        self.assertIn("P1", body)
+    def staging_commit(self, text: str, when: datetime | None = None) -> None:
+        self.staging = self.repo.at(when or NOW - timedelta(hours=1)).commit([self.staging], {LPATH: text}, "edit\n")
+
+    def assert_irregular(self, state: dict[str, str], body: str, *ids: str) -> None:
+        self.assertEqual((state["due"], state["irregular"], state["action"]), ("true", "true", "notify"))
+        top = "\n".join(body.split("\n")[:6])
+        self.assertIn("staging changes the lessons file in a way that is not only new rows", top.lower())
+        self.assertIn("needs a person now", top.lower())
+        for i in ids:
+            self.assertIn(i, top)
         self.assertNotIn("re-run", body)
         self.assertNotIn("lessons-maintainer-edit", body)
 
+    # ── releases ─────────────────────────────────────────────────────────────
+    def test_normal_release_by_merge_commit_closes_released(self) -> None:
+        self.land(rows(11, 15), NOW - timedelta(days=3))
+        main2 = self.repo.at(NOW - timedelta(days=1)).commit(
+            [self.main, self.staging], {LPATH: insert_after(BASE, "| L9 ", *self.added)}, "release\n")
+        state, _ = self.ok(main=main2)
+        self.assertEqual((state["count"], state["due"], state["irregular"], state["action"]),
+                         ("0", "false", "false", "close_released"))
+
+    def test_release_then_an_unrelated_commit_on_main_closes_released(self) -> None:
+        self.land(rows(11, 15), NOW - timedelta(days=3))
+        main2 = self.repo.at(NOW - timedelta(days=1)).commit(
+            [self.main, self.staging], {LPATH: insert_after(BASE, "| L9 ", *self.added)}, "release\n")
+        main3 = self.repo.at(NOW - timedelta(hours=5)).commit([main2], {"README.md": "changed\n"}, "docs\n")
+        state, _ = self.ok(main=main3)
+        self.assertEqual((state["count"], state["action"]), ("0", "close_released"))
+
+    def test_rows_landing_after_a_release_without_a_sync_are_counted_and_dated(self) -> None:
+        self.land(rows(11, 15), NOW - timedelta(days=30))
+        main2 = self.repo.at(NOW - timedelta(days=10)).commit(
+            [self.main, self.staging], {LPATH: insert_after(BASE, "| L9 ", *self.added)}, "release\n")
+        self.land(rows(26, 2), NOW - timedelta(days=4))
+        state, body = self.ok(main=main2)
+        self.assertEqual((state["count"], state["oldest_days"], state["irregular"], state["action"]),
+                         ("2", "4", "false", "close_not_due"))
+        self.assertIn("staging does not contain main's latest commit; sync it before the release PR", body)
+
+    def test_partial_release_by_cherry_pick_counts_the_rest(self) -> None:
+        for k in range(11, 16):
+            self.land(rows(k, 1), NOW - timedelta(days=16 - k))
+        picked = insert_after(BASE, "| L9 ", *self.added[:2])
+        main2 = self.repo.at(NOW - timedelta(hours=10)).commit([self.main], {LPATH: picked}, "cherry-pick\n")
+        state, _ = self.ok(main=main2)
+        self.assertEqual((state["count"], state["oldest_days"], state["irregular"], state["action"]),
+                         ("3", "3", "false", "close_not_due"))
+
+    # ── N3: main changes a row after the fork ────────────────────────────────
+    def test_row_reworded_on_main_with_nothing_waiting_closes_released(self) -> None:
+        # Staging's file is the fork's: it holds nothing of its own (rule 2).
+        self.main_moves(BASE.replace(*REWORD))
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["irregular"], state["action"]), ("0", "false", "close_released"))
+
+    def test_row_removed_on_main_is_never_counted(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=2))
+        self.main_moves("\n".join(x for x in BASE.split("\n") if not x.startswith("| P2 ")))
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["oldest_days"], state["irregular"], state["action"]),
+                         ("1", "2", "false", "close_not_due"))
+
+    def test_row_renumbered_on_main_is_never_counted(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=2))
+        self.main_moves(BASE.replace("| P2 |", "| P5 |"))
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["irregular"], state["action"]), ("1", "false", "close_not_due"))
+
+    def test_row_removed_on_main_then_synced_is_never_counted(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=2))
+        main_text = "\n".join(x for x in BASE.split("\n") if not x.startswith("| P2 "))
+        main2 = self.main_moves(main_text)
+        synced = "\n".join(x for x in insert_after(BASE, "| L9 ", *self.added).split("\n") if not x.startswith("| P2 "))
+        self.staging = self.repo.at(NOW - timedelta(days=1)).commit([self.staging, main2], {LPATH: synced}, "sync\n")
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["oldest_days"], state["irregular"], state["action"]),
+                         ("1", "2", "false", "close_not_due"))
+
+    # ── N1: staging changes a released row, or a released table breaks ───────
+    def released_reworded(self, behind: bool) -> tuple[dict[str, str], str]:
+        if behind:
+            self.main_moves()
+        self.staging_commit(BASE.replace(*REWORD))
+        return self.ok()
+
+    def test_released_row_reworded_on_staging_main_ancestor(self) -> None:
+        self.assert_irregular(*self.released_reworded(False), "P1")
+
+    def test_released_row_reworded_on_staging_main_not_ancestor(self) -> None:
+        self.assert_irregular(*self.released_reworded(True), "P1")
+
+    def broken_released(self, breaker, behind: bool) -> tuple[dict[str, str], str]:
+        self.land(rows(11, 20), NOW - timedelta(days=1))
+        if behind:
+            self.main_moves()
+        self.staging_commit(breaker(insert_after(BASE, "| L9 ", *self.added)))
+        return self.ok()
+
+    FOREIGN = staticmethod(lambda t: insert_after(t, "| L30 ", row("X1", unique_lesson(5))))
+    SKIP = staticmethod(lambda t: t.replace("## 8. LLM pipelines\n\n", "## 8. LLM pipelines\n\n<!-- dev-brain:skip -->\n"))
+    FENCE_TOP = staticmethod(lambda t: t.replace("# LESSONS\n", "# LESSONS\n\n```\n", 1))
+
+    def test_foreign_prefix_in_a_released_table_main_ancestor(self) -> None:
+        self.assert_irregular(*self.broken_released(self.FOREIGN, False), "L9")
+
+    def test_foreign_prefix_in_a_released_table_main_not_ancestor(self) -> None:
+        self.assert_irregular(*self.broken_released(self.FOREIGN, True), "L9")
+
+    def test_skip_marker_on_a_released_table_main_ancestor(self) -> None:
+        self.assert_irregular(*self.broken_released(self.SKIP, False), "L9")
+
+    def test_skip_marker_on_a_released_table_main_not_ancestor(self) -> None:
+        self.assert_irregular(*self.broken_released(self.SKIP, True), "L9")
+
+    def test_fence_opened_near_the_top_main_ancestor(self) -> None:
+        self.assert_irregular(*self.broken_released(self.FENCE_TOP, False), "P1")
+
+    def test_fence_opened_near_the_top_main_not_ancestor(self) -> None:
+        self.assert_irregular(*self.broken_released(self.FENCE_TOP, True), "P1")
+
+    # ── N2: a new table of unreleased rows breaks ────────────────────────────
+    NEW_SECTION = ("## 9. Operations\n\n| # | Lesson | Source | What prevents it now |\n|---|---|---|---|\n"
+                   + "\n".join(row(f"O{k}", unique_lesson(500 + k)) for k in range(1, 4)) + "\n\n")
+
+    def broken_new_table(self, breaker, behind: bool) -> tuple[dict[str, str], str]:
+        with_section = BASE.replace("## How a lesson gets here", self.NEW_SECTION + "## How a lesson gets here")
+        self.staging_commit(with_section, NOW - timedelta(days=2))
+        if behind:
+            self.main_moves()
+        self.staging_commit(breaker(with_section))
+        return self.ok()
+
+    def test_new_table_foreign_prefix(self) -> None:
+        for behind in (False, True):
+            with self.subTest(behind=behind):
+                self.tearDown(); self.setUp()
+                self.assert_irregular(*self.broken_new_table(lambda t: insert_after(t, "| O3 ", row("X1", unique_lesson(6))), behind))
+
+    def test_new_table_skip_marker(self) -> None:
+        for behind in (False, True):
+            with self.subTest(behind=behind):
+                self.tearDown(); self.setUp()
+                self.assert_irregular(*self.broken_new_table(
+                    lambda t: t.replace("## 9. Operations\n\n", "## 9. Operations\n\n<!-- dev-brain:skip -->\n"), behind))
+
+    def test_new_table_fence_opened_above(self) -> None:
+        for behind in (False, True):
+            with self.subTest(behind=behind):
+                self.tearDown(); self.setUp()
+                self.assert_irregular(*self.broken_new_table(
+                    lambda t: t.replace("## 9. Operations\n", "```\n## 9. Operations\n"), behind))
+
+    def test_intact_new_table_counts_its_rows(self) -> None:
+        with_section = BASE.replace("## How a lesson gets here", self.NEW_SECTION + "## How a lesson gets here")
+        self.staging_commit(with_section, NOW - timedelta(days=2))
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["irregular"], state["action"]), ("3", "false", "close_not_due"))
+
+    # ── other shapes ─────────────────────────────────────────────────────────
     def test_retract_then_readd_counts_from_the_newest_arrival(self) -> None:
         self.land(rows(11, 1), NOW - timedelta(days=20))
         self.added = []
@@ -239,35 +388,18 @@ class Shapes(Notice):
         synced = insert_after(insert_after(BASE, "| L9 ", *self.added), "| S1 ", s2)
         self.staging = self.repo.at(NOW - timedelta(days=1)).commit([self.staging, main2], {LPATH: synced}, "sync\n")
         state, _ = self.ok(main=main2)
-        self.assertEqual((state["count"], state["oldest_days"], state["due"]), ("1", "20", "true"))
+        self.assertEqual((state["count"], state["oldest_days"], state["due"], state["irregular"]), ("1", "20", "true", "false"))
 
-    def test_row_inside_a_fence_is_not_a_candidate(self) -> None:
+    def test_row_inside_a_fence_is_not_counted_and_is_irregular(self) -> None:
         text = BASE + "\n```text\n| L50 | a fenced example row | x | y |\n```\n"
-        self.staging = self.repo.at(NOW - timedelta(days=30)).commit([self.staging], {LPATH: text}, "fence\n")
-        state, _ = self.ok()
-        self.assertEqual((state["count"], state["action"]), ("0", "close_released"))
+        self.staging_commit(text, NOW - timedelta(days=30))
+        state, body = self.ok()
+        self.assertEqual(state["count"], "0")
+        self.assert_irregular(state, body)
 
-    def broken_on_top_of_twenty(self, breaker) -> tuple[dict[str, str], str]:
-        self.land(rows(11, 20), NOW - timedelta(days=1))
-        text = breaker(insert_after(BASE, "| L9 ", *self.added))
-        self.staging = self.repo.at(NOW - timedelta(hours=1)).commit([self.staging], {LPATH: text}, "break\n")
-        return self.ok()
-
-    def assert_never_closed(self, state: dict[str, str], body: str) -> None:
-        self.assertEqual((state["due"], state["action"]), ("true", "notify"))
-        self.assertIn("staging changes released rows", body)
-
-    def test_foreign_prefix_row_in_the_table_is_due_not_closed(self) -> None:
-        self.assert_never_closed(*self.broken_on_top_of_twenty(
-            lambda t: insert_after(t, "| L30 ", row("X1", unique_lesson(5)))))
-
-    def test_skip_marker_before_the_header_is_due_not_closed(self) -> None:
-        self.assert_never_closed(*self.broken_on_top_of_twenty(
-            lambda t: t.replace("## 8. LLM pipelines\n\n", "## 8. LLM pipelines\n\n<!-- dev-brain:skip -->\n")))
-
-    def test_unbalanced_fence_near_the_top_is_due_not_closed(self) -> None:
-        self.assert_never_closed(*self.broken_on_top_of_twenty(
-            lambda t: t.replace("# LESSONS\n", "# LESSONS\n\n```\n", 1)))
+    def test_prose_only_change_is_irregular(self) -> None:
+        self.staging_commit(BASE.replace("Prose.", "Prose, edited."))
+        self.assert_irregular(*self.ok())
 
 
 class Body(Notice):
@@ -350,6 +482,13 @@ class Capped(unittest.TestCase):
 
 
 class Errors(Notice):
+    def test_no_common_commit_is_exit_2(self) -> None:
+        orphan = self.repo.at(NOW).commit([], {LPATH: BASE}, "orphan\n")
+        r = self.run_tool(main=orphan)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("no common commit", r.stderr)
+        self.assertFalse((self.out / "state.txt").exists())
+
     def test_unexpected_error_in_the_walk_is_exit_2(self) -> None:
         import lesson_notice
         self.land(rows(11, 1), NOW - timedelta(days=1))
