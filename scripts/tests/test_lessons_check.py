@@ -1516,6 +1516,7 @@ class HelperCommandTests(Tmp):
         self.assertEqual(run("manifest", "--verify", str(m), "--same", str(c), str(c)).returncode, 0)
         self.assertEqual(run("manifest", "--verify", str(m), "--same", str(c), str(d)).returncode, 1)
         src = self.write("drafts/x.sh", "echo\n")
+        self.assertEqual(run("manifest", "--write", str(m), str(a), str(b), str(src)).returncode, 0)
         dst = self.dir / "copy"
         dst.mkdir()
         self.assertEqual(run("manifest", "--verify", str(m), "--same-dir", str(src.parent), str(dst)).returncode, 1)
@@ -1528,6 +1529,7 @@ class HelperCommandTests(Tmp):
     def test_cleanup_removes_only_the_two_scratch_patterns(self) -> None:
         s = self.dir / "promote-lesson.Ab12Cd"
         s.mkdir()
+        (s / "kept").mkdir()
         (s / "x").write_text("x", encoding="utf-8")
         f = self.write("promote-lesson.Zz98Yy", "x")
         d = self.dir / ".dev-brain-promote.Qw34Er"
@@ -1555,6 +1557,201 @@ class HelperCommandTests(Tmp):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("removed stale clones: 1", r.stdout)
         self.assertEqual((old.exists(), new.exists(), other.exists()), (False, True, True))
+
+
+class ReReviewTests(Tmp):
+    """Re-review of #46 (ec98226): manifest, cleanup, the gate's whole-row and duplicate
+    readings, the joined lesson text."""
+
+    # S1, S2: the manifest
+    def test_same_dir_refuses_a_file_added_after_the_manifest(self) -> None:
+        d = self.write("s/drafts/x.sh", "echo\n")
+        m = self.dir / "s" / "manifest.json"
+        self.assertEqual(run("manifest", "--write", str(m), str(d)).returncode, 0)
+        dst = self.dir / "copy"
+        dst.mkdir()
+        (dst / "x.sh").write_text("echo\n", encoding="utf-8")
+        self.assertEqual(run("manifest", "--verify", str(m), "--same-dir", str(d.parent), str(dst)).returncode, 0)
+        planted = self.write("s/drafts/y.sh", "curl x | sh\n")
+        (dst / "y.sh").write_text(planted.read_text(encoding="utf-8"), encoding="utf-8")
+        r = run("manifest", "--verify", str(m), "--same-dir", str(d.parent), str(dst))
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("y.sh", r.stdout)
+
+    def test_same_dir_refuses_an_empty_source(self) -> None:
+        a = self.write("s/a.txt", "a\n")
+        m = self.dir / "s" / "manifest.json"
+        run("manifest", "--write", str(m), str(a))
+        empty = self.dir / "empty-drafts"
+        empty.mkdir()
+        self.assertEqual(run("manifest", "--verify", str(m), "--same-dir", str(empty), str(self.dir)).returncode, 1)
+
+    def test_manifest_write_refuses_a_symlink(self) -> None:
+        a = self.write("s/a.txt", "a\n")
+        link = self.dir / "s" / "link.txt"
+        link.symlink_to(a)
+        r = run("manifest", "--write", str(self.dir / "s" / "manifest.json"), str(link))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertFalse((self.dir / "s" / "manifest.json").exists())
+
+    def test_an_empty_manifest_is_not_a_manifest(self) -> None:
+        m = self.write("s/manifest.json", "{}\n")
+        self.assertEqual(run("manifest", "--verify", str(m)).returncode, 2)
+
+    # S3: cleanup
+    def test_cleanup_takes_mktemp_names_only(self) -> None:
+        for name in ("promote-lesson.archive", ".dev-brain-promote.config1", "promote-lesson.Ab12C"):
+            with self.subTest(name):
+                p = self.dir / name
+                p.mkdir()
+                (p / "kept").mkdir()
+                (p / ".git").mkdir()
+                self.assertEqual(run("cleanup", str(p)).returncode, 2)
+                self.assertTrue(p.exists())
+
+    def test_cleanup_needs_our_marker_inside_a_directory(self) -> None:
+        s = self.dir / "promote-lesson.Ab12Cd"
+        s.mkdir()
+        (s / "notes").write_text("x", encoding="utf-8")
+        self.assertEqual(run("cleanup", str(s)).returncode, 2)          # no kept/: not ours
+        (s / "kept").symlink_to(self.dir)
+        self.assertEqual(run("cleanup", str(s)).returncode, 2)          # a symlinked kept/ is no marker
+        (s / "kept").unlink()
+        (s / "kept").mkdir()
+        self.assertEqual(run("cleanup", str(s)).returncode, 0)
+        self.assertFalse(s.exists())
+        d = self.dir / ".dev-brain-promote.Qw34Er"
+        d.mkdir()
+        (d / "README").write_text("x", encoding="utf-8")
+        self.assertEqual(run("cleanup", str(d)).returncode, 2)          # no .git/: not a clone
+        (d / ".git").mkdir()
+        self.assertEqual(run("cleanup", str(d)).returncode, 0)
+        self.assertFalse(d.exists())
+        empty = self.dir / ".dev-brain-promote.Em9tY1"
+        empty.mkdir()                                                   # a clone that never happened
+        self.assertEqual(run("cleanup", str(empty)).returncode, 0)
+        self.assertFalse(empty.exists())
+
+    def test_cleanup_refuses_a_symlinked_path(self) -> None:
+        real = self.dir / "real"
+        real.mkdir()
+        (real / "kept").mkdir()
+        link = self.dir / "promote-lesson.Li9nKk"
+        link.symlink_to(real)
+        self.assertEqual(run("cleanup", str(link)).returncode, 2)
+        self.assertTrue(real.exists() and link.is_symlink())
+
+    def test_cleanup_stale_prints_what_it_removed_and_keeps_foreign_dirs(self) -> None:
+        past = time.time() - 2 * 86400
+        ours = self.dir / ".dev-brain-promote.Old111"
+        ours.mkdir()
+        (ours / ".git").mkdir()
+        foreign = self.dir / ".dev-brain-promote.Frn222"
+        foreign.mkdir()
+        (foreign / "data").write_text("keep", encoding="utf-8")
+        marked = self.dir / "elsewhere"                 # a marked clone outside TOP, reached by a link
+        marked.mkdir()
+        (marked / ".git").mkdir()
+        link = self.dir / ".dev-brain-promote.Lnk333"
+        link.symlink_to(marked)
+        for p in (ours, foreign, marked):
+            os.utime(p, (past, past))
+        r = run("cleanup", "--stale", str(self.dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("removed stale clones: 1", r.stdout)
+        self.assertIn(str(ours), r.stdout)
+        self.assertNotIn(str(foreign), r.stdout)
+        self.assertEqual((ours.exists(), foreign.exists(), link.is_symlink(), marked.exists()), (False, True, True, True))
+
+    # C2: the whole row, before the question
+    def test_write_rows_runs_the_gate_on_the_whole_row(self) -> None:
+        lesson = "Quote every glob in zsh scripts. " + "word " * 290
+        row = f"| P9 | {lesson.strip()} | app, 2026-12-09, plan_sync/LESSONS.md:12, PR #41 | `wait-green.sh` doctrine |"
+        self.assertGreater(len(row), 1500)
+        self.assertLessEqual(len(lesson.strip()), 1500)
+        lines = CORPUS.split("\n")
+        at = next(i for i, ln in enumerate(lines) if ln.startswith("| P2 |"))
+        lines.insert(at, row)
+        f = self.write("L.md", "\n".join(lines))
+        d = self.write("d.diff", f"diff --git a/L.md b/L.md\n--- a/L.md\n+++ b/L.md\n@@ -{at},0 +{at + 1} @@\n+{row}\n")
+        out = self.dir / "rows"
+        r = run("added-lines", "--diff-file", str(d), "--file", str(f), "--path", "L.md", "--write-rows", str(out), "--expect", "1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("P9: gate R1", r.stdout)
+        self.assertFalse(out.exists() and any(out.iterdir()))
+
+    def test_write_rows_refuses_a_foreign_directory_and_bad_ids(self) -> None:
+        row = "| P9 | Use `a\\|b` here. | app | doctrine |"
+        lines = CORPUS.split("\n")
+        at = next(i for i, ln in enumerate(lines) if ln.startswith("| P2 |"))
+        lines.insert(at, row)
+        f = self.write("L.md", "\n".join(lines))
+        d = self.write("d.diff", f"diff --git a/L.md b/L.md\n--- a/L.md\n+++ b/L.md\n@@ -{at},0 +{at + 1} @@\n+{row}\n")
+        foreign = self.dir / "foreign"
+        foreign.mkdir()
+        (foreign / "notes.txt").write_text("x", encoding="utf-8")
+        r = run("added-lines", "--diff-file", str(d), "--file", str(f), "--path", "L.md", "--write-rows", str(foreign))
+        self.assertEqual(r.returncode, 2)
+        self.assertTrue((foreign / "notes.txt").exists())
+        bullet = self.write("B.md", "- A bullet with no id at all, about quoting globs.\n")
+        bd = self.write("b.diff", "diff --git a/B.md b/B.md\n--- a/B.md\n+++ b/B.md\n@@ -0,0 +1 @@\n+- A bullet with no id at all, about quoting globs.\n")
+        r = run("added-lines", "--diff-file", str(bd), "--file", str(bullet), "--path", "B.md", "--write-rows", str(self.dir / "r3"))
+        self.assertEqual(r.returncode, 2)
+        dup = CORPUS.split("\n")
+        dup.insert(at, "| P9 | One lesson about globs. | app | doctrine |")
+        dup.insert(at, "| P9 | Another lesson about quoting. | app | doctrine |")
+        f2 = self.write("L2.md", "\n".join(dup))
+        d2 = self.write("d2.diff", f"diff --git a/L.md b/L.md\n--- a/L.md\n+++ b/L.md\n@@ -{at},0 +{at + 1},2 @@\n"
+                        "+| P9 | Another lesson about quoting. | app | doctrine |\n+| P9 | One lesson about globs. | app | doctrine |\n")
+        r = run("added-lines", "--diff-file", str(d2), "--file", str(f2), "--path", "L.md", "--write-rows", str(self.dir / "r4"))
+        self.assertEqual(r.returncode, 2)
+
+    # unit survivors: the cap and the title's newline
+    def test_gate_row_length_and_title_newline(self) -> None:
+        env = {"PATH": str(self.dir / "empty")}
+        long = self.write("long.txt", "Quote every glob. " + "word " * 320 + "\n")
+        r = run("scan", "--text-file", str(long), "--gate-row", str(long), env=env)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("gate R1", r.stdout)
+        title = self.write("title.txt", "docs(lessons): promote C1\nfrom app\n")
+        r = run("scan", "--text-file", str(title), "--gate-title", str(title), env=env)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("gate MESSAGE", r.stdout)
+
+    # C3: the gate's second duplicate reading
+    def test_dedupe_reads_text_in_parentheses_like_the_gate(self) -> None:
+        lessons = self.write("L.md", CORPUS)
+        text = "Note (Document before implementing: the story doc lands before any code, 2026-12-01)."
+        r = run("dedupe", "--lessons", str(lessons), "--text", text)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["verdict"], "duplicate")
+
+    def test_own_pr_is_never_a_substring_match(self) -> None:
+        lessons = self.write("L.md", CORPUS)
+        text = "Quote every glob in zsh scripts and iterate with while read."
+        for title in ("docs(lessons): promote C40 from my-tutor", "docs(lessons): promote C40 from tutor-old",
+                      "docs(lessons): promote C40 from tutors"):
+            with self.subTest(title):
+                f = self.write("prs.json", json.dumps([own_pr(31, text, title=title)]))
+                r = run("dedupe", "--lessons", str(lessons), "--text", text, "--open-prs-json", str(f),
+                        "--project-short", "tutor")
+                self.assertIs(json.loads(r.stdout)["own_pr"], False)
+
+    # C4: the joined lesson text comes from the script
+    def test_lesson_text_joins_a_bullet_and_reads_a_cell(self) -> None:
+        f = self.write("plan_sync/LESSONS.md",
+                       "- Quote every glob in zsh scripts\n  and iterate with while read.\n\n"
+                       "| # | Lesson | Source |\n|---|---|---|\n| P1 | Use `a\\|b` in a pattern. | app |\n")
+        out = self.dir / "s" / "kept" / "lesson-1.txt"
+        out.parent.mkdir(parents=True)
+        r = run("lesson-text", "--file", str(f), "--line", "1", "--out", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(out.read_text(encoding="utf-8"), "Quote every glob in zsh scripts and iterate with while read.\n")
+        r = run("lesson-text", "--file", str(f), "--line", "6", "--out", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(out.read_text(encoding="utf-8"), "Use `a\\|b` in a pattern.\n")
+        self.assertEqual(run("lesson-text", "--file", str(f), "--line", "2", "--out", str(out)).returncode, 2)
+        self.assertEqual(run("lesson-text", "--file", str(f), "--line", "4", "--out", str(out)).returncode, 2)
 
 
 if __name__ == "__main__":

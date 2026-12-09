@@ -115,15 +115,27 @@ following release.
   `main` for the maintainer's review, never auto-merged, shown and scanned in the same
   confirmation. No `python3 -c` is chained with a plugin script any more (the guard hook
   denies it; `/dev-brain:save` Step 11a's cleanup was one): `lessons_check.py` gained
-  `added-lines --expect/--write-rows`, `same-text`, `manifest` and `cleanup`. The lessons reach
-  apps only when the maintainer releases `staging` into `main` after a batch review.
+  `added-lines --expect/--write-rows`, `same-text`, `manifest` and `cleanup`. A referenced
+  lesson is written by `lesson-text` (a bullet's continuation lines joined by one space, the
+  sweep's reading; the one exception to "verbatim", shown in the confirmation). The nickname's
+  `--forbid` options run in the per-lesson scans, so such a lesson is dropped alone early.
+  `added-lines --write-rows` runs the gate's row rules on each whole row (the 1,500-character
+  cap counts every cell) before the question, and a refusal by the local gate after the yes
+  names the rows to leave out. `manifest --verify --same-dir` refuses a file the user did not
+  confirm (one added to the drafts after the scan), `manifest --write` refuses a symlink, the
+  push proves the branch is the one shown, and `cleanup` removes only mktemp names that hold
+  the command's marker (`kept/` or `.git/`), never through a symlink, and lists what `--stale`
+  removed. The lessons reach apps only when the maintainer releases `staging` into `main` after
+  a batch review.
 - **`lessons_check.py`.** `origin` exits 2 when `GUARD_PROJECT_NICKNAME`, normalised as the
   branch slug is, equals or contains the repository's bare name, or equals `owner/name` (it hid
   nothing; before, only the final `--forbid` scan caught it). An open lesson PR holds a lesson
   when its `## Lesson` section, or one line of it, matches: CRLF bodies are read, an `(Adds to
   <id>: ...)` note is not scored, one line needs at least four shared tokens, and only the
   first ten lines count. `dedupe --project-short` says when the holding PR is this project's
-  own. The Lesson gate's rule R9 uses the same function. The sweep report names `--all`.
+  own. `dedupe` also reads the lesson as the gate's rule R8 does a second time (text in
+  parentheses or links included). The Lesson gate's rule R9 uses the same `pr_holding`. The
+  sweep report names `--all`.
 - **Self-tests.** `hooks/tests/test-command-blocks.sh` runs every fenced bash command of
   `/dev-brain:promote-lesson` and of `/dev-brain:save` Step 11a, placeholders filled, through
   the guard hook and expects each to be allowed. `test-pre-bash.sh` pins that a throwaway
@@ -142,6 +154,9 @@ Upgrading from v0.1.9 (fragment, for the release notes):
   another one in `.claude/guard.conf` (a normal PR) before sending lessons.
 - Apps still on an older pin keep opening lesson PRs into `main`; those get the maintainer's
   normal review.
+- Until the template's weekly `Lessons Sweep` is updated (a later release), it still reads
+  dev-brain's `main` and lists lessons already on `staging` as missing; `/dev-brain:promote-lesson
+  --sweep` and `--all` read `staging` and are right.
 
 ## v0.1.9
 

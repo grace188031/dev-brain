@@ -569,6 +569,29 @@ while IFS= read -r line; do
   pre=${line%%"$act"*}
   case $pre in *"$VER"*) ;; *) H="${H}not preceded by manifest --verify: $line"$'\n' ;; esac
 done < <(fenced_lines "$PL" | cut -d: -f2-)
+# The publishing calls that touch the clone each prove the clone first (<CHECK> or <CHECKD>
+# before the git action), the push proves the branch is the one the user saw, the draft commit
+# compares the copies with the confirmed drafts and refuses any other staged path, the staged
+# rows are compared with the lessons, and the final scan holds the message and title to the gate.
+# shellcheck disable=SC2016  # literal command text
+DCOMMIT='   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same-dir <S>/drafts <D>/checks/drafts && <CHECKD> && git -C <D> add checks/drafts/ && [ "$(git -C <D> diff --cached --name-only | grep -cv '"'"'^checks/drafts/'"'"')" = 0 ] && git -C <D> commit -q -F <S>/check-commit.txt'
+grep -qxF -- "$DCOMMIT" "$PL" || H="${H}the draft commit line (--same-dir, the non-drafts count) is not there exactly"$'\n'
+while IFS= read -r line; do
+  for a in 'git -C <D> commit ' 'git -C <D> push '; do
+    case $line in *"$a"*)
+      pre=${line%%"$a"*}
+      case $pre in *'<CHECK> && '*|*'<CHECKD> && '*) ;; *) H="${H}no <CHECK> before: $line"$'\n' ;; esac ;;
+    esac
+  done
+done < <(fenced_lines "$PL" | cut -d: -f2-)
+# shellcheck disable=SC2016  # literal command text
+grep -qF '<CHECK> && [ "$(git -C <D> branch --show-current)" = "$(cat <S>/branch.txt)" ] && [ "$(git -C <D> rev-parse HEAD)" = "<head sha>" ]' "$PL" \
+  || H="${H}the push does not prove the branch is <S>/branch.txt"$'\n'
+# shellcheck disable=SC2016  # literal command text
+grep -qxF '   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py same-text --pair <S>/kept/lesson-<k>.txt <S>/rows/row-<id k>.txt' "$PL" \
+  || H="${H}the staged rows are not compared with the lessons (same-text)"$'\n'
+grep -qF -- '--gate-row <S>/rows/* --gate-message <S>/commit.txt --gate-title <S>/title.txt' "$PL" \
+  || H="${H}the final scan does not hold the rows, message and title to the gate"$'\n'
 # The final scan and the manifest cover the draft PR's body too.
 grep -qF '<S>/check-title.txt <S>/check-body.md --gate-row <S>/rows/*' "$PL" || H="${H}the final scan does not read <S>/check-body.md"$'\n'
 grep -qF 'manifest --write <S>/manifest.json <S>/rows/* <S>/kept/*.txt <S>/commit.txt <S>/body.md <S>/branch.txt <S>/title.txt <S>/row.diff <S>/drafts/* <S>/check-commit.txt <S>/check-title.txt <S>/check-body.md' "$PL" \

@@ -56,6 +56,8 @@ could get wrong, so none of them depends on the model noticing:
           every section, and bullet lines) and with the open lesson PRs
           (`gh pr list --json number,title,headRefName,isCrossRepository,body`
           output, read from a file: this script never calls the network).
+          A second reading, the Lesson gate's R8 one (lesson_gate.plain: text in
+          parentheses or links included), also counts as a duplicate.
           Prints JSON {verdict, nearest[3], own_pr}; own_pr is true when the
           open PR holding the lesson has a title ending in ` from <S>` (this
           project's own earlier lesson PR; the title is compared, never printed).
@@ -95,7 +97,12 @@ could get wrong, so none of them depends on the model noticing:
           not a diff. --expect N: exit 2 unless exactly N lines are added.
           --write-rows DIR (with --file): each row's lesson cell, as the row
           holds it, to DIR/row-<id>.txt (DIR new, or holding only row files,
-          which are replaced).
+          which are replaced), after the Lesson gate's R1, R2 and R10 on each
+          whole row (exit 1, `REFUSED <id>: ...`, no file written).
+  lesson-text --file F --line N --out OUT
+          The lesson that starts on line N of F, as parse_file reads it (a
+          Lesson cell, or a bullet with its continuation lines joined by one
+          space), to OUT. Exit 2 when no lesson starts there.
   same-text --pair LESSON ROW [--pair ...]
           Each lesson file, escaped as append writes it (every `|` as `\\|`),
           equals its row file. Exit 0 all equal, 1 a difference.
@@ -103,12 +110,14 @@ could get wrong, so none of them depends on the model noticing:
           The sha256 of every file that leaves, written after the final scan;
           --verify proves none changed since (the user's yes covers exactly
           those bytes), that A and B are identical, and that every file of
-          directory A is identical in directory B. Exit 0, 1 changed, 2 usage.
+          directory A is a confirmed file and identical in directory B.
+          --write refuses a symlink. Exit 0, 1 changed, 2 usage.
   cleanup PATH... | --stale TOP
-          Remove promote-lesson's own scratch paths (absolute,
-          promote-lesson.XXXXXX or .dev-brain-promote.XXXXXX; any other path
-          is exit 2 and nothing is removed), or TOP/.dev-brain-promote.* older
-          than a day.
+          Remove promote-lesson's own scratch paths (absolute mktemp names,
+          promote-lesson.XXXXXX or .dev-brain-promote.XXXXXX, a regular file or
+          a directory that is empty or holds `kept/` or `.git/`, never a
+          symlink; any other path is exit 2 and nothing is removed), or such
+          TOP/.dev-brain-promote.XXXXXX clones older than a day (each printed).
 
 A table whose header row carries the marker below, or whose header follows a
 line holding only that marker, is not a table of lessons. A line carrying
@@ -1227,6 +1236,12 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     entries = corpus(Path(args.lessons), [Path(f) for f in args.also])
     prs = load_prs(Path(args.open_prs_json) if args.open_prs_json else None)
     verdict, nearest = classify(text, entries)
+    # The Lesson gate's second reading (rule R8): every character but letters, digits,
+    # whitespace and `-` turned into a space, so text in parentheses or a link is compared too.
+    lg = _gate()
+    p_verdict, p_nearest = classify(lg.plain(text), lg.plain_entries(entries))
+    if p_verdict == "duplicate" and verdict != "duplicate":
+        verdict, nearest = p_verdict, p_nearest
     held = pr_holding(text, prs)
     own = False
     if held is not None:
@@ -1472,12 +1487,36 @@ def cmd_added(args: argparse.Namespace) -> int:
         out = Path(args.write_rows)
         if out.exists() and (not out.is_dir() or any(not re.fullmatch(r"row-.+\.txt", p.name) for p in out.iterdir())):
             raise ParseError(f"{out}: exists and holds something other than row files")
+        # The Lesson gate's R1, R2 and R10 on each WHOLE row as the file holds it (the row
+        # cap counts every cell), before the question: a refusal names the row's id.
+        if args.file:
+            file_lines = read_text(Path(args.file)).split("\n")
+            content_findings = _gate().content_findings
+            refused = [f"REFUSED {g['id']}: gate R1/R2/R10: {why}" for g in got
+                       for why in content_findings(file_lines[g["line"] - 1])]
+            if refused:
+                for line in refused:
+                    print(line)
+                return 1
         out.mkdir(parents=True, exist_ok=True)
         for p in out.iterdir():      # a second attempt replaces the first one's rows
             p.unlink()
         for g in got:      # the lesson cell exactly as the row holds it (`|` escaped), no newline
             (out / f"row-{g['id']}.txt").write_text(g["text"], encoding="utf-8")
     print(json.dumps(got, indent=2))
+    return 0
+
+
+def cmd_lesson_text(args: argparse.Namespace) -> int:
+    """lesson-text --file F --line N --out OUT: the lesson that starts on line N of F, as
+    parse_file reads it (a table row's Lesson cell; a bullet with its continuation lines
+    joined by one space: the same reading as the sweep and added-lines), written to OUT
+    with one final newline. Exit 2 when no lesson starts on that line."""
+    found = [e for e in parse_lessons(Path(args.file)) if e.line == args.line]
+    if len(found) != 1:
+        raise ParseError(f"{args.file}:{args.line}: no lesson starts on that line")
+    Path(args.out).write_text(found[0].text.strip() + "\n", encoding="utf-8")
+    print(f"lesson-text: {args.file}:{args.line}")
     return 0
 
 
@@ -1506,13 +1545,17 @@ def _sha256(path: Path) -> str:
 def cmd_manifest(args: argparse.Namespace) -> int:
     """--write M FILE...: the sha256 of every file that leaves, written after the final scan.
     --verify M [--same A B]... [--same-dir A B]...: each listed file still has its hash (the
-    yes is void otherwise); A and B are byte-identical; every file in directory A is
-    byte-identical in directory B. Exit 0 all hold, 1 a difference (the path named, never
+    yes is void otherwise); A and B are byte-identical; directory A is not empty, every
+    entry of it is a regular file listed in the manifest, and each is byte-identical in
+    directory B. --write refuses a symlink. Exit 0 all hold, 1 a difference (the path named, never
     the content), 2 usage or an unreadable manifest."""
     m = Path(args.manifest_write or args.manifest_verify)
     if args.manifest_write:
         if not args.files:
             raise ParseError("--write needs the files")
+        links = [f for f in args.files if Path(f).is_symlink()]
+        if links:
+            raise ParseError(f"{links[0]}: a symlink (its target could be changed after the yes)")
         try:
             data = {str(Path(f).resolve()): _sha256(Path(f)) for f in args.files}
         except OSError as exc:
@@ -1542,10 +1585,13 @@ def cmd_manifest(args: argparse.Namespace) -> int:
         except OSError:
             bad.append(f"MISSING {a} or {b}")
     for a, b in args.same_dir or []:
-        files = sorted(p for p in Path(a).iterdir() if p.is_file()) if Path(a).is_dir() else []
+        files = sorted(Path(a).iterdir()) if Path(a).is_dir() else []
         if not files:
             bad.append(f"EMPTY {a}")
         for p in files:
+            if p.is_symlink() or not p.is_file() or str(p.resolve()) not in data:
+                bad.append(f"NOT CONFIRMED {p}: not a file the user confirmed")
+                continue
             q = Path(b) / p.name
             if not q.is_file() or q.read_bytes() != p.read_bytes():
                 bad.append(f"DIFFERENT {p} {q}")
@@ -1559,23 +1605,45 @@ def cmd_manifest(args: argparse.Namespace) -> int:
 
 
 # ── cleanup: the command's own scratch paths, nothing else ───────────────────
-SCRATCH_NAME = re.compile(r"(?:promote-lesson|\.dev-brain-promote)\.[A-Za-z0-9]{6,}")
+# Exactly what `mktemp ... .XXXXXX` makes: six letters or digits.
+SCRATCH_NAME = re.compile(r"(?:promote-lesson|\.dev-brain-promote)\.[A-Za-z0-9]{6}")
+
+
+def _ours(p: Path) -> bool:
+    """A scratch path this command made: a regular file (/dev-brain:save Step 11a's
+    mktemp files), or a directory that is empty or holds our marker as a real directory
+    (promote-lesson.XXXXXX/kept, .dev-brain-promote.XXXXXX/.git). Never a symlink."""
+    if p.is_symlink():
+        return False
+    if p.is_file():
+        return True
+    if not p.is_dir():
+        return False
+    marker = p / ("kept" if p.name.startswith("promote-lesson.") else ".git")
+    return (marker.is_dir() and not marker.is_symlink()) or not any(p.iterdir())
 
 
 def cmd_cleanup(args: argparse.Namespace) -> int:
-    """cleanup PATH...: remove each path (a file or a directory) whose name is
-    promote-lesson.XXXXXX or .dev-brain-promote.XXXXXX (mktemp's six or more letters and
-    digits), given as an absolute path, not a symlink; any other path is exit 2 and nothing
-    is removed. cleanup --stale TOP: remove TOP/.dev-brain-promote.* older than a day."""
+    """cleanup PATH...: remove each path whose name is promote-lesson.XXXXXX or
+    .dev-brain-promote.XXXXXX (mktemp's six letters and digits), given as an absolute path,
+    and which is ours (_ours: a regular file, or a directory that is empty or holds our
+    marker; never a symlink); a path that does not exist is fine; any other path is exit 2
+    and nothing is removed. cleanup --stale TOP: remove each TOP/.dev-brain-promote.XXXXXX
+    clone that is ours and older than a day, and print each one removed."""
     if args.stale:
         top = Path(args.stale)
         if not top.is_absolute() or not top.is_dir():
             raise ParseError("--stale needs an absolute directory")
-        old = [p for p in top.iterdir() if SCRATCH_NAME.fullmatch(p.name) and p.name.startswith(".")
-               and not p.is_symlink() and p.is_dir() and time.time() - p.stat().st_mtime > 86400]
+        old = [p for p in sorted(top.iterdir()) if SCRATCH_NAME.fullmatch(p.name) and p.name.startswith(".")
+               and p.is_dir() and _ours(p) and time.time() - p.stat().st_mtime > 86400]
+        gone = []
         for p in old:
             shutil.rmtree(p, ignore_errors=True)
-        print(f"removed stale clones: {len(old)}")
+            if not p.exists():
+                gone.append(p)
+        for p in gone:
+            print(f"removed {p}")
+        print(f"removed stale clones: {len(gone)}")
         return 0
     if not args.paths:
         raise ParseError("give the paths to remove, or --stale TOP")
@@ -1584,8 +1652,8 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         if not p.is_absolute() or not SCRATCH_NAME.fullmatch(p.name) or ".." in p.parts:
             raise ParseError(f"{raw}: not one of this command's scratch paths (an absolute "
                              "promote-lesson.XXXXXX or .dev-brain-promote.XXXXXX)")
-        if p.is_symlink():
-            raise ParseError(f"{raw}: a symlink")
+        if (p.exists() or p.is_symlink()) and not _ours(p):
+            raise ParseError(f"{raw}: not made by this command (a symlink, or a directory without its marker)")
     for raw in args.paths:
         p = Path(raw)
         if p.is_dir():
@@ -1653,6 +1721,10 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--allow-empty", action="store_true")
     x.add_argument("--expect", type=int, help="exit 2 unless exactly this many lesson lines are added")
     x.add_argument("--write-rows", help="write each row lesson cell to DIR/row-<id>.txt (replacing row files there)")
+    lt = sub.add_parser("lesson-text")
+    lt.add_argument("--file", required=True)
+    lt.add_argument("--line", type=int, required=True)
+    lt.add_argument("--out", required=True)
     t = sub.add_parser("same-text")
     t.add_argument("--pair", nargs=2, action="append", required=True, metavar=("LESSON", "ROW"))
     m = sub.add_parser("manifest")
@@ -1668,7 +1740,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         return {"shape": cmd_shape, "scan": cmd_scan, "origin": cmd_origin, "dedupe": cmd_dedupe, "sweep": cmd_sweep, "append": cmd_append,
-                "added-lines": cmd_added, "same-text": cmd_same_text, "manifest": cmd_manifest,
+                "added-lines": cmd_added, "same-text": cmd_same_text, "lesson-text": cmd_lesson_text, "manifest": cmd_manifest,
                 "cleanup": cmd_cleanup}[args.cmd](args)
     except ParseError as exc:
         print(f"lessons_check.py: {exc}", file=sys.stderr)

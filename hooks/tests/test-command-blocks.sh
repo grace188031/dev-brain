@@ -42,6 +42,7 @@ fill() {
   sub '${CLAUDE_PLUGIN_ROOT}' "$PLUGIN"
   sub '<CHECKD>' "$CHECKD"
   sub '<CHECK>' "$CHECK"
+  sub '<FORBID>' "--forbid 'acme/app' --forbid 'app'"
   sub '<owner>/<repo>' o/dev-brain
   sub '<source repo>' acme/app
   sub '<repo name>' app
@@ -53,6 +54,8 @@ fill() {
   sub '<number of kept lessons>' 1
   sub '<P|C|D|O|S|F|B|L>' C
   sub '<path:line>' plan_sync/LESSONS.md:3
+  sub '<path>' plan_sync/LESSONS.md
+  sub '<line>' 3
   sub '<id k>' C40
   sub '<branch>' lesson/app-2026-12-09-quote-globs
   sub '<date>' 2026-12-09

@@ -809,10 +809,11 @@ reach this repo only through that release and a later pin bump.
      && git show "$MERGE:plan_sync/LESSONS.md" > "$M" \
      && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py added-lines --diff-file "$F" --file "$M" \
           --path plan_sync/LESSONS.md --allow-empty; echo "rc=$?"
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py cleanup "$F" "$M"
+   [ -z "$F$M" ] || python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py cleanup ${F:+"$F"} ${M:+"$M"} || true
    ```
-   (run the cleanup line in the same call; `cleanup` removes only this command's own
-   `promote-lesson.XXXXXX` scratch paths, and the plugin's guard hook denies a `python3 -c` in a
+   (run the cleanup line in the same call; it removes only this command's own
+   `promote-lesson.XXXXXX` scratch files, skips a variable a failed `mktemp` left empty, and
+   neither a cleanup error nor a leftover temp file can fail the save, and the plugin's guard hook denies a `python3 -c` in a
    call that names a plugin file). `MERGE` that is not 40 hex (`null` for an unmerged or
    unreadable PR), a failed fetch, diff or show, or a non-zero `rc` is a failure (item 5), never
    "no lesson added": only after `git diff` succeeded is an empty diff allowed (`--allow-empty`).

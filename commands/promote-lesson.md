@@ -25,7 +25,7 @@ filter that refuses too much rather than too little, and, when gitleaks 8.19.0 o
 installed, gitleaks' default rules over the same text (on stdin, with the plugin's own config,
 never this repo's allow-list). Without gitleaks the scan is shape alone, and its last line says
 so: `gitleaks: not available (shape only)`. Neither is a guarantee. Known passes rely on your
-read in step 2 and on the user, who confirms everything that leaves (step 9): another
+read in step 3 and on the user, who confirms everything that leaves (step 9): another
 organisation's repository named inside a
 public URL, a single-label or `name:port` host (`db-prod-01`, `postgres-primary:5432`), a
 two-label internal name on no known TLD (`payments.billing`), a bucket or project name, a phone or
@@ -41,7 +41,7 @@ repo's committed `.claude/guard.conf` sets `GUARD_PROJECT_NICKNAME`, each origin
 `<nickname>, <date>` (plus a story or bug id the lesson line itself carries), and the commit
 messages, PR titles, PR bodies and branch names carry the nickname: no `owner/name`, file path,
 line or PR number of this repo. A nickname that names or contains the repository's name
-(compared as the branch slug is) is refused in step 3. Without a nickname the origin names this
+(compared as the branch slug is) is refused in step 2. Without a nickname the origin names this
 repo (`owner/name`, the file path and line, the date, and the merged PR's number when there is
 one), and the publish confirmation says so in one line. The lesson lines themselves are copied
 verbatim either way: a nickname hides nothing a line says.
@@ -98,44 +98,26 @@ confirmation`.
 
 1. **Read the lessons.** `$ARGUMENTS` is the lesson text or one or more `path:line` references
    into this repo (`CLAUDE.md`, `plan_sync/LESSONS.md`, a `.claude/rules/*.md` file or a bug
-   doc's `## Lesson` section). With a reference, read that line (and its bullet continuation
-   lines) verbatim; from a table row take the Lesson cell. With nothing, ask the user for the
-   line (the automatic form never gets here). Make the scratch directory and print it (that
-   path is `<S>`), then its two subdirectories:
+   doc's `## Lesson` section). With nothing, ask the user for the line (the automatic form never
+   gets here). Make the scratch directory and print it (that path is `<S>`), then its two
+   subdirectories:
    ```bash
    mktemp -d "${TMPDIR:-/tmp}/promote-lesson.XXXXXX"
    mkdir <S>/kept <S>/dropped
    ```
-   Write lesson `<k>` with the Write tool to `<S>/kept/lesson-<k>.txt`: the lessons travel in
-   files from here on, because the guard hooks read a command's text and a lesson that mentions
-   a command (`.env`, `gh pr merge`) can trip them.
-2. **Shape, secret and gate-text scan: refuse what is not template-grade by shape, not by
-   merit.** For each lesson:
+   With a reference, the script reads the lesson that starts on that line and writes it, never
+   you by hand: a table row's Lesson cell, or a bullet with its continuation lines joined by one
+   space into one line (the sweep's reading). That join is the one exception to "verbatim", and
+   the publish confirmation shows the joined line like everything else. For `--from-pr`, first
+   write the merged file with `git show <merge sha>:<path> > <S>/merged-<k>.md` and read from it:
    ```bash
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/kept/lesson-<k>.txt --gate-row <S>/kept/lesson-<k>.txt
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py lesson-text --file <path> --line <line> --out <S>/kept/lesson-<k>.txt
    ```
-   Exit 1 is a refusal of that lesson: drop it with its result line, `not promoted: scan refused
-   <class>` (a `gate <rule>` class names the Lesson gate's rule), and print its
-   `REFUSED <file>: <class>` lines (a hostname, URL or IP
-   address, an account or org id or cloud ARN, a connection string, an email address, a
-   secret-looking token, a private path, an `owner/repo#n` issue reference, a public side effect
-   such as `Fixes #3` or an `@mention`, the skip marker, `gitleaks: <rule id>`, or a `gate`
-   rule; the script never echoes a secret in full, and neither do you). Exit 1 with `scan:
-   gitleaks failed on <file>: <reason>` drops it too: an installed gitleaks that crashed or timed
-   out on this text is not a pass. Exit 2 stops the run. Then read each line
-   yourself for what a pattern cannot see (the known passes above): user or learner data, a
-   private resource named without a URL or inside a public one, a phone or card number, a name;
-   drop it the same way. A project file path is fine (it becomes provenance when no nickname is set).
-   **The gate's text rules, for authors.** `--gate-row` runs dev-brain's Lesson gate's own row
-   rules (`scripts/lesson_gate.py`, rules R1, R2 and R10) on the line as it will sit in its
-   cell: one line (a bullet with continuation lines cannot be a row), printable ASCII and `§`
-   only (no em dash, no arrow), no `<!--` or `-->`, and outside code spans no backslash (except
-   `\|`), no `<` before a letter, `/`, `!` or `?` (a tag or autolink), no character reference,
-   no link, image, reference or footnote syntax, and no `$`; inside a code span all of these are
-   allowed, but a URL in a code span needs a space between it and each backtick. Lines are never
-   paraphrased: a line that breaks one of these is fixed in this project's own file by a normal
-   PR, then sent again.
-3. **Find the source and the target.**
+   (exit 2: no lesson starts on that line; drop that reference with its result line). A lesson
+   given as text is written with the Write tool to `<S>/kept/lesson-<k>.txt`, as given. The
+   lessons travel in files from here on, because the guard hooks read a command's text and a
+   lesson that mentions a command (`.env`, `gh pr merge`) can trip them.
+2. **Find the source and the target.**
    - Source repo: `gh repo view --json nameWithOwner --jq .nameWithOwner` in this checkout.
    - Date: today, `YYYY-MM-DD`.
    - dev-brain repo: from the COMMITTED settings on the default branch, never the working tree
@@ -147,7 +129,7 @@ confirmation`.
      run ("no dev-brain repository in the committed settings").
    - Origin: the project nickname comes from the COMMITTED `.claude/guard.conf` on the default
      branch (fetched above), never the working tree, and is read by the script, never sourced.
-     Once per kept lesson:
+     Once per lesson:
      ```bash
      git cat-file -e origin/main:.claude/guard.conf && git show origin/main:.claude/guard.conf > <S>/guard.conf; echo "rc=$?"
      python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py origin --repo <source repo> --date <date> \
@@ -157,11 +139,43 @@ confirmation`.
      no nickname), `--path` without a reference and `--pr` outside the `--from-pr` form. Exit 2
      stops the run with the script's message (a malformed `GUARD_PROJECT_NICKNAME`, or one that
      names or contains the repository's name: choose a nickname that does not, in a normal PR).
-     From `<S>/kept/origin-<k>.json`: `source` (`<source>` below) names this project in the
-     commit message, `short` (`<short>`) in the PR title, `slug` (`<source slug>`) in the branch
-     name (all three are the same for every lesson), `origin` (`<origin k>`) is lesson `<k>`'s
-     origin string, and `note` (set only when no nickname is) is the line the publish
-     confirmation shows.
+     From any kept `<S>/kept/origin-<k>.json`: `source` (`<source>` below) names this project in
+     the commit message, `short` (`<short>`) in the PR title, `slug` (`<source slug>`) in the
+     branch name (all three are the same for every lesson), `origin` (`<origin k>`) is lesson
+     `<k>`'s origin string, `nickname` says whether the `--forbid` options below are given, and
+     `note` (set only when no nickname is) is the line the publish confirmation shows.
+   - `<FORBID>` below is `--forbid '<source repo>' --forbid '<repo name>'` (this repository's
+     `owner/name` and its bare name) when a nickname is set, and nothing otherwise (the origin
+     names the repository by design). A file that still names either is refused (`forbidden
+     text`; the value is never echoed). `--forbid` matches anywhere, ignoring case: with a short
+     repository name (`app`, `api`), every lesson that contains that word is refused; then reword
+     the line in this project's file (a normal PR) or send it without a nickname.
+3. **Shape, secret, gate-text and forbidden-text scan: refuse what is not template-grade by
+   shape, not by merit.** For each lesson:
+   ```bash
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/kept/lesson-<k>.txt --gate-row <S>/kept/lesson-<k>.txt <FORBID>
+   ```
+   Exit 1 is a refusal of that lesson: drop it with its result line, `not promoted: scan refused
+   <class>` (a `gate <rule>` class names the Lesson gate's rule), and print its
+   `REFUSED <file>: <class>` lines (a hostname, URL or IP
+   address, an account or org id or cloud ARN, a connection string, an email address, a
+   secret-looking token, a private path, an `owner/repo#n` issue reference, a public side effect
+   such as `Fixes #3` or an `@mention`, the skip marker, `gitleaks: <rule id>`, `forbidden
+   text`, or a `gate` rule; the script never echoes a secret in full, and neither do you). Exit 1
+   with `scan: gitleaks failed on <file>: <reason>` drops it too: an installed gitleaks that
+   crashed or timed out on this text is not a pass. Exit 2 stops the run. Then read each line
+   yourself for what a pattern cannot see (the known passes above): user or learner data, a
+   private resource named without a URL or inside a public one, a phone or card number, a name;
+   drop it the same way. A project file path is fine (it becomes provenance when no nickname is set).
+   **The gate's text rules, for authors.** `--gate-row` runs dev-brain's Lesson gate's own row
+   rules (`scripts/lesson_gate.py`, rules R1, R2 and R10) on the line as it will sit in its
+   cell: one line, printable ASCII and `§` only (no em dash, no arrow), no `<!--` or `-->`, and
+   outside code spans no backslash (except `\|`), no `<` before a letter, `/`, `!` or `?` (a tag
+   or autolink), no character reference, no link, image, reference or footnote syntax, and no
+   `$`; inside a code span all of these are allowed, but a URL in a code span needs a space
+   between it and each backtick. A whole row holds at most 1,500 characters; step 9 checks the
+   whole rows before the question. Lines are never paraphrased: a line that breaks one of these
+   is fixed in this project's own file by a normal PR, then sent again.
 4. **Throwaway clone of `staging`, inside this checkout's top level.** A session in this repo
    never writes into another repo's working copy, so the clone is new and is deleted in step 11.
    It lives under this checkout's top level because step 9 must run `gh pr create` with the
@@ -221,7 +235,7 @@ confirmation`.
    `<S>/kept/origin-<k>.txt`. Every cell of every row is checked BEFORE anything is appended, so
    a bad one is dropped alone and the clone never holds a half-appended set:
    ```bash
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/kept/*.txt --gate-row <S>/kept/*.txt
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/kept/*.txt --gate-row <S>/kept/*.txt <FORBID>
    ```
    A refusal drops the lesson whose file it names (all its files, as above) and the call runs
    again over the rest. Then choose the branch name: `lesson/<source slug>-<date>-<slug>`, where
@@ -276,7 +290,7 @@ confirmation`.
 
    <the lesson line>
 
-   Source: <origin 1>. Promoted by /dev-brain:promote-lesson.
+   Source: <origin k>. Promoted by /dev-brain:promote-lesson.
    ```
    and for several (the lines are the rows themselves; the gate caps a commit message at 2,000
    characters):
@@ -347,8 +361,10 @@ confirmation`.
    git -C <D> diff --cached -U0 --no-color > <S>/row.diff && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py added-lines --diff-file <S>/row.diff --path skills/lessons/LESSONS.md --file <D>/skills/lessons/LESSONS.md --expect <number of kept lessons> --write-rows <S>/rows
    python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py same-text --pair <S>/kept/lesson-<k>.txt <S>/rows/row-<id k>.txt
    ```
-   (`same-text` takes one `--pair` per kept lesson in one call; exit 1 stops the run: the staged
-   row is not the lesson line.) Then one call over every file that leaves (shape on each,
+   `added-lines` also runs the Lesson gate's row rules on each WHOLE staged row (the 1,500
+   character cap counts every cell): exit 1 prints `REFUSED <id>: gate ...`, writes no row file,
+   and drops the lesson of that id (as below). (`same-text` takes one `--pair` per kept lesson in
+   one call; exit 1 stops the run: the staged row is not the lesson line.) Then one call over every file that leaves (shape on each,
    gitleaks on each when it is installed, the gate's row rules on each row and its message rules
    on the commit message and the title), which on a pass writes the manifest that binds the
    user's yes to exactly these bytes. The branch name is written from git itself, so the name
@@ -362,16 +378,17 @@ confirmation`.
    result line (`draft check not proposed: scan refused <file>: <class>`), rewrite
    `<S>/body.md`'s `## Draft check` to `None: the draft was refused by the scan`, and run the
    call again without the draft files; the lessons go on.
-   A refusal of a lesson's own file drops that lesson: move its files, then
-   `<CHECK> && git -C <D> restore --staged --worktree skills/lessons/LESSONS.md` and go back to
-   the append of step 6 for the rest. Any other refusal stops the run: report `not promoted:
-   scan refused <file>: <class>` and clean up. The two `--forbid` options are given only when the
-   `origin-<k>.json` files have a `nickname`: they are this repository's `owner/name` and its
-   bare name (from step 3), and a file that still names either is refused (`forbidden text`; the
-   value is never echoed). `--forbid` matches anywhere, ignoring case: with a short repository
-   name (`app`, `api`), every lesson that contains that word is refused; then reword the line in
-   this project's file (a normal PR) or send it without a nickname. Without a nickname, leave
-   them out: the origin names the repository by design.
+   A refusal of a lesson's own file drops that lesson, and so does a refusal of `<S>/body.md`,
+   `<S>/commit.txt` or `<S>/row.diff` for a class that one lesson's own file also shows (that
+   text came from that lesson): move its files, then
+   `<CHECK> && git -C <D> restore --staged --worktree skills/lessons/LESSONS.md`, go back to the
+   append of step 6 for the rest, and rewrite everything of steps 7 and 8 from the remaining
+   lessons (the draft headers' ids, the commit message, the body, the title, and the branch
+   name's `-and-<m>-more` count, renaming the branch with `git -C <D> branch -m <new name>` and
+   the same `-2` to `-9` rule) before this scan and the question. Any other refusal stops the
+   run: report `not promoted: scan refused <file>: <class>` and clean up. The two `--forbid`
+   options are `<FORBID>` of step 2 (given only when a nickname is set; most hits were already
+   dropped lesson by lesson in steps 3 and 6).
    **Publish confirmation (every form): nothing is committed, pushed or opened before the user says yes, once, to this whole list.**
    The lesson PR is public the moment it opens, and `shape` is a pattern filter, not a
    guarantee, so a person reads what leaves first. Only after the scan call exited 0, show the
@@ -381,7 +398,7 @@ confirmation`.
    (`<S>/kept/lesson-<k>.txt`) and its staged row's lesson cell (`<S>/rows/row-<id k>.txt`; `same-text`
    proved they are the same text), its origin string (`<S>/kept/origin-<k>.txt`) and its
    preventing rule (`<S>/kept/prevents-<k>.txt`); when no nickname is set, the `note` line of
-   `<S>/kept/origin-1.json` (the origin names this repository, and how to set a nickname); the commit
+   any kept `<S>/kept/origin-<k>.json` (the origin names this repository, and how to set a nickname); the commit
    message (`<S>/commit.txt`); the whole PR body (`<S>/body.md`); when step 7 wrote a draft, the
    separate draft PR (target `<owner>/<repo>`, base `main`, the maintainer's review, never
    auto-merged): its branch, `<S>/check-title.txt`, `<S>/check-commit.txt`,
@@ -418,13 +435,15 @@ confirmation`.
    ```
    A non-zero `rc` stops the run before the push: print the gate's `Lesson gate: REFUSED ...` and
    `REFUSED: ...` lines (or its exit-2 message) and report `not promoted: the Lesson gate refused
-   (local run)`; clean up. This local run is advisory: dev-brain's own copy of the gate on its
+   (local run): <ids>`, naming the row ids (and their lessons' `path:line`) of its REFUSED lines,
+   so the user can leave those out and run the command again; nothing is asked again in this
+   run. Clean up. This local run is advisory: dev-brain's own copy of the gate on its
    `main` is the judge, and the pinned plugin's copy may be older, so a pass here can still be
    refused on the PR (it then stays open, unmerged, for the maintainer) and a refusal here may
    be fixed by a newer pin. Then push, once the committed change is proved to be exactly the
    staged diff the scan read:
    ```bash
-   <CHECK> && [ "$(git -C <D> rev-parse HEAD)" = "<head sha>" ] && git -C <D> diff -U0 --no-color HEAD~1 HEAD > <S>/commit.diff && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same <S>/row.diff <S>/commit.diff && git -C <D> push -u origin HEAD
+   <CHECK> && [ "$(git -C <D> branch --show-current)" = "$(cat <S>/branch.txt)" ] && [ "$(git -C <D> rev-parse HEAD)" = "<head sha>" ] && git -C <D> diff -U0 --no-color HEAD~1 HEAD > <S>/commit.diff && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same <S>/row.diff <S>/commit.diff && git -C <D> push -u origin HEAD
    ```
    The push never forces: a branch that appeared on dev-brain since step 6 makes it fail, and the
    run stops there ("the branch name was taken; run the command again").
@@ -434,7 +453,7 @@ confirmation`.
    [ "$(git rev-parse --show-toplevel)" = "<D>" ] && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json && <CHECK> && gh pr create --repo <owner>/<repo> --head <branch> --base staging --title "$(cat <S>/title.txt)" --body-file <S>/body.md
    ```
    (the first test fails, and nothing is created, if the `cd` did not hold and the shell is back
-   in this checkout). `--repo` is the literal slug from step 3 and `--head` the literal branch:
+   in this checkout). `--repo` is the literal slug from step 2 and `--head` the literal branch:
    without them, when the committed marketplace repository is a fork, gh opens the PR on its
    PARENT, a repository none of these checks verified and whose PRs step 5 never listed. The
    title is the scanned and shown `<S>/title.txt`, and carries no lesson text (step 1). It prints
@@ -446,8 +465,11 @@ confirmation`.
    this PR or any other, in any form: no `gh pr merge`, no GraphQL mutation, no API call. The PR
    merges into `staging` by itself once dev-brain's checks pass only if auto-merge is on for it;
    step 10 hands the user the one line that turns it on, for the user to type.
-   **The draft PR, when step 7 wrote one** (still inside the clone, after the lesson PR): cut the
-   draft branch from dev-brain's `main` and copy each draft unchanged:
+   **The draft PR, when step 7 wrote one** (still inside the clone, and only when the lesson PR
+   opened: without it the draft PR is not attempted, and the report says so). Its branch name
+   follows step 6's rule: `git -C <D> ls-remote --heads origin refs/heads/lesson-check/<...>`
+   must print nothing, else take the `-2` to `-9` suffix, never reuse or force. Cut the draft
+   branch from dev-brain's `main` and copy each draft unchanged:
    ```bash
    <CHECK> && git -C <D> switch -q -c lesson-check/<source slug>-<date>-<slug> origin/main
    python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json && cp <S>/drafts/* <D>/checks/drafts/
@@ -481,6 +503,9 @@ confirmation`.
 
     with the note: "if the PR page already shows auto-merge enabled (a later dev-brain release
     may turn it on by itself), do nothing; without auto-merge the PR waits for a manual merge".
+    Turning auto-merge on is safe here although lesson C1 says not to merge that way: C1 is about
+    branches without required checks, and dev-brain's `staging` is protected with the required
+    Lesson gate, which decides whether this PR merges.
     The automatic form records the same result line and this hint. Also tell the user: the
     maintainer reviews the lessons in a batch before a release into `main`; the consumer keeps its own lines until that release and its own pin bump in
     `.claude/settings.json` (a PR in this repo, like any dependency bump); record the PR link in
@@ -499,8 +524,9 @@ confirmation`.
 
 ## Sweep (`--sweep`)
 
-Reads; writes nothing in either repository. With `<S>` from step 1's `mktemp -d` and
-`<owner>/<repo>` from step 3:
+Reads; writes nothing in either repository. With `<S>` made as step 1 makes it (`mktemp -d`,
+then `mkdir <S>/kept <S>/dropped`, so step 11's cleanup recognises it) and `<owner>/<repo>` from
+step 2:
 ```bash
 gh api "repos/<owner>/<repo>/contents/skills/lessons/LESSONS.md?ref=staging" -H 'Accept: application/vnd.github.raw' > <S>/LESSONS.md; echo "rc=$?"
 gh pr list --repo <owner>/<repo> --state open --search 'docs(lessons) in:title' --limit 100 --json number,title,headRefName,isCrossRepository,body > <S>/prs.json; echo "rc=$?"
