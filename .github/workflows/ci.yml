@@ -2,7 +2,8 @@ name: CI
 
 # The plugin's own gates (required on main, except zizmor until the user adds it to the
 # branch protection): the hook self-tests, the Python
-# tools' and release scripts' tests plus plan_lint on the fixture consumer, the sync-brain, new-app and
+# tools' and release scripts' tests plus plan_lint on the fixture consumer and, on a PR into main,
+# the lesson batch check, the sync-brain, new-app and
 # template CI-script self-tests, the command pins, the generalisation
 # contract, shellcheck, zizmor on the workflows and the manifest checks. No secret and no token: every
 # job reads only its own checkout (the Python tools job also downloads the
@@ -40,6 +41,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # 2: on a pull_request run the checkout is the PR's merge commit, and the
+          # lesson batch check below reads its first parent (main) as the base.
+          fetch-depth: 2
           persist-credentials: false
       # The real-scanner case of lessons_check.py `scan` (RealGitleaksTests) runs only with
       # gitleaks on PATH; without it the test skips. The pin is the consumers' Secrets Scan one
@@ -83,6 +87,57 @@ jobs:
           [ "$RC" -eq 0 ] || { echo "::error::plan_lint on the fixture consumer exited $RC"; exit 1; }
           # The summary line is column-aligned ("  TOTAL   ...   0"); any other count fails.
           grep -qE '^[[:space:]]*TOTAL[[:space:]]+0$' <<< "$OUT" || { echo "::error::plan_lint on the fixture consumer is not TOTAL 0"; exit 1; }
+      # The lesson batch check on a PR into main (scripts/lesson_batch.py, rules in its
+      # docstring): the whole change to skills/lessons/LESSONS.md between main and the PR's
+      # merge commit (what main becomes), so rows that landed on staging one PR at a time are
+      # judged together before a release. The base is the merge commit's first parent, the
+      # main commit GitHub merged the PR onto; every SHA reaches the shell through env: or
+      # git, never through an expression in run: text. On pull_request the script comes from
+      # the PR's own tree, so a PR can change its own judge: accepted, because a human reviews
+      # every PR into main (this check catches mistakes and stale verdicts; the review is the
+      # control). The inserted rows then go through the gitleaks pinned above, which must run
+      # and find nothing, and the summary goes to the job summary for the review. Push events
+      # and PRs into other branches skip this step.
+      - name: Lesson batch check and summary (PRs into main)
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          HEAD_SHA: ${{ github.sha }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          for v in HEAD_SHA EVENT_BASE_SHA; do
+            [[ "${!v}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$v is not 40 hex characters."; exit 1; }
+          done
+          G=(git -c core.fsmonitor=false -c protocol.file.allow=never)
+          [ "$("${G[@]}" rev-parse --verify 'HEAD^{commit}')" = "$HEAD_SHA" ] \
+            || { echo "::error::The checkout is not the event's merge commit."; exit 1; }
+          BASE_SHA=$("${G[@]}" rev-parse --verify 'HEAD^1^{commit}')
+          echo "base $BASE_SHA (the event names main at $EVENT_BASE_SHA); head $HEAD_SHA"
+          D="$RUNNER_TEMP/batch"
+          mkdir -p "$D"
+          rc=0
+          python3 -I scripts/lesson_batch.py --repo . --base "$BASE_SHA" --head "$HEAD_SHA" --check \
+            --scan-dir "$D/scan" > "$D/check.out" 2>&1 || rc=$?
+          # The script prints row text only through its sanitiser (no workflow command).
+          cat "$D/check.out"
+          if [ "$rc" -ne 0 ]; then
+            { echo "## Lesson batch"; echo; echo '```'; cat "$D/check.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::The lesson batch check refused this change (exit $rc); see the lines above."
+            exit 1
+          fi
+          shopt -s nullglob
+          FILES=("$D"/scan/*.txt)
+          if [ "${#FILES[@]}" -gt 0 ]; then
+            rc=0
+            OUT=$(python3 -I scripts/lessons_check.py scan --text-file "${FILES[@]}" --gitleaks "$RUNNER_TEMP/gitleaks-bin/gitleaks") || rc=$?
+            printf '%s\n' "$OUT"
+            LAST=${OUT##*$'\n'}
+            if [ "$rc" -ne 0 ] || [ "$LAST" != "shape: OK; gitleaks: clean" ]; then
+              echo "::error::The secret scan of the inserted rows did not pass clean with gitleaks (exit $rc)."
+              exit 1
+            fi
+          fi
+          python3 -I scripts/lesson_batch.py --repo . --base "$BASE_SHA" --head "$HEAD_SHA" --summary >> "$GITHUB_STEP_SUMMARY"
 
   scripts-and-template:
     name: sync-brain, template scripts, command pins, contract

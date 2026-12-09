@@ -41,6 +41,25 @@ following release.
   workflows only; a job name built from an expression, or a workflow on a PR branch, is not
   caught by it. In the live experiment (2026-12-09) a PR's own same-named passing job left
   the PR blocked while the real gate's run failed or was cancelled.
+- **The lesson batch check and the batch summary.** `scripts/lesson_batch.py` judges the whole
+  change to `skills/lessons/LESSONS.md` between `main` and a PR into it (rules in its
+  docstring), so rows that landed on `staging` one PR at a time, each against the staging tip
+  of its moment, are judged together before a release. `--check` passes a change that only
+  inserts rows: every released row stays byte for byte and in order, no prose line changes,
+  each new row passes the gate's per-row rules, no two rows share an id, new ids rise above
+  `main`'s (a gap left by a retracted candidate passes with a note), no new row duplicates a
+  released row or another new row, the shape check is clean, and a batch holds at most 100
+  rows. A change that leaves the file alone passes ("no lesson rows in this change").
+  `--summary` writes the review body: totals by section, the rows that need your eyes with
+  their reasons (a security section, `doctrine` as the only prevention, a lesson that says
+  run, skip, disable, allow, ignore, bypass, delete, force or override, a near match to
+  another row, an origin with no released row yet), the low-risk rest collapsed, counts per
+  origin, and every row in full beside its nearest released row; row text is shown only in
+  code spans and blocks it cannot close. `ci.yml`'s "Python tools" job runs both on every PR
+  into `main`, scans the new rows with the pinned gitleaks, and writes the summary to the job
+  summary; a refusal fails the job. The check runs the PR's own copy of the script, so the
+  human review stays the control. It also refuses an in-place rewrite of a released row or an
+  edit of the file's prose, on any PR into `main`.
 
 ## v0.1.9
 

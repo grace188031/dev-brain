@@ -23,9 +23,14 @@ name: Lesson gate
 #   workflows only (any other file here or in template/ that mentions
 #   "lesson gate" fails it); a job name built from an expression, or a
 #   workflow on a PR branch, is not caught by it.
-# - What protects `main` and the apps is the batch check and the human batch
-#   review before a release from staging to main; neither depends on check
-#   names. Apps pin release commits on main only.
+# - What protects `main` and the apps is the batch check
+#   (scripts/lesson_batch.py, a step of ci.yml's "Python tools" job on every PR
+#   into main: the whole LESSONS.md change judged at once, so a duplicate or a
+#   clashing id that two parallel verdicts let onto staging is caught) and the
+#   human batch review of its summary before a release from staging to main.
+#   The check runs the PR's own copy of the script, so the human review is the
+#   control and the check a guard against mistakes and stale verdicts.
+#   Apps pin release commits on main only.
 # - staging is public: a row that lands there is published, and removing it
 #   later (rule RETRACT) does not unpublish git history.
 # - GitHub's default policy may block pull_request_target in public

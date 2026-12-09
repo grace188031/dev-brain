@@ -312,7 +312,7 @@ report "$H" "check 9 reads the arch-docs starters" "check 9 found no arch-docs s
 # `continue-on-error`, a second job, `|| true`), a digest cannot. The checks after it say
 # what the file must keep, and why.
 LG=.github/workflows/lesson-gate.yml
-LG_SHA256=0ac3b290094c738868df972ae9fc53806cb18da23a42b5803b0eea4d6e2e513f
+LG_SHA256=eb2da517ddd42a3091d1b1025318059603617fd5ccb35e96842c0cb9fe9aa193
 if [ ! -f "$LG" ]; then
   bad "the Lesson gate workflow exists" "missing: $LG"
 else
@@ -429,6 +429,33 @@ for f in .github/workflows/* template/.github/workflows/*; do
   [ -z "$h" ] || H="$H$f: $h"$'\n'
 done
 report "$H" "no workflow but lesson-gate.yml mentions 'lesson gate'" "a workflow other than lesson-gate.yml mentions 'lesson gate' (the required check is matched by name)"
+
+# 11c. The batch check runs on every PR into main, inside ci.yml's "Python tools" job (a
+# required check: its name must not change), and a refusal fails that job. Read from the
+# job's own lines: a step elsewhere, an `if:` that never matches, a continue-on-error or a
+# refusal that does not exit non-zero would let a stale staging verdict reach main.
+CI=.github/workflows/ci.yml
+JOB=$(awk '/^  python-tools:$/ { j = 1; print; next } j && /^  [^[:space:]#]/ { j = 0 } j' "$CI")
+H=""
+[ -n "$JOB" ] || H="${H}ci.yml has no python-tools job"$'\n'
+grep -qxF '    name: Python tools' <<< "$JOB" || H="${H}the python-tools job is not named exactly 'Python tools'"$'\n'
+# The batch step: from its `- name:` to the next step.
+STEP=$(awk '/^      - name: Lesson batch check/ { s = 1; print; next } s && /^      - / { s = 0 } s' <<< "$JOB")
+[ -n "$STEP" ] || H="${H}no 'Lesson batch check' step in the Python tools job"$'\n'
+grep -qxF "        if: github.event_name == 'pull_request' && github.base_ref == 'main'" <<< "$STEP" \
+  || H="${H}the step's if: is not exactly pull_request events into main"$'\n'
+# shellcheck disable=SC2016  # literal workflow text
+grep -qF 'python3 -I scripts/lesson_batch.py --repo . --base "$BASE_SHA" --head "$HEAD_SHA" --check' <<< "$STEP" \
+  || H="${H}the step does not run lesson_batch.py --check on the base and head SHAs"$'\n'
+# shellcheck disable=SC2016  # literal workflow text
+grep -qF 'if [ "$rc" -ne 0 ]; then' <<< "$STEP" && grep -qF 'The lesson batch check refused this change' <<< "$STEP" \
+  && grep -qxE '            exit 1' <<< "$STEP" || H="${H}a refusal does not end the step with exit 1"$'\n'
+grep -qF '"shape: OK; gitleaks: clean"' <<< "$STEP" || H="${H}the inserted rows' gitleaks scan is not required clean"$'\n'
+# shellcheck disable=SC2016  # literal workflow text
+grep -qF -- '--summary >> "$GITHUB_STEP_SUMMARY"' <<<"$STEP" || H="${H}the summary is not written to the job summary"$'\n'
+h=$(grep -nE 'continue-on-error|\|\|[[:space:]]*true' <<< "$JOB" || true); [ -z "$h" ] || H="${H}the job can pass a failed step: $h"$'\n'
+grep -qxF '          fetch-depth: 2' <<< "$JOB" || H="${H}the checkout does not fetch the merge commit's parents (fetch-depth: 2)"$'\n'
+report "$H" "ci.yml: the Python tools job runs lesson_batch.py --check on PRs into main, and a refusal fails it" "ci.yml: the lesson batch check step"
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
