@@ -306,5 +306,94 @@ report "$H" "template keep-block defaults are app-neutral (no origin library, mo
 H=""; [ -n "$COPIED_STARTERS" ] || H="no skills/arch-docs/*_TEMPLATE.md found"
 report "$H" "check 9 reads the arch-docs starters" "check 9 found no arch-docs starter to read"
 
+# 11. the Lesson gate (.github/workflows/lesson-gate.yml): its trust boundary, pinned. A PR into
+# staging must never change or run the code that judges it (the workflow's header comment).
+# The whole file is pinned by its sha256: a semantic pin can be dodged (an `if: false`, a
+# `continue-on-error`, a second job, `|| true`), a digest cannot. The checks after it say
+# what the file must keep, and why.
+LG=.github/workflows/lesson-gate.yml
+LG_SHA256=d921bf608653ca4be092531f4099c15a4d567c7f12c7dc4a9c16cf98f5f8d06e
+if [ ! -f "$LG" ]; then
+  bad "the Lesson gate workflow exists" "missing: $LG"
+else
+  if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$LG"); else got=$(shasum -a 256 "$LG"); fi
+  got=${got%% *}
+  H=""
+  [ "$got" = "$LG_SHA256" ] || H="$LG has sha256 $got; the pin is $LG_SHA256.
+Any edit to the Lesson gate workflow must change this pin in the same PR, where a reviewer
+sees the workflow diff and the new digest together. Recompute with
+  sha256sum $LG   (macOS: shasum -a 256 $LG)
+and set LG_SHA256 in scripts/ci/tests/test-literals.sh section 11."
+  report "$H" "lesson-gate.yml: the whole file matches its sha256 pin" "lesson-gate.yml: the file differs from its sha256 pin"
+  # The direct children of the top-level `on:` block (or its inline value).
+  TRIG=$(awk '/^on:/ { v = $0; sub(/^on:[[:space:]]*/, "", v); if (v != "") print "inline:" v; inb = 1; next }
+              inb && /^[^[:space:]#]/ { inb = 0 }
+              inb && /^  [A-Za-z_]+:/ { k = $1; sub(/:.*/, "", k); print k }' "$LG")
+  H=""; [ "$TRIG" = "pull_request_target" ] || H="triggers: $(printf '%s' "$TRIG" | tr '\n' ' ')"
+  report "$H" "lesson-gate.yml: the only trigger is pull_request_target (pull_request would run the PR's own copy of the judge)" "lesson-gate.yml: a trigger other than pull_request_target"
+  H=""; grep -qE '^    branches: \[staging\]$' "$LG" || H="no 'branches: [staging]' under the trigger"
+  report "$H" "lesson-gate.yml: runs for PRs into staging only" "lesson-gate.yml: branch filter"
+  H=$(grep -nE '^[[:space:]]*(ref|repository):' "$LG" || true)
+  report "$H" "lesson-gate.yml: no ref: or repository: anywhere (checkout takes the event's default, main's code)" "lesson-gate.yml: a ref:/repository: override (could check out the PR head)"
+  H=""
+  CO_PIN=$(grep -m1 -oE 'actions/checkout@[0-9a-f]{40} # v[0-9.]+' .github/workflows/ci.yml || true)
+  [ "$(grep -cE 'uses:' "$LG")" -eq 1 ] || H="${H}more or fewer than one uses: (only the checkout)"$'\n'
+  if [ -z "$CO_PIN" ]; then
+    H="${H}ci.yml has no 'actions/checkout@<sha> # v<version>' line to compare with (an empty pin matches anything)"$'\n'
+  else
+    grep -qF "uses: $CO_PIN" "$LG" || H="${H}the checkout is not ci.yml's pin ($CO_PIN)"$'\n'
+  fi
+  grep -qE '^          persist-credentials: false$' "$LG" || H="${H}no persist-credentials: false"$'\n'
+  grep -qF 'merge-base --is-ancestor HEAD refs/remotes/origin/main' "$LG" || H="${H}no ancestor-of-main check of the checked-out commit"$'\n'
+  report "$H" "lesson-gate.yml: one uses:, ci.yml's checkout pin, persist-credentials false, the checked-out commit verified as main's" "lesson-gate.yml: checkout"
+  H=""
+  grep -qxF 'permissions: {}' "$LG" || H="${H}workflow-level permissions is not {}"$'\n'
+  PERMS=$(awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+: / { print; next } p { p = 0 }' "$LG")
+  [ "$PERMS" = "$(printf '      contents: read\n      pull-requests: read')" ] || H="${H}job permissions are not exactly contents: read, pull-requests: read: $PERMS"$'\n'
+  h=$(grep -nE '(:[[:space:]]*write|write-all|read-all)([[:space:]]|$)' "$LG" || true); [ -z "$h" ] || H="$H$h"$'\n'
+  h=$(grep -nE 'secrets\.' "$LG" || true); [ -z "$h" ] || H="${H}a secret is used: $h"$'\n'
+  h=$(grep -nE '\$\{?GITHUB_(ENV|PATH)\b' "$LG" || true); [ -z "$h" ] || H="${H}an environment-file write (GITHUB_ENV/GITHUB_PATH): $h"$'\n'
+  report "$H" "lesson-gate.yml: permissions {} at the top, the job reads contents and pull requests only, no secret, no GITHUB_ENV/GITHUB_PATH write" "lesson-gate.yml: permissions, secrets or an environment-file write"
+  # The run: blocks' text (a `run: |` body up to the first less-indented line, or an inline run:).
+  RUNS=$(awk '
+    r && /^[[:space:]]*$/ { print; next }
+    r { match($0, /^ */); if (RLENGTH > ind) { print; next } r = 0 }
+    /^[[:space:]]*(- )?run:/ { v = $0; sub(/^[[:space:]]*(- )?run:[[:space:]]*/, "", v)
+      if (v ~ /^[|>]/) { match($0, /^ */); ind = RLENGTH; r = 1 } else print v }' "$LG")
+  H=""
+  [ -n "$RUNS" ] || H="no run: block found (the pin reads nothing)"
+  # shellcheck disable=SC2016  # the literal `${{` is the pattern
+  h=$(grep -nF '${{' <<< "$RUNS" || true); [ -z "$h" ] || H="$H$h"
+  report "$H" "lesson-gate.yml: no \${{ }} expression inside any run: block (every event value arrives through env:)" "lesson-gate.yml: an expression interpolated into run: text"
+  # The PR is judged from git objects bound to the event's head SHA, never checked out.
+  H=""
+  h=$(grep -nE '\b(checkout|switch|worktree|archive)\b' <<< "$RUNS" || true); [ -z "$h" ] || H="${H}a checkout/switch/worktree/archive in a run: block: $h"$'\n'
+  h=$(grep -nE '/(contents|compare)/|/pulls/[^/[:space:]]+/files' "$LG" || true); [ -z "$h" ] || H="${H}a REST contents/compare/files read: $h"$'\n'
+  [ "$(grep -cF 'fetch --no-tags --no-recurse-submodules' "$LG")" -eq 2 ] || H="${H}not two fetches with --no-tags --no-recurse-submodules (main; staging and the PR head)"$'\n'
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qF '"+refs/heads/staging:refs/remotes/origin/staging" "+refs/pull/$PR_NUMBER/head:refs/gate/head"' "$LG" || H="${H}staging and the PR head are not fetched into refs/remotes/origin/staging and refs/gate/head"$'\n'
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qF 'if [ "$GOT" != "$HEAD_SHA" ]; then' "$LG" || H="${H}no check that the fetched head is the event's head SHA"$'\n'
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qF -- '--repo . --head "$HEAD_SHA" --staging "$STAGING" --main "$MAIN"' "$LG" || H="${H}the judge is not given the event's head SHA and rev-parsed staging and main"$'\n'
+  report "$H" "lesson-gate.yml: the PR is fetched as objects (no tags, no submodules), bound to the event's head SHA, never checked out; no REST contents/compare/files read" "lesson-gate.yml: how the PR is read"
+  H=""
+  [ "$(grep -cE '^    name: ' "$LG")" -eq 1 ] && grep -qxF '    name: Lesson gate' "$LG" || H="the one job is not named exactly 'Lesson gate': $(grep -nE '^    name: ' "$LG")"
+  grep -qE '^    timeout-minutes: 5$' "$LG" || H="${H} no timeout-minutes: 5"
+  report "$H" "lesson-gate.yml: one job, named exactly 'Lesson gate' (the required check), timeout 5 minutes" "lesson-gate.yml: job name or timeout"
+  H=""
+  for k in GITLEAKS_VERSION GITLEAKS_SHA256; do
+    want=$(grep -m1 -E "^          $k: [^[:space:]]+$" .github/workflows/ci.yml || true)
+    if [ -z "$want" ]; then
+      H="${H}ci.yml has no '$k: <value>' line to compare with (an empty line matches anything)"$'\n'
+    else
+      grep -qxF -- "$want" "$LG" || H="$H$k differs from ci.yml"$'\n'
+    fi
+  done
+  grep -qF 'python3 -I scripts/lesson_gate.py' "$LG" || H="${H}the gate is not run as python3 -I scripts/lesson_gate.py"$'\n'
+  grep -qF '"shape: OK; gitleaks: clean"' "$LG" || H="${H}gitleaks is not required clean (shape-only would pass)"$'\n'
+  report "$H" "lesson-gate.yml: gitleaks pinned as in ci.yml and required clean; the gate runs isolated from main's tree" "lesson-gate.yml: gitleaks or gate invocation"
+fi
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -1,0 +1,214 @@
+name: Lesson gate
+
+# The Lesson gate: a lesson PR into `staging` is meant to merge automatically
+# (GitHub auto-merge) when the job below, the required status check "Lesson
+# gate", passes. The rules are the docstring of scripts/lesson_gate.py. This is
+# the first step of the staging lesson loop; its decision record is written as
+# Accepted when the loop ships. scripts/ci/tests/test-literals.sh section 11
+# pins this whole file by its sha256 and explains each property below.
+#
+# What the gate does and does not protect (the threat model, honestly):
+# - The judge's code always comes from main. pull_request_target runs the
+#   workflow file of the default branch and checks out main by default (no
+#   ref: override; the checked-out commit is verified to be on main), so the
+#   PR's own copy of this file or of the script never runs. pull_request would
+#   run the PR's merge commit's workflow, so the PR could rewrite its judge.
+# - The required check is matched by NAME on GitHub. A pull request from
+#   someone with write access could add its own workflow with a job of the same
+#   name. Whether GitHub lets that satisfy the required check is part of the
+#   live experiment; until it is proven otherwise, the gate is a control
+#   against mistakes and against people without write access, NOT against a
+#   malicious writer.
+# - What protects `main` and the apps is the batch check and the human batch
+#   review before a release from staging to main; neither depends on check
+#   names. Apps pin release commits on main only.
+# - staging is public: a row that lands there is published, and removing it
+#   later (rule RETRACT) does not unpublish git history.
+# - GitHub's default policy may block pull_request_target in public
+#   repositories (documented as enforced from 2026-12-02 unless an Actions
+#   event policy allows it). The live experiment establishes whether this run
+#   starts at all; a gate that never runs blocks every merge into staging
+#   (fail closed), it never lets one through.
+#
+# Branch protection the gate assumes on `staging`: a pull request required,
+# zero approvals, the required check "Lesson gate", force pushes and deletions
+# blocked, administrators included. "Require branches to be up to date" is NOT
+# needed: the script requires the PR to be exactly one commit whose parent is
+# the staging tip it fetched. If staging moves after a pass, GitHub's merge
+# applies only that one commit's change, and two rows appended at the same
+# table end conflict, which blocks the merge instead of mixing them.
+#
+# How:
+# - Nothing from the PR is checked out or executed. The PR head
+#   (refs/pull/<n>/head) and staging are fetched as git OBJECTS into private
+#   refs by full ref name (no tags, no submodules) and read only by main's
+#   script through git plumbing; the fetched head must equal the event's head
+#   SHA (else the PR moved, and the newer commit has its own run).
+# - The token is read-only (contents, pull requests) and no secret is used, so
+#   even a flaw in the judge cannot write anything (ADR 0002: no stored
+#   credential, no bot). The one API read is the list of open PRs into staging.
+# - Every event value reaches a shell through env:, never through ${{ }} inside
+#   run: text (a branch name or title could otherwise become shell code).
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] the judge must be main's code: no PR code is checked out or run, the token is read-only, no secret is used, the PR is fetched as git objects only
+    branches: [staging]
+    # edited: the base branch can be changed after opening; re-judge then.
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: lesson-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  lesson-gate:
+    name: Lesson gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      # For the trust-boundary experiment: which workflow file and which commit
+      # this run uses. Expected: event pull_request_target, GITHUB_REF and
+      # GITHUB_SHA on main, workflow_sha main's commit.
+      - name: Event facts
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -uo pipefail
+          # printf %q: an odd value is shown quoted, never as a workflow command.
+          for v in EVENT_NAME GITHUB_REF GITHUB_SHA WORKFLOW_SHA WORKFLOW_REF BASE_REF BASE_SHA HEAD_SHA HEAD_REPO PR_NUMBER; do
+            printf '%s=%q\n' "$v" "${!v}"
+          done
+
+      - name: Checkout main's code (never the PR's)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No ref override: this event's default is the default branch. Full
+          # history so the ancestor check below can see main's past commits.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Whatever GitHub's default is, the judge must be main's code: the
+      # checked-out commit must be main's tip or one of its ancestors (main
+      # fetched fresh here; a public repository, so no credential).
+      - name: Verify the checked-out commit is on main
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          [ "$BASE_REF" = staging ] || { echo "::error::This gate judges PRs into staging only."; exit 1; }
+          G=(git -c core.fsmonitor=false -c protocol.file.allow=never)
+          "${G[@]}" fetch --no-tags --no-recurse-submodules --quiet origin +refs/heads/main:refs/remotes/origin/main
+          HEAD_NOW=$("${G[@]}" rev-parse --verify 'HEAD^{commit}')
+          echo "checked out: $HEAD_NOW; main: $("${G[@]}" rev-parse --verify 'refs/remotes/origin/main^{commit}')"
+          if ! "${G[@]}" merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::The checked-out commit $HEAD_NOW is not on main: refusing to judge with code that is not main's."
+            exit 1
+          fi
+
+      # The PR as git OBJECTS, never checked out or executed: staging's tip and
+      # the PR head (refs/pull/<n>/head, which the base repository holds for a
+      # fork too) into private refs, by full ref name (a tag named main or
+      # staging can confuse nothing). The fetched head must be the event's head
+      # SHA; when the PR moved, the newer commit has its own run.
+      # The open PRs into staging are the only API read (data; any failure
+      # fails the job: set -e, no `|| true`).
+      - name: Fetch the PR head and staging as objects, and the open PRs (data only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The head sha is not 40 hex characters."; exit 1; }
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::The PR number is not a number."; exit 1; }
+          G=(git -c core.fsmonitor=false -c protocol.file.allow=never)
+          "${G[@]}" fetch --no-tags --no-recurse-submodules --quiet origin \
+            "+refs/heads/staging:refs/remotes/origin/staging" "+refs/pull/$PR_NUMBER/head:refs/gate/head"
+          GOT=$("${G[@]}" rev-parse --verify 'refs/gate/head^{commit}')
+          if [ "$GOT" != "$HEAD_SHA" ]; then
+            echo "::error::The PR moved (fetched $GOT, the event names $HEAD_SHA); a newer run judges it."
+            exit 1
+          fi
+          D="$RUNNER_TEMP/gate"
+          mkdir -p "$D"
+          # Every open PR into staging, every page; the script keeps only the
+          # same-repository lesson/... ones before it counts anything.
+          gh api --paginate --slurp "repos/$REPO/pulls?state=open&base=staging&per_page=100" > "$D/prs.json"
+          echo "open PRs into staging: $(jq '[.[][]] | length' "$D/prs.json")"
+
+      # gitleaks is REQUIRED here (a lesson that reaches staging is public): the
+      # same pin as ci.yml's Python tools job; the version and digest move
+      # together, and a failed download or digest check stops the job. Unlike
+      # ci.yml it is NOT added to the runner's PATH file (an environment-file write in a
+      # pull_request_target job, zizmor github-env): the scan step names the
+      # binary by its full path.
+      - name: Install gitleaks (pinned, sha256-verified)
+        env:
+          GITLEAKS_VERSION: 8.24.3
+          GITLEAKS_SHA256: 9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c
+        run: |
+          set -euo pipefail
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks-bin"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" version
+
+      # The decision: main's scripts/lesson_gate.py over the fetched objects
+      # (-I: no PYTHON* variable, no user site, no current-directory import),
+      # given rev-parsed commit SHAs, never ref names.
+      - name: Judge
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The head sha is not 40 hex characters."; exit 1; }
+          G=(git -c core.fsmonitor=false -c protocol.file.allow=never)
+          STAGING=$("${G[@]}" rev-parse --verify 'refs/remotes/origin/staging^{commit}')
+          MAIN=$("${G[@]}" rev-parse --verify 'refs/remotes/origin/main^{commit}')
+          echo "head $HEAD_SHA; staging $STAGING; main $MAIN"
+          D="$RUNNER_TEMP/gate"
+          rc=0
+          python3 -I scripts/lesson_gate.py --repo . --head "$HEAD_SHA" --staging "$STAGING" --main "$MAIN" \
+            --open-prs-json "$D/prs.json" --pr-number "$PR_NUMBER" \
+            --rows-out "$D/rows.txt" > "$D/gate.out" 2>&1 || rc=$?
+          # The script prints PR text only through its sanitiser (no workflow command).
+          cat "$D/gate.out"
+          { echo "## Lesson gate"; echo; echo '```'; cat "$D/gate.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ "$rc" -eq 0 ] || { echo "::error::The Lesson gate refused this PR (exit $rc); see the lines above."; exit 1; }
+
+      # The inserted rows through lessons_check.py scan: shape again plus gitleaks,
+      # which must have run and found nothing ("shape only" is a failure here).
+      - name: Secret scan of the inserted rows (gitleaks required)
+        run: |
+          set -uo pipefail
+          D="$RUNNER_TEMP/gate"
+          if [ ! -s "$D/rows.txt" ]; then
+            grep -qxF 'Lesson gate: PASS (rule SYNC)' "$D/gate.out" || { echo "::error::No rows to scan, and the verdict was not SYNC."; exit 1; }
+            echo "Rule SYNC: no lesson rows to scan."
+            exit 0
+          fi
+          rc=0
+          OUT=$(python3 -I scripts/lessons_check.py scan --text-file "$D/rows.txt" --gitleaks "$RUNNER_TEMP/gitleaks-bin/gitleaks") || rc=$?
+          printf '%s\n' "$OUT"
+          LAST=${OUT##*$'\n'}
+          if [ "$rc" -ne 0 ] || [ "$LAST" != "shape: OK; gitleaks: clean" ]; then
+            echo "::error::The secret scan of the inserted rows did not pass clean with gitleaks (exit $rc)."
+            { echo; echo "Secret scan: FAILED (gitleaks required)"; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          { echo; echo "Secret scan: shape OK, gitleaks clean"; } >> "$GITHUB_STEP_SUMMARY"

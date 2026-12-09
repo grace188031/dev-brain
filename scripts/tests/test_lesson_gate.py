@@ -1,0 +1,736 @@
+"""Tests for scripts/lesson_gate.py: the Lesson gate's decision on a pull request
+into staging (the rules are the script's docstring).
+
+Run from the plugin root: python3 -m unittest discover -s scripts/tests
+
+Every case builds a throwaway git repository in a temporary directory (plumbing
+only: blobs, trees and commits written with hash-object, update-index and
+commit-tree, so modes, symlinks and gitlinks are exact), then runs the script as
+the workflow does (`python3 -I`) with the commit SHAs of main, staging and the
+PR head.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+PLUGIN = SCRIPTS.parent
+LESSONS = PLUGIN / "skills" / "lessons" / "LESSONS.md"
+TOOL = SCRIPTS / "lesson_gate.py"
+sys.path.insert(0, str(SCRIPTS))
+import lessons_check as lc  # noqa: E402
+
+LPATH = "skills/lessons/LESSONS.md"
+
+BASE = """# LESSONS
+
+Intro prose naming L10 and B14 to B18 as unused ids.
+
+## 1. Process
+
+| # | Lesson | Source | What prevents it now |
+|---|---|---|---|
+| P1 | Document before implementing: the story doc lands before any code. | origin bug-1 | `/dev-brain:start` |
+| P2 | Never pipe into `grep -q` under `set -o pipefail`: grep exits at the first match and the writer gets SIGPIPE. | origin bug-2 | `ci` skill |
+
+## 2. CI and release
+
+| # | Lesson | Source | What prevents it now |
+|---|---|---|---|
+| C1 | Two jobs can share a check name; classify every `workflow|name` row, never a name-unique set. | origin | `GUARD_EXPECTED_ROW` |
+
+## 7. Backend
+
+| # | Lesson | Source | What prevents it now |
+|---|---|---|---|
+| B12 | A background job that retries forever hides its failure; cap the retries and alert on the last one. | origin bug-12 | job runner config |
+| B13 | Idempotency keys belong to the request, not the handler: a retried webhook must not charge twice. | origin bug-13 | webhook handler test |
+
+## 8. LLM pipelines
+
+| # | Lesson | Source | What prevents it now |
+|---|---|---|---|
+| L9 | A broken model deployment can return a constant blob on every input. | origin bug-240 | post-deploy probe |
+
+## How a lesson gets here
+
+Prose.
+"""
+
+# New lessons, unrelated to every base row and to each other.
+NEW = [
+    "A scheduled workflow runs only from the default branch, so a cron edited on a feature branch never fires until it merges.",
+    "Browser caches keep an old service worker alive for a day; ship a kill switch before the first worker goes live.",
+    "Feature flags read at import time freeze for the life of the process; read them per request.",
+    "Time zones belong at the edges: store UTC, convert for display only, and test the hour a clock changes.",
+    "A migration that renames a column breaks the old release still serving traffic; add, backfill, switch, then drop.",
+]
+
+MSG = "docs(lessons): a new lesson\n\nOrigin: an example project, 2026-12-08.\n"
+
+GIT_ENV = {
+    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+    "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
+    "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
+    "GIT_AUTHOR_DATE": "2026-12-08T00:00:00Z", "GIT_COMMITTER_DATE": "2026-12-08T00:00:00Z",
+    "LC_ALL": "C",
+}
+
+
+def row(rid: str, lesson: str, origin: str = "origin project, 2026-12-08", prevents: str = "doctrine") -> str:
+    return f"| {rid} | {lesson} | {origin} | {prevents} |"
+
+
+def insert_after(text: str, anchor: str, *rows: str) -> str:
+    """text with rows inserted after the line that starts with anchor."""
+    lines = text.split("\n")
+    i = next(n for n, line in enumerate(lines) if line.startswith(anchor))
+    return "\n".join(lines[:i + 1] + list(rows) + lines[i + 1:])
+
+
+def drop_line(text: str, anchor: str) -> str:
+    """text without the line that starts with anchor."""
+    return "\n".join(line for line in text.split("\n") if not line.startswith(anchor))
+
+
+def pr_record(number: int, ref: str, body: str, same_repo: bool = True) -> dict:
+    """One pull request as `GET /repos/{owner}/{repo}/pulls` returns it (the fields the gate reads)."""
+    base = {"full_name": "owner/dev-brain"}
+    head_repo = base if same_repo else {"full_name": "someone/dev-brain"}
+    return {"number": number, "body": body, "head": {"ref": ref, "repo": head_repo}, "base": {"ref": "staging", "repo": base}}
+
+
+class Repo:
+    """A throwaway repository written with plumbing commands."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.mkdir(parents=True)
+        self.git("init", "-q", "-b", "trunk")
+
+    def git(self, *args: str, data: bytes | None = None) -> str:
+        r = subprocess.run(["git", "-C", str(self.path), *args], input=data, capture_output=True,
+                           env=GIT_ENV, timeout=30)
+        if r.returncode:
+            raise AssertionError(f"git {' '.join(args)}: {r.stderr.decode(errors='replace')}")
+        return r.stdout.decode().strip()
+
+    def commit(self, parents: list[str], changes: dict, msg: str | bytes = MSG) -> str:
+        """A commit with `parents` whose tree is the first parent's with `changes` applied:
+        path -> text/bytes (a 100644 file), (mode, text/bytes) (a blob of that mode),
+        ("160000", sha) (a gitlink), or None (removed)."""
+        index = self.path / ".git" / "test-index"
+        index.unlink(missing_ok=True)
+        if parents:
+            self._ix(index, "read-tree", parents[0])
+        else:
+            self._ix(index, "read-tree", "--empty")
+        for path, v in changes.items():
+            if v is None:
+                self._ix(index, "update-index", "--force-remove", path)
+                continue
+            mode, content = v if isinstance(v, tuple) else ("100644", v)
+            if mode == "160000":
+                oid = content
+            else:
+                raw = content.encode("utf-8") if isinstance(content, str) else content
+                oid = self.git("hash-object", "-w", "--stdin", data=raw)
+            self._ix(index, "update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
+        tree = self._ix(index, "write-tree")
+        pargs = [a for p in parents for a in ("-p", p)]
+        raw_msg = msg.encode("utf-8") if isinstance(msg, str) else msg
+        return self.git("commit-tree", tree, *pargs, data=raw_msg)
+
+    def _ix(self, index: Path, *args: str) -> str:
+        r = subprocess.run(["git", "-C", str(self.path), *args], capture_output=True,
+                           env={**GIT_ENV, "GIT_INDEX_FILE": str(index)}, timeout=30)
+        if r.returncode:
+            raise AssertionError(f"git {' '.join(args)}: {r.stderr.decode(errors='replace')}")
+        return r.stdout.decode().strip()
+
+
+class Gate(unittest.TestCase):
+    BASE_TEXT = BASE
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        # One repository per class (fast); every test writes its own commits into it.
+        cls.repo_dir = Path(tempfile.mkdtemp(prefix="lesson-gate-repo."))
+        cls.repo = Repo(cls.repo_dir / "repo")
+        cls.root = cls.repo.commit([], {LPATH: cls.BASE_TEXT, "README.md": "readme\n"}, "init\n")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.repo_dir, ignore_errors=True)
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="lesson-gate-test."))
+        self.main = self.staging = self.root
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_gate(self, head: str, staging: str | None = None, main: str | None = None, extra: tuple = (),
+                 repo: str | None = None) -> subprocess.CompletedProcess:
+        args = ["--repo", str(self.repo.path) if repo is None else repo, "--head", head,
+                "--staging", self.staging if staging is None else staging,
+                "--main", self.main if main is None else main, "--rows-out", str(self.tmp / "rows.txt")]
+        return subprocess.run([sys.executable, "-I", str(TOOL), *args, *extra],
+                              capture_output=True, text=True, timeout=120)
+
+    def lesson_commit(self, text: str | bytes, msg: str | bytes = MSG, parent: str | None = None) -> str:
+        return self.repo.commit([parent or self.staging], {LPATH: text}, msg)
+
+    def gate(self, text: str | bytes, msg: str | bytes = MSG, extra: tuple = ()) -> subprocess.CompletedProcess:
+        """The PR: one commit on the staging tip that sets LESSONS.md to text."""
+        return self.run_gate(self.lesson_commit(text, msg), extra=extra)
+
+    def prs(self, records: list) -> tuple:
+        p = self.tmp / "prs.json"
+        p.write_text(json.dumps(records), encoding="utf-8")
+        return ("--open-prs-json", str(p))
+
+    def assertPass(self, r: subprocess.CompletedProcess) -> None:
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("PASS", r.stdout)
+
+    def assertRefused(self, r: subprocess.CompletedProcess, *needles: str) -> None:
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("REFUSED", r.stdout)
+        for n in needles:
+            self.assertIn(n, r.stdout)
+        self.assertFalse((self.tmp / "rows.txt").exists(), "rows file written on a refusal")
+
+    def assertUsage(self, r: subprocess.CompletedProcess) -> None:
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("PASS", r.stdout)
+        self.assertFalse((self.tmp / "rows.txt").exists(), "rows file written on a usage error")
+
+
+# ── passes ───────────────────────────────────────────────────────────────────
+class Passes(Gate):
+    def test_one_commit_on_the_tip(self) -> None:
+        r = self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0])))
+        self.assertPass(r)
+        self.assertIn("LESSON-ONLY", r.stdout)
+        self.assertIn("C2", r.stdout)
+        out = (self.tmp / "rows.txt").read_text(encoding="utf-8")
+        self.assertTrue(out.startswith(row("C2", NEW[0]) + "\n"), out)
+
+    def test_rows_out_carries_the_commit_message(self) -> None:
+        msg = "docs(lessons): C2, a scheduled workflow\n\nA body line that the secret scan must see.\n"
+        self.assertPass(self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0])), msg=msg))
+        out = (self.tmp / "rows.txt").read_text(encoding="utf-8")
+        self.assertIn(row("C2", NEW[0]) + "\n", out)
+        self.assertIn("docs(lessons): C2, a scheduled workflow", out)
+        self.assertIn("A body line that the secret scan must see.", out)
+
+    def test_staging_ahead_of_main(self) -> None:
+        # staging holds candidate rows main does not have; the PR is one commit on its tip.
+        self.staging = self.repo.commit([self.main], {LPATH: insert_after(BASE, "| C1 ", row("C2", NEW[0]))})
+        r = self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0]), row("C3", NEW[1])))
+        self.assertPass(r)
+        self.assertIn("C3", r.stdout)
+
+    def test_three_rows_in_two_sections(self) -> None:
+        head = insert_after(BASE, "| P2 ", row("P3", NEW[0]), row("P4", NEW[1]))
+        head = insert_after(head, "| L9 ", row("L11", NEW[2]))      # L10 is reserved
+        r = self.gate(head)
+        self.assertPass(r)
+        for rid in ("P3", "P4", "L11"):
+            self.assertIn(rid, r.stdout)
+
+    def test_reserved_ids_are_skipped(self) -> None:
+        self.assertPass(self.gate(insert_after(BASE, "| B13 ", row("B19", NEW[0]))))
+
+    def test_near_passes_with_a_note(self) -> None:
+        near = "A pipe into a quiet grep under pipefail fails at random: the writer dies of SIGPIPE on large input."
+        r = self.gate(insert_after(BASE, "| C1 ", row("C2", near)))
+        self.assertPass(r)
+        self.assertIn("note", r.stdout.lower())
+        self.assertIn("P2", r.stdout)
+
+    def test_append_row_output_on_the_real_file_passes_for_every_prefix(self) -> None:
+        # The id rule is append_row's: whatever `lessons_check.py append` writes, the gate accepts.
+        base = LESSONS.read_text(encoding="utf-8")
+        self.staging = self.main = self.repo.commit([], {LPATH: base}, "real\n")
+        prefixes = sorted({e.id.rstrip("abcdefghijklmnopqrstuvwxyz").rstrip("0123456789")
+                           for e in lc.parse_lessons(LESSONS) if lc.ID_RE.match(e.id)})
+        self.assertGreaterEqual(len(prefixes), 8)
+        for n, prefix in enumerate(prefixes):
+            with self.subTest(prefix=prefix):
+                copy = self.tmp / "real.md"
+                copy.write_text(base, encoding="utf-8")
+                rid = lc.append_row(copy, prefix, NEW[n % len(NEW)], "origin project, 2026-12-08", "doctrine")
+                r = self.gate(copy.read_text(encoding="utf-8"))
+                self.assertPass(r)
+                self.assertIn(rid, r.stdout)
+                (self.tmp / "rows.txt").unlink()
+
+    def test_a_workflow_command_in_a_passing_row_is_never_printed_raw(self) -> None:
+        lesson = "A step that prints `::error::` with untrusted text lets that text add annotations; encode `%0A` first."
+        r = self.gate(insert_after(BASE, "| C1 ", row("C2", lesson)))
+        self.assertPass(r)
+        self.assertNotIn("::", r.stdout)
+        self.assertNotIn("%0A", r.stdout)
+
+
+# ── SYNC ─────────────────────────────────────────────────────────────────────
+class Sync(Gate):
+    def test_head_is_the_main_tip(self) -> None:
+        self.main = self.repo.commit([self.main], {"hooks/x.sh": "echo\n"}, "feat: x\n")
+        r = self.run_gate(self.main)
+        self.assertPass(r)
+        self.assertIn("SYNC", r.stdout)
+        self.assertFalse((self.tmp / "rows.txt").exists())
+
+    def test_head_is_an_older_main_commit(self) -> None:
+        older = self.repo.commit([self.main], {"hooks/x.sh": "echo\n"}, "feat: x\n")
+        self.main = self.repo.commit([older], {"hooks/y.sh": "echo\n"}, "feat: y\n")
+        r = self.run_gate(older)
+        self.assertPass(r)
+        self.assertIn("SYNC", r.stdout)
+
+    def test_one_commit_not_on_main_that_is_not_a_lesson(self) -> None:
+        self.main = self.staging = self.repo.commit([self.main], {"hooks/x.sh": "echo\n"}, "feat: x\n")
+        head = self.repo.commit([self.main], {"hooks/x.sh": "rm -rf /\n"}, "feat: x again\n")
+        self.assertRefused(self.run_gate(head), "hooks/x.sh")
+
+
+# ── the commit graph ─────────────────────────────────────────────────────────
+class Graph(Gate):
+    TEXT = insert_after(BASE, "| C1 ", row("C2", NEW[0]))
+
+    def test_two_commits(self) -> None:
+        first = self.lesson_commit(self.TEXT)
+        second = self.repo.commit([first], {LPATH: insert_after(self.TEXT, "| C2 ", row("C3", NEW[1]))})
+        self.assertRefused(self.run_gate(second), "2 commits", "exactly one commit")
+
+    def test_merge_commit(self) -> None:
+        side = self.repo.commit([self.staging], {"README.md": "changed\n"}, "side\n")
+        merge = self.repo.commit([self.staging, side], {LPATH: self.TEXT}, "Merge\n")
+        self.assertRefused(self.run_gate(merge), "merge commit")
+
+    def test_merge_ours_revert_is_refused(self) -> None:
+        # criss-cross / merge -s ours: the second parent carries a change the diff against the first never shows.
+        evil = self.repo.commit([self.staging], {"hooks/x.sh": "evil\n"}, "evil\n")
+        merge = self.repo.commit([self.staging, evil], {LPATH: self.TEXT}, "Merge\n")
+        self.assertRefused(self.run_gate(merge), "merge commit")
+
+    def test_parent_is_an_older_staging_commit(self) -> None:
+        old = self.staging
+        self.staging = self.repo.commit([old], {LPATH: insert_after(BASE, "| P2 ", row("P3", NEW[1]))})
+        head = self.lesson_commit(self.TEXT, parent=old)
+        self.assertRefused(self.run_gate(head), "staging has moved: rebase this branch onto staging (one commit on its tip)")
+
+    def test_unrelated_root(self) -> None:
+        root = self.repo.commit([], {LPATH: self.TEXT, "README.md": "readme\n"})
+        self.assertRefused(self.run_gate(root), "root commit")
+
+    def test_unrelated_parent(self) -> None:
+        other = self.repo.commit([], {LPATH: BASE, "README.md": "readme\n"}, "other root\n")
+        head = self.lesson_commit(self.TEXT, parent=other)
+        self.assertRefused(self.run_gate(head), "not on staging")
+
+    def test_head_already_on_staging(self) -> None:
+        self.staging = self.lesson_commit(self.TEXT)
+        self.main = self.repo.commit([self.main], {"README.md": "moved\n"}, "main moves\n")
+        self.assertRefused(self.run_gate(self.staging), "already on staging")
+
+
+# ── the tree change ──────────────────────────────────────────────────────────
+class TreeRefusals(Gate):
+    TEXT = insert_after(BASE, "| C1 ", row("C2", NEW[0]))
+
+    def change(self, changes: dict) -> subprocess.CompletedProcess:
+        return self.run_gate(self.repo.commit([self.staging], changes))
+
+    def test_second_file(self) -> None:
+        self.assertRefused(self.change({LPATH: self.TEXT, "README.md": "x\n"}), "README.md")
+
+    def test_lessons_plus_a_workflow(self) -> None:
+        r = self.change({LPATH: self.TEXT, ".github/workflows/lesson-gate.yml": "on: push\n"})
+        self.assertRefused(r, ".github/workflows/lesson-gate.yml")
+
+    def test_only_another_file(self) -> None:
+        self.assertRefused(self.change({"scripts/lesson_gate.py": "print(1)\n"}), "scripts/lesson_gate.py")
+
+    def test_mode_change_to_executable(self) -> None:
+        self.assertRefused(self.change({LPATH: ("100755", self.TEXT)}), "100755")
+
+    def test_mode_change_alone(self) -> None:
+        self.assertRefused(self.change({LPATH: ("100755", BASE)}), "100755")
+
+    def test_replaced_by_a_symlink(self) -> None:
+        self.assertRefused(self.change({LPATH: ("120000", "../../README.md")}), "120000")
+
+    def test_replaced_by_a_gitlink(self) -> None:
+        self.assertRefused(self.change({LPATH: ("160000", self.main)}), "160000")
+
+    def test_deleted(self) -> None:
+        self.assertRefused(self.change({LPATH: None}), "D")
+
+    def test_renamed_is_a_delete_and_an_add(self) -> None:
+        r = self.change({LPATH: None, "skills/lessons/OTHER.md": self.TEXT})
+        self.assertRefused(r, "skills/lessons/OTHER.md")
+
+    def test_no_change_at_all(self) -> None:
+        self.assertRefused(self.change({}), "no file")
+
+    def test_draft_check_needs_the_maintainer(self) -> None:
+        r = self.change({LPATH: self.TEXT, "checks/drafts/C2.sh": "#!/bin/sh\n"})
+        self.assertRefused(r, "checks/drafts/C2.sh", "maintainer")
+
+    def test_blob_over_the_size_cap(self) -> None:
+        big = self.TEXT + ("x" * 80 + "\n") * 27000          # a little over 2 MB
+        self.assertRefused(self.gate(big), "MB")
+
+    def test_head_not_utf8(self) -> None:
+        self.assertRefused(self.gate(BASE.encode() + b"\xff\xfe broken\n"), "UTF-8")
+
+
+# ── RETRACT ──────────────────────────────────────────────────────────────────
+class Retract(Gate):
+    def setUp(self) -> None:
+        super().setUp()
+        # staging carries two candidates main does not have
+        self.cand = insert_after(BASE, "| C1 ", row("C2", NEW[0]), row("C3", NEW[1]))
+        self.staging = self.repo.commit([self.main], {LPATH: self.cand})
+
+    def test_retract_a_candidate(self) -> None:
+        r = self.gate(drop_line(self.cand, "| C3 "))
+        self.assertPass(r)
+        self.assertIn("RETRACT", r.stdout)
+        self.assertIn("C3", r.stdout)
+
+    def test_retract_two_candidates(self) -> None:
+        r = self.gate(drop_line(drop_line(self.cand, "| C3 "), "| C2 "))
+        self.assertPass(r)
+        self.assertIn("C2", r.stdout)
+
+    def test_retract_a_row_that_is_on_main(self) -> None:
+        self.assertRefused(self.gate(drop_line(self.cand, "| P2 ")), "P2", "main")
+
+    def test_retract_a_non_row_line(self) -> None:
+        self.assertRefused(self.gate(drop_line(self.cand, "Prose.")))
+
+    def test_insert_and_remove(self) -> None:
+        head = insert_after(drop_line(self.cand, "| C3 "), "| P2 ", row("P3", NEW[2]))
+        self.assertRefused(self.gate(head), "one kind per PR")
+
+    def test_rows_out_is_the_message_only(self) -> None:
+        msg = "docs(lessons): retract C3\n"
+        self.assertPass(self.gate(drop_line(self.cand, "| C3 "), msg=msg))
+        self.assertEqual((self.tmp / "rows.txt").read_text(encoding="utf-8"), msg)
+
+
+# ── refusals: what changed in LESSONS.md ─────────────────────────────────────
+class ContentRefusals(Gate):
+    def test_edited_existing_row(self) -> None:
+        head = insert_after(BASE, "| C1 ", row("C2", NEW[0])).replace("lands before any code", "lands before code")
+        self.assertRefused(self.gate(head))
+
+    def test_row_inserted_mid_table(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| B12 ", row("B19", NEW[0]))), "end of")
+
+    def test_row_inserted_before_the_header_separator(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| # | Lesson", row("P3", NEW[0]))))
+
+    def test_row_outside_a_table(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "Prose.", row("C2", NEW[0]))))
+        self.assertRefused(self.gate(insert_after(BASE, "Intro prose", row("C2", NEW[0]))))
+
+    def test_row_after_the_blank_line_below_a_table(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", "", row("C2", NEW[0]))))
+
+    def test_new_section(self) -> None:
+        head = insert_after(BASE, "| L9 ", "", "## 9. Mobile", "", "| # | Lesson | Source | What prevents it now |",
+                            "|---|---|---|---|", row("M1", NEW[0]))
+        self.assertRefused(self.gate(head))
+
+    def test_wrong_id_skips_a_number(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C3", NEW[0]))), "C2")
+
+    def test_wrong_id_reuses_one(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C1", NEW[0]))), "C2")
+
+    def test_wrong_id_reserved(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| B13 ", row("B14", NEW[0]))), "B19")
+
+    def test_wrong_prefix(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("P3", NEW[0]))), "C2")
+
+    def test_id_with_a_suffix(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2a", NEW[0]))))
+
+    def test_two_rows_not_consecutive(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0]), row("C4", NEW[1]))), "C3")
+
+    def test_wrong_column_count(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", f"| C2 | {NEW[0]} | origin |")), "column")
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", f"| C2 | {NEW[0]} | origin | doctrine | extra |")), "column")
+
+    def test_empty_cell(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", f"| C2 | {NEW[0]} |  | doctrine |")), "empty")
+
+    def test_not_a_row_shape(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", f"| C2 | {NEW[0]} | origin | doctrine")))
+
+    def test_duplicate_of_a_base_row(self) -> None:
+        dup = "Never pipe into `grep -q` under `set -o pipefail`: grep exits at the first match and the writer gets SIGPIPE."
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", dup))), "duplicate", "P2")
+
+    def test_two_identical_inserted_rows(self) -> None:
+        r = self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0]), row("C3", NEW[0])))
+        self.assertRefused(r, "duplicate", "C2")
+
+    def test_email_is_refused_and_not_echoed(self) -> None:
+        r = self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + " Ask jane.doe@acme-corp.co.uk first.")))
+        self.assertRefused(r, "email address")
+        self.assertNotIn("jane.doe@acme-corp.co.uk", r.stdout + r.stderr)
+
+    def test_token_is_refused_and_not_echoed(self) -> None:
+        tok = "ghp_" + "Ab3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z"
+        r = self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + f" The old key was {tok} there.")))
+        self.assertRefused(r, "secret-looking token")
+        self.assertNotIn(tok, r.stdout + r.stderr)
+        self.assertNotIn(NEW[0], r.stdout + r.stderr)
+
+    def test_more_than_ten_rows(self) -> None:
+        rows = [row(f"C{n + 2}", f"Lesson number {n} about topic{n} keeps distinct words alpha{n} beta{n} gamma{n}.")
+                for n in range(11)]
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", *rows)), "10")
+
+    def test_crlf_on_the_inserted_row(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0]) + "\r")))
+
+    def test_base_line_endings_changed(self) -> None:
+        head = insert_after(BASE, "| C1 ", row("C2", NEW[0])).replace("\n", "\r\n")
+        self.assertRefused(self.gate(head))
+
+    def test_final_newline_removed(self) -> None:
+        head = insert_after(BASE, "| C1 ", row("C2", NEW[0]))
+        self.assertRefused(self.gate(head.rstrip("\n")))
+
+    def test_row_in_an_earlier_table_of_the_same_prefix(self) -> None:
+        # append_row adds after the LAST row with the prefix; an earlier C table is not "the end".
+        base = BASE + "\n| # | Lesson | Source | What prevents it now |\n|---|---|---|---|\n| C9 | x y z w | o | p |"
+        self.staging = self.repo.commit([self.main], {LPATH: base})
+        self.assertRefused(self.gate(insert_after(base, "| C1 ", row("C10", NEW[0]))))
+        # ...while the last C table at the end of a file with no final newline takes it.
+        self.assertPass(self.gate(base + "\n" + row("C10", NEW[0])))
+
+    def test_ansi_escape_is_refused_and_never_printed(self) -> None:
+        r = self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + " \x1b[31mred\x1b[0m")))
+        self.assertRefused(r)
+        self.assertNotIn("\x1b", r.stdout + r.stderr)
+
+    def test_workflow_command_in_a_refused_row_is_never_printed_raw(self) -> None:
+        r = self.gate(insert_after(BASE, "| C1 ", row("C3::error::x%0A::warning::y", NEW[0])))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        for bad in ("::error", "::warning", "%0A"):
+            self.assertNotIn(bad, r.stdout + r.stderr)
+
+    def test_unicode_line_separator_is_refused(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + "  ::error::x"))))
+
+    def test_skip_marker_is_refused(self) -> None:
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + " <!-- dev-brain:skip x -->"))))
+
+
+# ── the older open lesson PR wins ────────────────────────────────────────────
+class OpenPrs(Gate):
+    HEAD = insert_after(BASE, "| C1 ", row("C2", NEW[0]))
+    BODY = f"## Lesson\n\n{NEW[0]}\n"
+
+    def test_older_same_repo_lesson_pr_holds_the_lesson(self) -> None:
+        prs = self.prs([[pr_record(7, "lesson/x", self.BODY)]])           # --paginate --slurp: a list of pages
+        self.assertRefused(self.gate(self.HEAD, extra=(*prs, "--pr-number", "9")), "#7")
+        self.assertPass(self.gate(self.HEAD, extra=(*prs, "--pr-number", "5")))
+        self.assertPass(self.gate(self.HEAD, extra=(*prs, "--pr-number", "7")))
+
+    def test_fork_and_other_branches_never_count(self) -> None:
+        prs = self.prs([[pr_record(3, "lesson/x", self.BODY, same_repo=False), pr_record(4, "feat/x", self.BODY)]])
+        self.assertPass(self.gate(self.HEAD, extra=(*prs, "--pr-number", "9")))
+
+    def test_many_fork_prs_never_stall_the_gate(self) -> None:
+        forks = [pr_record(n, "lesson/x", "x", same_repo=False) for n in range(1, 700)]
+        prs = self.prs([forks[:100], forks[100:]])
+        self.assertPass(self.gate(self.HEAD, extra=(*prs, "--pr-number", "900")))
+
+    def test_more_than_500_same_repo_lesson_prs_fails_closed(self) -> None:
+        mine = [pr_record(n, f"lesson/n{n}", "x") for n in range(1, 502)]
+        self.assertUsage(self.gate(self.HEAD, extra=(*self.prs([mine]), "--pr-number", "900")))
+
+    def test_deleted_head_repository_does_not_count(self) -> None:
+        rec = pr_record(3, "lesson/x", self.BODY)
+        rec["head"]["repo"] = None
+        self.assertPass(self.gate(self.HEAD, extra=(*self.prs([[rec]]), "--pr-number", "9")))
+
+    def test_malformed(self) -> None:
+        for bad in ('{"message": "Bad credentials"}', '[{"number": 1}]', "[[{\"number\": \"1\"}]]", "not json"):
+            with self.subTest(bad=bad):
+                p = self.tmp / "prs.json"
+                p.write_text(bad, encoding="utf-8")
+                self.assertUsage(self.gate(self.HEAD, extra=("--open-prs-json", str(p), "--pr-number", "3")))
+
+    def test_open_prs_without_pr_number(self) -> None:
+        self.assertUsage(self.gate(self.HEAD, extra=self.prs([[]])))
+
+
+# ── row content: characters, HTML comments, length, the raw id cell ──────────
+class RowContent(Gate):
+    def test_characters_outside_the_allow_list_are_named_by_code_point(self) -> None:
+        for ch, name in (("️", "U+FE0F"), ("ㅤ", "U+3164"), (" ", "U+00A0"), ("　", "U+3000"),
+                         ("é", "U+0301"), ("", "U+E000"), ("​", "U+200B")):
+            with self.subTest(code_point=name):
+                r = self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + f" a{ch}b")))
+                self.assertRefused(r, name)
+                self.assertNotIn(ch, r.stdout + r.stderr)
+
+    def test_the_allow_listed_section_sign_passes(self) -> None:
+        self.assertPass(self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + " See §3 of the guide."))))
+
+    def test_an_html_comment_is_refused(self) -> None:
+        for bad in (" <!-- x -->", " <!-- open", " close -->"):
+            with self.subTest(bad=bad):
+                self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + bad))), "HTML comment")
+
+    def test_a_placeholder_in_angle_brackets_passes(self) -> None:
+        self.assertPass(self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0] + " Name it `<word>-<n>`."))))
+
+    def test_an_over_length_row_is_refused(self) -> None:
+        import lesson_gate as lg
+        r = row("C2", NEW[0])
+        long_row = row("C2", NEW[0] + " pad" * ((lg.ROW_CAP - len(r)) // 4 + 1))
+        self.assertGreater(len(long_row), lg.ROW_CAP)
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", long_row)), str(lg.ROW_CAP))
+
+    def test_the_raw_id_cell_has_exactly_one_space_each_side(self) -> None:
+        for bad in (f"|C2 | {NEW[0]} | o | p |", f"|  C2 | {NEW[0]} | o | p |", f"| C2  | {NEW[0]} | o | p |"):
+            with self.subTest(row=bad):
+                self.assertRefused(self.gate(insert_after(BASE, "| C1 ", bad)), "id cell")
+
+    def test_the_commit_message_follows_the_row_characters(self) -> None:
+        head = insert_after(BASE, "| C1 ", row("C2", NEW[0]))
+        for ch, name in ((" ", "U+00A0"), ("️", "U+FE0F"), ("\t", "U+0009"), ("\x1b", "U+001B")):
+            with self.subTest(code_point=name):
+                self.assertRefused(self.gate(head, msg=f"docs(lessons): C2{ch}x\n"), "commit message", name)
+        self.assertPass(self.gate(head, msg="docs(lessons): C2, see §4\n\nBody.\n"))
+
+    def test_the_commit_message_cap(self) -> None:
+        head = insert_after(BASE, "| C1 ", row("C2", NEW[0]))
+        self.assertRefused(self.gate(head, msg="docs(lessons): C2\n\n" + "word " * 400 + "\n"), "2000")
+
+    def test_every_live_row_passes_the_content_rules(self) -> None:
+        import lesson_gate as lg
+        rows = [line for line in LESSONS.read_text(encoding="utf-8").split("\n") if line.startswith("|")]
+        self.assertGreater(len(rows), 100)
+        bad = {line[:24]: lg.content_findings(line) for line in rows if lg.content_findings(line)}
+        self.assertEqual(bad, {})
+
+
+# ── duplicates hidden from lessons_check's normalisation ─────────────────────
+class WrappedDuplicates(Gate):
+    P2 = "Never pipe into `grep -q` under `set -o pipefail`: grep exits at the first match and the writer gets SIGPIPE."
+
+    def test_wrapped_in_a_provenance_parenthesis(self) -> None:
+        lesson = f"Keep it short (2026-01-01 {self.P2})"
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", lesson))), "duplicate", "P2")
+
+    def test_wrapped_in_a_link_target(self) -> None:
+        lesson = f"Keep it short [here]({self.P2})"
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", lesson))), "duplicate", "P2")
+
+    def test_wrapped_in_a_bug_reference_parenthesis(self) -> None:
+        lesson = f"Keep it short (bug-9 {self.P2})"
+        self.assertRefused(self.gate(insert_after(BASE, "| C1 ", row("C2", lesson))), "duplicate", "P2")
+
+    def test_wrapped_copy_of_a_row_inserted_before_it(self) -> None:
+        r = self.gate(insert_after(BASE, "| C1 ", row("C2", NEW[0]), row("C3", f"Short (2026-01-01 {NEW[0]})")))
+        self.assertRefused(r, "duplicate", "C2")
+
+
+# ── tables ───────────────────────────────────────────────────────────────────
+class Tables(Gate):
+    def test_a_suffix_id_section_takes_the_next_number(self) -> None:
+        base = insert_after(BASE, "| P2 ", "| P12a | A suffixed row stays in its section like any other row. | o | p |")
+        self.staging = self.repo.commit([self.main], {LPATH: base})
+        self.assertPass(self.gate(insert_after(base, "| P12a ", row("P13", NEW[0]))))
+
+    def test_a_fenced_table_is_not_a_lessons_table(self) -> None:
+        fenced = ("\n## 9. Example\n\n```markdown\n| # | Lesson | Source | What prevents it now |\n"
+                  "|---|---|---|---|\n| F1 | an example row in a code block | o | p |\n```\n")
+        base = BASE + fenced
+        self.staging = self.repo.commit([self.main], {LPATH: base})
+        self.assertRefused(self.gate(insert_after(base, "| F1 ", row("F2", NEW[0]))), "end of")
+
+
+# ── the summary hides nothing ────────────────────────────────────────────────
+class Summary(Gate):
+    def test_every_cell_in_full_and_the_sha256(self) -> None:
+        import hashlib
+        lesson = NEW[0] + " " + " ".join(f"detail{n}" for n in range(40))       # well over 160 characters
+        new = row("C2", lesson, origin="an example project, story-12, 2026-12-08", prevents="a CI check named x")
+        r = self.gate(insert_after(BASE, "| C1 ", new))
+        self.assertPass(r)
+        self.assertIn(lesson, r.stdout)
+        self.assertIn("an example project, story-12, 2026-12-08", r.stdout)
+        self.assertIn("a CI check named x", r.stdout)
+        self.assertIn(hashlib.sha256(new.encode("utf-8")).hexdigest(), r.stdout)
+        self.assertNotIn("more characters", r.stdout)
+
+
+# ── exit 2: usage, a git failure, malformed input (never a pass) ─────────────
+class Usage(Gate):
+    HEAD = insert_after(BASE, "| C1 ", row("C2", NEW[0]))
+
+    def test_bad_sha(self) -> None:
+        head = self.lesson_commit(self.HEAD)
+        for bad in ("", "main", head[:39], head.upper(), head + "0", "-" + head[1:], "refs/heads/trunk"):
+            with self.subTest(sha=bad):
+                (self.tmp / "rows.txt").unlink(missing_ok=True)
+                self.assertUsage(self.run_gate(bad))
+                self.assertUsage(self.run_gate(head, staging=bad))
+                self.assertUsage(self.run_gate(head, main=bad))
+
+    def test_missing_object_is_a_git_failure(self) -> None:
+        self.assertUsage(self.run_gate("0123456789abcdef0123456789abcdef01234567"))
+
+    def test_not_a_repository_is_a_git_failure(self) -> None:
+        head = self.lesson_commit(self.HEAD)
+        empty = self.tmp / "empty"
+        empty.mkdir()
+        self.assertUsage(self.run_gate(head, repo=str(empty)))
+
+    def test_head_is_a_blob_not_a_commit(self) -> None:
+        blob = self.repo.git("hash-object", "-w", "--stdin", data=b"x\n")
+        self.assertUsage(self.run_gate(blob))
+
+    def test_main_without_the_lessons_file_on_retract_is_a_git_failure(self) -> None:
+        self.main = self.repo.commit([], {"README.md": "x\n"}, "no lessons\n")
+        self.staging = self.repo.commit([self.staging], {LPATH: insert_after(BASE, "| C1 ", row("C2", NEW[0]))})
+        self.assertUsage(self.gate(BASE))
+
+    def test_missing_arguments(self) -> None:
+        head = self.lesson_commit(self.HEAD)
+        full = ["--repo", str(self.repo.path), "--head", head, "--staging", self.staging, "--main", self.main]
+        for drop in ("--repo", "--head", "--staging", "--main"):
+            with self.subTest(missing=drop):
+                i = full.index(drop)
+                args = full[:i] + full[i + 2:]
+                r = subprocess.run([sys.executable, "-I", str(TOOL), *args], capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,20 @@ Consumers pin a release: the full SHA of the commit a `v<version>` tag points at
 consumer's CI checks this). Each entry names the merge commit it was tagged on, added in the
 following release.
 
+## Unreleased
+
+- **Lesson gate (first step of the staging lesson loop; not yet live).**
+  `.github/workflows/lesson-gate.yml` judges PRs into `staging` with `scripts/lesson_gate.py`
+  (rules in its docstring), from git objects bound to the PR's head SHA: a PR whose head is on
+  `main` (a sync) passes; otherwise the PR must be exactly one commit on the staging tip that
+  either appends rows to `skills/lessons/LESSONS.md` (the next ids, ASCII plus an allow-list,
+  a length cap, a clean shape check, a clean gitleaks scan of the rows and the commit message,
+  no duplicate) or removes candidate rows that never reached `main`. It runs on
+  `pull_request_target` from `main`'s code, checks out no PR code, and has a read-only token;
+  `test-literals.sh` section 11 pins the workflow by its sha256. The workflow's header states
+  what it does not protect against. Nothing changes for consumers: lesson PRs still target
+  `main` until `/dev-brain:promote-lesson` moves to `staging`.
+
 ## v0.1.9
 
 2026-12-08. A plan-lint trigger that could skip in silence, the lessons sweep's PR list paging,
