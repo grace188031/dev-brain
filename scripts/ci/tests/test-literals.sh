@@ -312,7 +312,7 @@ report "$H" "check 9 reads the arch-docs starters" "check 9 found no arch-docs s
 # `continue-on-error`, a second job, `|| true`), a digest cannot. The checks after it say
 # what the file must keep, and why.
 LG=.github/workflows/lesson-gate.yml
-LG_SHA256=0ac3b290094c738868df972ae9fc53806cb18da23a42b5803b0eea4d6e2e513f
+LG_SHA256=eb2da517ddd42a3091d1b1025318059603617fd5ccb35e96842c0cb9fe9aa193
 if [ ! -f "$LG" ]; then
   bad "the Lesson gate workflow exists" "missing: $LG"
 else
@@ -429,6 +429,88 @@ for f in .github/workflows/* template/.github/workflows/*; do
   [ -z "$h" ] || H="$H$f: $h"$'\n'
 done
 report "$H" "no workflow but lesson-gate.yml mentions 'lesson gate'" "a workflow other than lesson-gate.yml mentions 'lesson gate' (the required check is matched by name)"
+
+# 11c. The batch check runs on every PR into main, inside ci.yml's "Python tools" job (a
+# required check: its name must not change), and a refusal fails that job. The two batch
+# steps (the label step and the check step) are pinned by the sha256 of their text, as
+# lesson-gate.yml is: a semantic pin can be dodged (an `exit 0` before the check, `|| rc=0`,
+# a variable reassigned, a dropped `set -e`), a digest cannot. The checks after it say what
+# the steps and the job must keep, and why.
+CI=.github/workflows/ci.yml
+BATCH_SHA256=abd76b134ad5b289615de4a0698e603b8001498c675e80936d4c62ccf158b2f7
+JOB=$(awk '/^  python-tools:$/ { j = 1; print; next } j && /^  [^[:space:]#]/ { j = 0 } j' "$CI")
+# A step: from its `- name:` line to the next step or the end of the job.
+step_text() { awk -v n="      - name: $1" '$0 == n { s = 1; print; next } s && /^      - / { s = 0 } s' <<< "$JOB"; }
+LSTEP=$(step_text 'Lesson batch maintainer-edit label (PRs into main)')
+STEP=$(step_text 'Lesson batch check and summary (PRs into main)')
+H=""
+[ -n "$JOB" ] || H="${H}ci.yml has no python-tools job"$'\n'
+[ -n "$LSTEP" ] || H="${H}no 'Lesson batch maintainer-edit label' step in the Python tools job"$'\n'
+[ -n "$STEP" ] || H="${H}no 'Lesson batch check and summary' step in the Python tools job"$'\n'
+if command -v sha256sum >/dev/null 2>&1; then got=$(printf '%s\n%s\n' "$LSTEP" "$STEP" | sha256sum); else got=$(printf '%s\n%s\n' "$LSTEP" "$STEP" | shasum -a 256); fi
+got=${got%% *}
+[ "$got" = "$BATCH_SHA256" ] || H="${H}the two lesson batch steps of ci.yml have sha256 $got; the pin is $BATCH_SHA256.
+Any edit to them must change this pin in the same PR, where a reviewer sees the diff and the
+new digest together: set BATCH_SHA256 in scripts/ci/tests/test-literals.sh section 11c to the
+digest this check prints."
+H="${H:+$H$'\n'}"
+grep -qxF '    name: Python tools' <<< "$JOB" || H="${H}the python-tools job is not named exactly 'Python tools'"$'\n'
+h=$(grep -nE '^    if:' <<< "$JOB" || true); [ -z "$h" ] || H="${H}a job-level if: on Python tools: $h"$'\n'
+# Split in two: the whole word would read to lint-shell as this file turning the option on.
+want_set="          set -euo pipe""fail"
+for s in "$LSTEP" "$STEP"; do
+  grep -qxF "        if: github.event_name == 'pull_request' && github.base_ref == 'main'" <<< "$s" \
+    || H="${H}a lesson batch step's if: is not exactly pull_request events into main"$'\n'
+  grep -qxF -- "$want_set" <<< "$s" || H="${H}a lesson batch step does not start with set -eu and the pipe option"$'\n'
+done
+# shellcheck disable=SC2016  # literal workflow text
+grep -qF 'python3 -I scripts/lesson_batch.py --repo . --base "$BASE_SHA" --head "$HEAD_SHA" --check' <<< "$STEP" \
+  || H="${H}the step does not run lesson_batch.py --check on the base and head SHAs"$'\n'
+# shellcheck disable=SC2016  # literal workflow text
+grep -qF 'if [ "$rc" -ne 0 ]; then' <<< "$STEP" && grep -qF 'The lesson batch check refused this change' <<< "$STEP" \
+  || H="${H}a refusal does not end the step with exit 1"$'\n'
+grep -qF '"shape: OK; gitleaks: clean"' <<< "$STEP" || H="${H}the inserted rows' gitleaks scan is not required clean"$'\n'
+# shellcheck disable=SC2016  # literal workflow text
+grep -qF '[ "$SIZE" -gt 921600 ]' <<< "$STEP" || H="${H}an oversized summary does not fail the step"$'\n'
+h=$(grep -nE 'continue-on-error|\|\|[[:space:]]*true' <<< "$JOB" || true); [ -z "$h" ] || H="${H}the job can pass a failed step: $h"$'\n'
+grep -qxF '          fetch-depth: 2' <<< "$JOB" || H="${H}the checkout does not fetch the merge commit's parents (fetch-depth: 2)"$'\n'
+grep -qxF '    types: [opened, synchronize, reopened, edited]' "$CI" \
+  || H="${H}pull_request does not fire on edited (a PR retargeted onto main would skip the check)"$'\n'
+report "$H" "ci.yml: the Python tools job runs lesson_batch.py --check on PRs into main (steps pinned by sha256), and a refusal fails it" "ci.yml: the lesson batch steps"
+# 11d. --maintainer-edit (released rows or prose may change) is given only when the label
+# step says true: the PR carries lessons-maintainer-edit, read LIVE from the API (a re-run
+# reuses the event's payload, whose labels are stale), and the label's newest `labeled` event
+# is strictly later than this run's created_at (a later push starts a new run, created after
+# the label). A failed read fails the step (no fallback to either mode). Only the label step
+# holds the token; the PR's own Python runs without it. The job's token reads contents and
+# pull requests, nothing more.
+H=""
+[ "$(grep -c -- '--maintainer-edit' "$CI")" -eq 1 ] || H="${H}--maintainer-edit appears other than once in ci.yml"$'\n'
+# shellcheck disable=SC2016  # literal workflow text
+GATE=$(grep -A1 -xF '          if [ "$MAINTAINER" = true ]; then' <<< "$STEP" || true)
+[ "$(sed -n 2p <<< "$GATE")" = "            MODE=(--maintainer-edit)" ] \
+  || H="${H}MODE=(--maintainer-edit) is not set only when the label step said true"$'\n'
+grep -qxF '          MODE=()' <<< "$STEP" || H="${H}MODE is not reset to () before the test"$'\n'
+# shellcheck disable=SC2016  # literal workflow text
+grep -qxF '          MAINTAINER: ${{ steps.label.outputs.maintainer }}' <<< "$STEP" \
+  || H="${H}MAINTAINER does not come from the label step's output"$'\n'
+grep -qxF '        id: label' <<< "$LSTEP" || H="${H}the label step is not id: label"$'\n'
+h=$(grep -nE 'GH_TOKEN|github\.token|secrets\.' <<< "$STEP" || true); [ -z "$h" ] || H="${H}the check step holds a token: $h"$'\n'
+h=$(grep -nE 'python3|scripts/' <<< "$LSTEP" || true); [ -z "$h" ] || H="${H}the label step runs code of the PR's tree: $h"$'\n'
+want="          LABELS=\$(gh api \"repos/\$REPO/pulls/\$PR_NUMBER\" --jq '.labels[].name') \\"
+grep -qxF -- "$want" <<< "$LSTEP" || H="${H}the labels are not read live with gh api repos/\$REPO/pulls/\$PR_NUMBER"$'\n'
+grep -qxF "            || { echo \"::error::Could not read the PR's labels: no mode is chosen without them.\"; exit 1; }" <<< "$LSTEP" \
+  || H="${H}a failed label read does not fail the step"$'\n'
+want="          CREATED=\$(gh api \"repos/\$REPO/actions/runs/\$RUN_ID\" --jq '.created_at') \\"
+grep -qxF -- "$want" <<< "$LSTEP" || H="${H}this run's created_at is not read"$'\n'
+# shellcheck disable=SC2016  # literal workflow text
+grep -qF 'gh api --paginate "repos/$REPO/issues/$PR_NUMBER/events"' <<< "$LSTEP" || H="${H}the label events are not read on every page"$'\n'
+# shellcheck disable=SC2016  # literal workflow text
+grep -qxF '            if [ "$LAST_S" -le "$CREATED_S" ]; then' <<< "$LSTEP" || H="${H}a label not strictly after the run's creation is not refused"$'\n'
+h=$(grep -nE 'pull_request\.labels|\.labels\b' "$CI" | grep -vF "'.labels[].name'" || true); [ -z "$h" ] || H="${H}labels read from elsewhere (the event payload?): $h"$'\n'
+PERMS=$(awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+: / { sub(/[[:space:]]*#.*/, ""); print; next } p { p = 0 }' <<< "$JOB")
+[ "$PERMS" = "$(printf '      contents: read\n      pull-requests: read')" ] || H="${H}the job's permissions are not exactly contents: read, pull-requests: read: $PERMS"$'\n'
+report "$H" "ci.yml: --maintainer-edit only under a live label added after this run was created, a failed read fails the step, only the label step holds the token" "ci.yml: the maintainer-edit label"
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -12,8 +12,8 @@ What a pass means (the workflow's header comment has the whole threat model): th
 judge's code always comes from main, but GitHub matches the required check "Lesson
 gate" by name, so this is a control against mistakes and against people without
 write access, not against a malicious writer. main and the apps are protected by the
-batch check and the human batch review before a release, which do not depend on check
-names. staging is public: a row that lands there is published, and RETRACT does not
+batch check (scripts/lesson_batch.py, on every PR into main) and the human batch review
+before a release. staging is public: a row that lands there is published, and RETRACT does not
 unpublish history.
 
   lesson_gate.py --repo PATH --head SHA --staging SHA --main SHA
@@ -511,6 +511,78 @@ def without_parent_trees(entries: list[tuple[list[str], list[str]]]) -> list[tup
                     and any(q.startswith(paths[0] + "/") for q in listed))]
 
 
+# ── one inserted row (shared with scripts/lesson_batch.py) ───────────────────
+def lessons_tables(lines: list[str]) -> dict[int, Table]:
+    """R4's places: the index of the line after each lessons table's last row, mapped to
+    that table."""
+    return {t.rows[-1] + 1: t for t in tables(lines) if t.lessons and t.rows}
+
+
+def lesson_column(lines: list[str], table: Table) -> int:
+    """The index of the table's Lesson (or Rule) column."""
+    return lc.header_columns(lc.split_cells(lines[table.header]))[1]
+
+
+def row_shape(line: str, point: int, base: list[str], by_point: dict[int, Table]
+              ) -> tuple[list[str], Table | None, str | None, list[str]]:
+    """R1 to R5 and R6's raw id cell for one inserted line: (refusal reasons, its table,
+    its id, its cells). `point` is its insertion point in base (the index of the base
+    line it goes before); by_point is lessons_tables(base). The id's number (the rest of
+    R6) is the caller's rule."""
+    content = content_findings(line)
+    if content:
+        return content, None, None, []
+    if not (line.startswith("|") and line.endswith("|") and not line.endswith("\\|")):
+        return ["not a table row (`| ... |`)"], None, None, []
+    cells = lc.split_cells(line)
+    if lc.is_separator(cells) or cells[0].lower() in ("#", "id"):
+        return ["a header or separator row"], None, None, []
+    table = by_point.get(point)
+    if table is None or last_row_of(base, table.prefix) != point - 1:
+        return ["not at the end of the last table of its section (a row is appended "
+                "after the last row of an existing lessons table, nowhere else)"], None, None, []
+    if len(cells) != table.ncols:
+        return [f"{len(cells)} columns, its table has {table.ncols}"], None, None, []
+    pipes = len(UNESCAPED_PIPE.findall(line))
+    if pipes != table.ncols + 1:
+        return [f"{pipes} unescaped `|`, its table's rows have {table.ncols + 1} (GitHub "
+                "splits a row on every unescaped `|`, inside backticks too: write `\\|`)"], None, None, []
+    if any(not c.strip() for c in cells):
+        return ["an empty cell"], None, None, []
+    rid = raw_id(line)
+    if rid is None:
+        return ["the id cell is not `| <id> |` (one space, the id, one space, as "
+                "lessons_check.py append writes it)"], None, None, []
+    return [], table, rid, cells
+
+
+def plain_entries(entries: list[lc.Entry]) -> list[lc.Entry]:
+    """The entries with plain() text (R8's second reading)."""
+    return [lc.Entry(e.id, plain(e.text), e.path, e.line) for e in entries]
+
+
+def duplicate_check(lesson: str, corpus: list[lc.Entry], plain_corpus: list[lc.Entry], seen: list[lc.Entry]
+                    ) -> tuple[str | None, tuple[str, list[dict]], tuple[str, list[dict]]]:
+    """R8 for one lesson: (refusal or None, (verdict, nearest) against the corpus as
+    lessons_check reads it, the same on plain() text). `seen` are the rows inserted
+    before this one in the same change; plain_corpus is plain_entries(corpus)."""
+    try:
+        verdict, nearest = lc.classify(lesson, corpus)
+        mine = lc.classify(lesson, seen) if seen else ("new", [])
+        p_verdict, p_nearest = lc.classify(plain(lesson), plain_corpus)
+        p_mine = lc.classify(plain(lesson), plain_entries(seen)) if seen else ("new", [])
+    except lc.ParseError:
+        return "the lesson has no words left after normalisation", ("new", []), ("new", [])
+    found = ((verdict, nearest), (p_verdict, p_nearest))
+    dup = duplicate_of(found)
+    if dup is not None:
+        return f"duplicate of {dup}", *found
+    dup = duplicate_of((mine, p_mine))
+    if dup is not None:
+        return f"duplicate of {dup}, inserted in this PR", *found
+    return None, *found
+
+
 # ── the change ───────────────────────────────────────────────────────────────
 def inserted(base: list[str], head: list[str]) -> tuple[list[tuple[int, int, str]], int | None]:
     """([(insertion point in base, head line number, line)], first base line not found).
@@ -691,8 +763,8 @@ def lesson_only(parent_text: str, head_text: str, added: list[tuple[int, int, st
     corpus = parent_lessons(parent_text)
     if not corpus:
         raise InputError("the staging LESSONS.md has no lesson rows (not the lessons file?)")
-    plain_corpus = [lc.Entry(e.id, plain(e.text), e.path, e.line) for e in corpus]
-    by_point = {t.rows[-1] + 1: t for t in tables(base) if t.lessons and t.rows}
+    plain_corpus = plain_entries(corpus)
+    by_point = lessons_tables(base)
     reasons: list[str] = []
     notes: list[str] = []
     accepted: list[tuple[str, str, Table]] = []
@@ -700,39 +772,11 @@ def lesson_only(parent_text: str, head_text: str, added: list[tuple[int, int, st
     extra_lines: list[str] = []          # inserted rows so far, for the id counter
     for n, (point, lineno, line) in enumerate(added, 1):
         where = f"inserted line {n} (head line {lineno})"
-        content = content_findings(line)
-        if content:
-            reasons += [f"{where}: {c}" for c in content]
+        bad, table, rid, cells = row_shape(line, point, base, by_point)
+        if bad:
+            reasons += [f"{where}: {b}" for b in bad]
             continue
         s = line
-        if not (s.startswith("|") and s.endswith("|") and not s.endswith("\\|")):
-            reasons.append(f"{where}: not a table row (`| ... |`)")
-            continue
-        cells = lc.split_cells(s)
-        if lc.is_separator(cells) or cells[0].lower() in ("#", "id"):
-            reasons.append(f"{where}: a header or separator row")
-            continue
-        table = by_point.get(point)
-        if table is None or last_row_of(base, table.prefix) != point - 1:
-            reasons.append(f"{where}: not at the end of the last table of its section (a row is appended "
-                           "after the last row of an existing lessons table, nowhere else)")
-            continue
-        if len(cells) != table.ncols:
-            reasons.append(f"{where}: {len(cells)} columns, its table has {table.ncols}")
-            continue
-        pipes = len(UNESCAPED_PIPE.findall(s))
-        if pipes != table.ncols + 1:
-            reasons.append(f"{where}: {pipes} unescaped `|`, its table's rows have {table.ncols + 1} (GitHub "
-                           "splits a row on every unescaped `|`, inside backticks too: write `\\|`)")
-            continue
-        if any(not c.strip() for c in cells):
-            reasons.append(f"{where}: an empty cell")
-            continue
-        rid = raw_id(s)
-        if rid is None:
-            reasons.append(f"{where}: the id cell is not `| <id> |` (one space, the id, one space, as "
-                           "lessons_check.py append writes it)")
-            continue
         want = f"{table.prefix}{max(used_numbers(base + main_lines + extra_lines, table.prefix)) + 1}"
         if rid != want:
             reasons.append(f"{where}: id {shown(rid, 20)}, the next id of this section is {want}")
@@ -741,24 +785,10 @@ def lesson_only(parent_text: str, head_text: str, added: list[tuple[int, int, st
         if findings:
             reasons += [f"{rid}: {cls}: {shown(seen_as)}" for cls, seen_as in findings]
             continue
-        les = lc.header_columns(lc.split_cells(base[table.header]))[1]
-        lesson = cells[les]
-        plain_seen = [lc.Entry(e.id, plain(e.text), e.path, e.line) for e in seen]
-        try:
-            verdict, nearest = lc.classify(lesson, corpus)
-            mine = lc.classify(lesson, seen) if seen else ("new", [])
-            p_verdict, p_nearest = lc.classify(plain(lesson), plain_corpus)
-            p_mine = lc.classify(plain(lesson), plain_seen) if seen else ("new", [])
-        except lc.ParseError:
-            reasons.append(f"{rid}: the lesson has no words left after normalisation")
-            continue
-        dup = duplicate_of(((verdict, nearest), (p_verdict, p_nearest)))
-        if dup is not None:
-            reasons.append(f"{rid}: duplicate of {dup}")
-            continue
-        dup = duplicate_of((mine, p_mine))
-        if dup is not None:
-            reasons.append(f"{rid}: duplicate of {dup}, inserted in this PR")
+        lesson = cells[lesson_column(base, table)]
+        why, (verdict, nearest), _ = duplicate_check(lesson, corpus, plain_corpus, seen)
+        if why is not None:
+            reasons.append(f"{rid}: {why}")
             continue
         if prs:
             held = lc.pr_holding(lesson, [p for p in prs if p["number"] < pr_number])
