@@ -157,7 +157,7 @@ class Decisions(Notice):
         self.land(rows(11, 3), NOW - timedelta(days=2))
         state, body = self.ok()
         self.assertEqual((state["count"], state["due"], state["action"]), ("3", "false", "close_not_due"))
-        self.assertIn("new lesson id", body)
+        self.assertIn("new lesson row", body)
         self.assertIn('CONTRIBUTING.md, "Releasing a lesson batch"', body)
 
     def test_squash_style_commit_counts_its_committer_date(self) -> None:
@@ -492,6 +492,106 @@ class Accounting(Shapes):
         self.main_moves(BASE.replace(*REWORD))
         self.staging_commit(self.cur().replace(*REWORD))
         self.assert_irregular(*self.ok(), "P1")
+
+    # ── F1: new rows sharing one new id ──────────────────────────────────────
+    def test_an_open_notice_is_not_closed_by_renumbering_rows_to_one_new_id(self) -> None:
+        self.land(rows(11, 15), NOW - timedelta(days=3))
+        self.assertEqual(self.ok()[0]["action"], "notify")
+        text = self.cur()
+        for k in range(12, 26):
+            text = text.replace(f"| L{k} |", "| L11 |")
+        self.staging_commit(text, NOW - timedelta(days=1))
+        state, body = self.ok()
+        self.assertEqual(state["count"], "15")
+        self.assert_irregular(state, body)
+        self.assertIn("14 new row(s) reuse the id of another new row", body.split("\n")[3])
+
+    def test_forty_rows_with_one_new_id(self) -> None:
+        self.staging_commit(insert_after(BASE, "| L9 ", *[row("L11", unique_lesson(900 + k)) for k in range(40)]),
+                            NOW - timedelta(days=2))
+        state, body = self.ok()
+        self.assertEqual(state["count"], "40")
+        self.assert_irregular(state, body)
+
+    def test_140_rows_over_fourteen_new_ids(self) -> None:
+        dup = [row(f"L{11 + k % 14}", unique_lesson(900 + k)) for k in range(140)]
+        self.staging_commit(insert_after(BASE, "| L9 ", *dup), NOW - timedelta(days=2))
+        state, body = self.ok()
+        self.assertEqual(state["count"], "140")
+        self.assert_irregular(state, body)
+
+    def test_two_parallel_prs_taking_the_same_new_id(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=3))
+        self.land([row("L11", unique_lesson(4711))], NOW - timedelta(days=2))
+        state, body = self.ok()
+        self.assertEqual(state["count"], "2")
+        self.assert_irregular(state, body)
+        self.assertIn("1 new row(s) reuse the id of another new row", body.split("\n")[3])
+
+    # ── F2: lines main gained that FORK also has, on an unsynced staging ─────
+    def test_main_gains_a_blank_line_and_a_paragraph(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=3))
+        self.main_moves(BASE + "\nA new closing paragraph by the maintainer.\n")
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["irregular"], state["action"]), ("1", "false", "close_not_due"))
+
+    def test_main_gains_a_section_with_a_table(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=3))
+        sec = ("## 9. Ops\n\n| # | Lesson | Source | What prevents it now |\n|---|---|---|---|\n"
+               + row("O1", unique_lesson(501)) + "\n\n")
+        self.main_moves(BASE.replace("## How a lesson gets here", sec + "## How a lesson gets here"))
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["irregular"], state["action"]), ("1", "false", "close_not_due"))
+
+    def test_main_gained_fence_lines_cannot_hide_fenced_rows(self) -> None:
+        self.main_moves(BASE.replace("## How a lesson gets here", "```\nexample\n```\n\n## How a lesson gets here"))
+        self.staging_commit(insert_after(BASE, "| L9 ", *rows(11, 1), "```", *rows(12, 20), "```"))
+        self.assert_irregular(*self.ok())
+
+    def test_main_gained_fence_lines_cannot_hide_a_fenced_fork_table(self) -> None:
+        self.main_moves(BASE.replace("## How a lesson gets here", "```\nexample\n```\n\n## How a lesson gets here"))
+        self.staging_commit(insert_after(BASE, "| L9 ", *rows(11, 1))
+                            .replace("## 1. Process", "```\n## 1. Process").replace("## 2. CI", "```\n## 2. CI"))
+        self.assert_irregular(*self.ok(), "P1")
+
+    def test_a_main_gained_separator_cannot_turn_a_row_into_a_header(self) -> None:
+        sec = ("## 9. Ops\n\n| # | Lesson | Source | What prevents it now |\n|---|---|---|---|\n"
+               + row("O1", unique_lesson(501)) + "\n\n")
+        self.main_moves(BASE.replace("## How a lesson gets here", sec + "## How a lesson gets here"))
+        self.staging_commit(insert_after(BASE, "| L9 ", *rows(11, 1), "|---|---|---|---|", *rows(12, 20)))
+        self.assert_irregular(*self.ok())
+
+    def test_a_main_gained_blank_line_cannot_orphan_rows(self) -> None:
+        self.main_moves(BASE + "\nPara.\n")
+        self.staging_commit(insert_after(BASE, "| L9 ", *rows(11, 1), "", *rows(12, 20)))
+        self.assert_irregular(*self.ok())
+
+    def test_a_second_copy_of_a_line_main_gained_is_irregular(self) -> None:
+        # Main's lines are allowed once each: a second copy on staging does not account.
+        self.land(rows(11, 1), NOW - timedelta(days=3))
+        self.main_moves(BASE.replace("Prose.\n", "Prose.\nA line main gained.\n"))
+        self.staging_commit(self.cur().replace("Prose.\n", "Prose.\nA line main gained.\nA line main gained.\n"))
+        self.assert_irregular(*self.ok())
+
+    # ── F3 ───────────────────────────────────────────────────────────────────
+    def test_two_fork_lines_swapped(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=3))
+        p1 = next(x for x in BASE.split("\n") if x.startswith("| P1 "))
+        p2 = next(x for x in BASE.split("\n") if x.startswith("| P2 "))
+        self.staging_commit(self.cur().replace(p1, "@@").replace(p2, p1).replace("@@", p2))
+        self.assert_irregular(*self.ok())
+
+    def test_staging_holding_only_some_of_mains_lines_and_no_new_id(self) -> None:
+        # Only the "no new id" rule fires: the line is main's (accounted), no fork row moved.
+        self.main_moves(BASE.replace("Prose.\n", "Prose.\nFirst new line.\n").replace(
+            "Intro prose", "Second new line.\n\nIntro prose"))
+        self.staging_commit(BASE.replace("Prose.\n", "Prose.\nFirst new line.\n"))
+        state, body = self.ok()
+        self.assert_irregular(state, body)
+        top = body.split("\n")[3]
+        self.assertIn("no new lesson row was found", top)
+        self.assertNotIn("not counted new rows", top)
+        self.assertNotIn("missing or different", top)
 
     # ── squash releases ──────────────────────────────────────────────────────
     def squash_release(self) -> None:

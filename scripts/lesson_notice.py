@@ -24,24 +24,29 @@ a row removed, renumbered or reworded there) never count and never date anything
 1. staging's file is the fork's or main's (the same blob): staging holds nothing of its
    own. action close_released, count 0. This is the only way to close_released.
 2. Otherwise staging changed the file since the fork:
-   - new ids: ids of staging's rows that are neither at FORK nor on main. count = their
-     number.
+   - new rows: staging's rows whose id is neither at FORK nor on main. count = the number
+     of new ROWS (not of distinct ids), so rows sharing one new id never shrink it.
    - irregular when ANY of:
-     - line accounting fails: staging's lines, less each counted new row line once and
-       each line main gained since the fork once (multisets, so a second copy of a new
-       row or of a fork row is not accounted for), are not FORK's lines exactly, in order.
-       So anything other than new rows in existing tables (a new table, prose, a fence, a
-       blank line inside a table, an indented or duplicated row) is irregular at once,
-       however many intact new rows wait beside it;
+     - two or more new rows share one new id (two lesson PRs may have taken the same id);
+     - line accounting fails. Walking staging's lines in order, each is FORK's next line
+       (matched first, in order), else a counted new row line (once each), else a line
+       main gained since the fork (once each); anything else, or a FORK line never
+       reached, does not account. So anything other than new rows in existing tables (a
+       new table, prose, a fence, a blank line inside a table, an indented, duplicated or
+       moved row) is irregular at once, however many intact new rows wait beside it;
      - a row at FORK is missing or different on staging (named by id; this also catches
        main's own edit copied onto staging without a sync);
-     - the file changed but no new id was found.
+     - the file changed but no new row was found (e.g. staging holds only some of the
+       lines main gained).
      (A "fewer lessons tables than FORK" rule is not needed: every lessons table holds a
      row, so a table that stops parsing loses FORK rows or changes lines.)
-     The body's first lines say so and list the unaccounted lines (the first ODD_LIST,
-     each cut at ODD_CUT characters); a person must look.
-   - due = irregular, or count >= DUE_COUNT (15), or the oldest new id has waited
+     The body's first lines say so and list the lines that do not account (the first
+     ODD_LIST, each cut at ODD_CUT characters); a person must look.
+   - due = irregular, or count >= DUE_COUNT (15), or the oldest new row has waited
      DUE_DAYS (14) whole days. due: action notify; else close_not_due.
+   Known limits: an unsynced staging may add, once each, a line main gained since the
+   fork without being flagged. Ids with non-ASCII digits or other odd forms are counted as
+   new ids, not flagged (the summary shows them).
 main not being an ancestor of staging (staging lacks main's latest commit) is a note in
 the body only.
 
@@ -64,7 +69,7 @@ body.md: a marker line `<!-- lesson-batch staging=<sha> -->`, a short header (wh
 irregular, the counts, the oldest age, the three commits, where releasing a batch is
 described), then lesson_batch.py's summary of what staging changed since the fork
 (base=FORK, head=staging; with its maintainer-edit listing when irregular), without its
-advice about a CI label (an issue is not a PR). Over MAX_SUMMARY_ROWS (300) new ids, or
+advice about a CI label (an issue is not a PR). Over MAX_SUMMARY_ROWS (300) new rows, or
 when the summary cannot be made, the body says so and why instead: the state is written
 anyway, so a waiting batch is never hidden. The body is at most BODY_CAP (60000)
 characters and UTF-8 bytes; a cut one is closed (an open code block or <details>) and ends
@@ -228,29 +233,39 @@ def fork_point(git: lg.Git, main: str, staging: str) -> str:
 
 
 def unaccounted(staging_text: str, fork_text: str, main_text: str, new_lines: list[str]) -> list[str]:
-    """Line accounting. Staging's lines, less each counted new row line once and each line
-    main gained since the fork once (multisets: a second copy is not accounted for), must be
-    FORK's lines exactly, in order. Returns what differs, one entry per line ("staging line
-    N: text" or "fork line N, missing on staging: text"); empty when the lines account."""
+    """Line accounting. Walking staging's lines in order, each line is, first, FORK's next
+    line (FORK's lines are matched in order before anything else is spent); else a counted
+    new row line, once each; else a line main gained since the fork, once each (multisets:
+    a second copy is not accounted for); else unaccounted. The lines account when nothing is
+    unaccounted and every FORK line was reached. Returns what differs, one entry per line
+    ("staging line N: text" or "fork line N, missing on staging: text"); empty when the
+    lines account."""
     fork_lines = fork_text.split("\n")
-    allowed = Counter(new_lines) + (Counter(main_text.split("\n")) - Counter(fork_lines))
-    kept: list[tuple[int, str]] = []
+    new_left = Counter(new_lines)
+    main_left = Counter(main_text.split("\n")) - Counter(fork_lines)
+    kept: list[tuple[int, str]] = []        # FORK-matched and unaccounted lines, for the listing
+    at, clean = 0, True
     for n, line in enumerate(staging_text.split("\n"), 1):
-        if allowed[line] > 0:
-            allowed[line] -= 1
-        else:
+        if at < len(fork_lines) and line == fork_lines[at]:
+            at += 1
             kept.append((n, line))
-    rest = [line for _, line in kept]
-    if rest == fork_lines:
+        elif new_left[line] > 0:
+            new_left[line] -= 1
+        elif main_left[line] > 0:
+            main_left[line] -= 1
+        else:
+            clean = False
+            kept.append((n, line))
+    if clean and at == len(fork_lines):
         return []
     out = []
-    sm = difflib.SequenceMatcher(None, fork_lines, rest, autojunk=False)
+    sm = difflib.SequenceMatcher(None, fork_lines, [line for _, line in kept], autojunk=False)
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
             continue
         out += [f"staging line {kept[j][0]}: {kept[j][1]}" for j in range(j1, j2)]
         out += [f"fork line {i + 1}, missing on staging: {fork_lines[i]}" for i in range(i1, i2)]
-    return out
+    return out or ["(the lines do not account; see the summary below)"]
 
 
 def notice(args: argparse.Namespace) -> int:
@@ -283,10 +298,12 @@ def notice(args: argparse.Namespace) -> int:
         new = [k for k in dict.fromkeys(staging_keys) if k[0] not in known]
         new_ids = list(dict.fromkeys(rid for rid, _ in new))
         landed = landing_times(git, args.staging, set(new))
-        age_of: dict[str, int] = {}
-        for key in new:
-            age_of[key[0]] = max(age_of.get(key[0], 0), max(0, now - landed[key]) // 86400)
-        count, oldest = len(new_ids), max(age_of.values(), default=0)
+        # count: new ROWS, so rows sharing one new id never shrink the count.
+        count = len(new)
+        oldest = max((max(0, now - landed[key]) // 86400 for key in new), default=0)
+        if len(new) != len(new_ids):
+            why.append(f"{len(new) - len(new_ids)} new row(s) reuse the id of another new row (two lesson PRs "
+                       "may have taken the same id)")
         odd = unaccounted(staging_text, fork_text, main_text, [line for _, line in new])
         if odd:
             why.append(f"staging changes lines that are not counted new rows ({len(odd)} line(s), listed below)")
@@ -318,9 +335,10 @@ def notice(args: argparse.Namespace) -> int:
             shown = [x if len(x) <= ODD_CUT else x[:ODD_CUT] + " [cut]" for x in odd[:ODD_LIST]]
             head += ["Lines that are not counted new rows:", ""] + lb.block(shown)
             head += ([f"... and {len(odd) - ODD_LIST} more."] if len(odd) > ODD_LIST else []) + [""]
-    head += [f"- **{count}** new lesson id(s) on staging are not on main yet; the oldest landed **{oldest}** "
-             "day(s) ago. (This counts new ids; the summary below counts inserted lines and may differ.)",
-             f"- Due when at least {DUE_COUNT} new ids wait, the oldest has waited {DUE_DAYS} days, or staging "
+    head += [f"- **{count}** new lesson row(s) on staging are not on main yet (rows whose id is neither at the "
+             f"fork nor on main); the oldest landed **{oldest}** day(s) ago. (The summary below counts inserted "
+             "lines and may differ.)",
+             f"- Due when at least {DUE_COUNT} new rows wait, the oldest has waited {DUE_DAYS} days, or staging "
              f"changes the file in another way: {'**due**' if due else 'not due'}.",
              f"- staging {lb.code(args.staging)}, main {lb.code(args.main)}, forked at {lb.code(fork)}.",
              f"- {RELEASING}"]
@@ -330,7 +348,7 @@ def notice(args: argparse.Namespace) -> int:
     if action == "close_released":
         summary = ["Staging holds no lesson change of its own: nothing waits for review."]
     elif count > MAX_SUMMARY_ROWS:
-        summary = [f"**The batch summary was not generated**: {count} new ids are over {MAX_SUMMARY_ROWS}. "
+        summary = [f"**The batch summary was not generated**: {count} new rows are over {MAX_SUMMARY_ROWS}. "
                    "To read it, run lesson_batch.py --summary locally on the fork and staging commits above."]
     else:
         # What staging changed since it forked: the fork is the base (main itself when synced).

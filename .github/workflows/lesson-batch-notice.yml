@@ -2,15 +2,15 @@ name: Lesson batch notice
 
 # Once a day: is a batch of lessons on `staging` ready for the maintainer's review?
 # scripts/lesson_notice.py compares staging with the commit it forked from main (the merge
-# base): the new lesson ids it holds, how long the oldest has waited (the date GitHub merged
+# base): the new lesson rows it holds, how long the oldest has waited (the date GitHub merged
 # it into staging, never a date the contributor wrote), and whether it changes the lessons
 # file in any other way (irregular). It writes state.txt, whose `action` this workflow
 # follows, and the issue body:
-#   notify          due (15 new ids, the oldest 14 days old, or irregular): open the issue
+#   notify          due (15 new rows, the oldest 14 days old, or irregular): open the issue
 #                   "Lesson batch ready for review", or update the open one.
 #   close_released  staging holds nothing of its own (its file is the fork's or main's):
 #                   close it, "Batch released."
-#   close_not_due   new ids wait, not enough or not long enough: close it.
+#   close_not_due   new rows wait, not enough or not long enough: close it.
 # Anything on staging's lessons file other than new rows in existing tables (a new table,
 # prose, a fence, a blank line inside a table, an edited or removed row) opens the notice
 # at once, however many intact new rows wait beside it.

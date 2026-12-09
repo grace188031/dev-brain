@@ -8,9 +8,9 @@ following release.
 
 - **Lesson batch notice.** `.github/workflows/lesson-batch-notice.yml` runs once a day (and by
   hand, from `main` only) and asks `scripts/lesson_notice.py` what `staging` holds of its own
-  since it forked from `main`. That is the new lesson ids, and how long the oldest has waited,
+  since it forked from `main`. That is the new lesson rows, and how long the oldest has waited,
   counted from the date GitHub merged it into staging (a date the contributor wrote is never
-  read). It also asks whether staging changes the lessons file in any other way. At 15 new ids,
+  read). It also asks whether staging changes the lessons file in any other way. At 15 new rows,
   when the oldest is 14 days old, or on any other change, it opens one issue "Lesson batch
   ready for review" holding the batch summary of `scripts/lesson_batch.py`, or updates the open
   one. It closes the issue when staging holds nothing of its own ("Batch released.") or when
