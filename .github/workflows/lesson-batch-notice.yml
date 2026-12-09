@@ -1,11 +1,16 @@
 name: Lesson batch notice
 
 # Once a day: is a batch of lessons on `staging` ready for the maintainer's review?
-# scripts/lesson_notice.py counts the lesson rows on staging that are not on main and how
+# scripts/lesson_notice.py counts the new lesson ids on staging that are not on main and how
 # long the oldest has waited (the date GitHub merged it into staging, never a date the
-# contributor wrote). When the batch is due (15 rows, or the oldest 14 days old) this
-# workflow opens one issue titled "Lesson batch ready for review" with the batch summary,
-# or updates the open one; when no row waits any more it closes it. Nothing else.
+# contributor wrote). It writes state.txt, whose `action` this workflow follows, and the
+# issue body:
+#   notify          due (15 new ids, the oldest 14 days old, or staging changes released
+#                   rows): open the issue "Lesson batch ready for review", or update it.
+#   close_released  nothing waits and staging's rows equal main's: close it.
+#   close_not_due   rows wait but not enough or not long enough: close it.
+#   refresh         nothing new waits but the rows differ (staging behind main): update the
+#                   open issue only.
 #
 # - It writes only to this repository's issues, with the built-in token (issues: write,
 #   contents: read), and only in the Notify step. No stored secret, no bot account.
@@ -14,10 +19,16 @@ name: Lesson batch notice
 #   checked out, imported or executed.
 # - The issue body is passed as a file; nothing from staging reaches a command line, an
 #   expression in run: text, or a step output.
+# - Sync main into staging only by pull request (GitHub's merge commit has staging as its
+#   first parent). A local merge with main as the first parent would put main's history on
+#   staging's first-parent line and reset every waiting row's landing date.
+# - An issue the maintainer closes by hand is not reopened for the same staging commit (the
+#   body carries a marker with it); the next lesson that lands opens a new one.
 # - GitHub disables a scheduled workflow after 60 days without activity in the
 #   repository; re-enable it from the Actions tab (or run it by hand) when that happens.
-# - scripts/ci/tests/test-literals.sh section 12 pins the triggers, permissions and token
-#   use of this file.
+# - scripts/ci/tests/test-literals.sh section 12 pins this file's triggers, permissions,
+#   token use and run text; scripts/ci/tests/test-notice-notify.sh runs the Notify step's
+#   own text against a stub gh.
 on:
   schedule:
     - cron: '37 6 * * *'
@@ -69,8 +80,10 @@ jobs:
           python3 -I scripts/lesson_notice.py --repo . --main "$MAIN" --staging "$STAGING" --now "$NOW" --out-dir "$D"
           cat "$D/state.txt"
 
-      # The only step with the token. It reads state.txt (each value re-checked) and
-      # passes body.md to gh as a file.
+      # The only step with the token. It reads state.txt (each value re-checked), finds the
+      # issues this workflow opened (exact title, the built-in bot as author: anyone can open
+      # an issue with the same title, and it is ignored), and does what `action` says. The
+      # body reaches gh as a file. Any failed API call fails the step before it writes.
       - name: Notify
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,38 +92,48 @@ jobs:
           set -euo pipefail
           D="$RUNNER_TEMP/notice"
           TITLE='Lesson batch ready for review'
-          [ "$(wc -l < "$D/state.txt")" -eq 5 ] || { echo "::error::state.txt is not five lines."; exit 1; }
+          [ "$(wc -l < "$D/state.txt")" -eq 6 ] || { echo "::error::state.txt is not six lines."; exit 1; }
           get() { sed -n "s/^$1=//p" "$D/state.txt"; }
-          COUNT=$(get count); OLDEST=$(get oldest_days); DUE=$(get due); STAGING=$(get staging); MAIN=$(get main)
+          COUNT=$(get count); OLDEST=$(get oldest_days); DUE=$(get due); STAGING=$(get staging); MAIN=$(get main); ACTION=$(get action)
           [[ "$COUNT" =~ ^[0-9]{1,9}$ ]] || { echo "::error::count is not a number."; exit 1; }
           [[ "$OLDEST" =~ ^[0-9]{1,9}$ ]] || { echo "::error::oldest_days is not a number."; exit 1; }
           [[ "$DUE" =~ ^(true|false)$ ]] || { echo "::error::due is not true or false."; exit 1; }
           [[ "$STAGING" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::staging is not 40 hex characters."; exit 1; }
           [[ "$MAIN" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::main is not 40 hex characters."; exit 1; }
-          echo "count=$COUNT oldest_days=$OLDEST due=$DUE staging=$STAGING main=$MAIN"
-          # The open issues this workflow opened: the exact title AND the built-in bot as
-          # author (anyone can open an issue with the same title; it is ignored).
-          gh api --paginate --slurp "repos/$REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" > "$D/issues.json"
-          OPEN=$(jq -r --arg t "$TITLE" '[.[][] | select((.html_url | contains("/issues/")) and .title == $t
-            and .user.login == "github-actions[bot]" and .user.type == "Bot") | .number] | sort | .[]' "$D/issues.json")
-          NUMS=()
+          [[ "$ACTION" =~ ^(notify|close_released|close_not_due|refresh)$ ]] || { echo "::error::action is not a known action."; exit 1; }
+          echo "count=$COUNT oldest_days=$OLDEST due=$DUE staging=$STAGING main=$MAIN action=$ACTION"
+          MARK="<!-- lesson-batch staging=$STAGING -->"
+          FILTER='[.[][] | select((.html_url | contains("/issues/")) and .title == $t and .user.login == "github-actions[bot]" and .user.type == "Bot")]'
+          gh api --paginate --slurp "repos/$REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" > "$D/open.json"
+          OPEN=$(jq -r --arg t "$TITLE" "$FILTER"' | sort_by(.number) | .[].number' "$D/open.json")
+          FIRST=""; REST=""
           for n in $OPEN; do
             [[ "$n" =~ ^[0-9]+$ ]] || { echo "::error::An issue number is not a number."; exit 1; }
-            NUMS+=("$n")
+            if [ -z "$FIRST" ]; then FIRST=$n; else REST="$REST $n"; fi
           done
-          echo "open notice issues: ${NUMS[*]:-none}"
-          # More than one: keep the lowest, close the others.
-          for n in "${NUMS[@]:1}"; do
-            gh issue close "$n" --repo "$REPO" --comment "Duplicate of #${NUMS[0]}."
-          done
-          if [ "$DUE" = true ]; then
-            if [ "${#NUMS[@]}" -eq 0 ]; then
-              gh issue create --repo "$REPO" --title "$TITLE" --body-file "$D/body.md"
-            else
-              gh issue edit "${NUMS[0]}" --repo "$REPO" --body-file "$D/body.md"
-            fi
-          elif [ "$COUNT" -eq 0 ] && [ "${#NUMS[@]}" -gt 0 ]; then
-            gh issue close "${NUMS[0]}" --repo "$REPO" --comment "Batch released or emptied."
-          else
-            echo "Nothing to do."
-          fi
+          echo "open notice issues: ${FIRST:-none}$REST"
+          close_all() { for n in $FIRST $REST; do gh issue close "$n" --repo "$REPO" --comment "$1"; done; }
+          dedupe() { for n in $REST; do gh issue close "$n" --repo "$REPO" --comment "Duplicate of #$FIRST."; done; }
+          case "$ACTION" in
+            notify)
+              dedupe
+              if [ -n "$FIRST" ]; then
+                gh issue edit "$FIRST" --repo "$REPO" --body-file "$D/body.md"
+              else
+                # Closed by hand for this very staging commit: do not open it again.
+                gh api --paginate --slurp "repos/$REPO/issues?state=closed&creator=github-actions%5Bbot%5D&per_page=100" > "$D/closed.json"
+                jq -r --arg t "$TITLE" "$FILTER"' | sort_by(.closed_at) | last | .body // ""' "$D/closed.json" | tr -d '\r' > "$D/last-closed.md"
+                if grep -qxF -- "$MARK" "$D/last-closed.md"; then
+                  echo "The last notice for staging $STAGING was closed by hand: not opened again."
+                else
+                  gh issue create --repo "$REPO" --title "$TITLE" --body-file "$D/body.md"
+                fi
+              fi
+              ;;
+            close_released) close_all "Batch released." ;;
+            close_not_due) close_all "No longer due: $COUNT rows wait, oldest $OLDEST days." ;;
+            refresh)
+              dedupe
+              if [ -n "$FIRST" ]; then gh issue edit "$FIRST" --repo "$REPO" --body-file "$D/body.md"; fi
+              ;;
+          esac

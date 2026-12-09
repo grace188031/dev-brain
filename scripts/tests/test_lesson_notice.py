@@ -82,7 +82,9 @@ class Notice(unittest.TestCase):
         text = insert_after(BASE, "| L9 ", *self.added)
         when = authored or merged
         contrib = self.repo.at(when, when).commit([self.staging], {LPATH: text}, "docs(lessons): rows\n")
-        self.staging = self.repo.at(merged).commit([self.staging, contrib], {LPATH: text}, "Merge pull request\n")
+        # The merge's AUTHOR date differs from its committer date: only the committer date counts.
+        self.staging = self.repo.at(merged, merged - timedelta(days=100)).commit(
+            [self.staging, contrib], {LPATH: text}, "Merge pull request\n")
 
     # ── running ──────────────────────────────────────────────────────────────
     def args(self, main: str | None = None, staging: str | None = None, now: str = NOW_ARG) -> list[str]:
@@ -102,7 +104,7 @@ class Notice(unittest.TestCase):
         lines = (self.out / "state.txt").read_text(encoding="utf-8").split("\n")
         self.assertEqual(lines[-1], "", "state.txt ends with a newline")
         keys = [ln.split("=", 1)[0] for ln in lines[:-1]]
-        self.assertEqual(keys, ["count", "oldest_days", "due", "staging", "main"])
+        self.assertEqual(keys, ["count", "oldest_days", "due", "staging", "main", "action"])
         state = dict(ln.split("=", 1) for ln in lines[:-1])
         return state, (self.out / "body.md").read_text(encoding="utf-8")
 
@@ -118,7 +120,8 @@ class Decisions(Notice):
     def test_no_candidates(self) -> None:
         state, body = self.ok()
         self.assertEqual(state, {"count": "0", "oldest_days": "0", "due": "false",
-                                 "staging": self.staging, "main": self.main})
+                                 "staging": self.staging, "main": self.main, "action": "close_released"})
+        self.assertEqual(body.split("\n")[0], f"<!-- lesson-batch staging={self.staging} -->")
         self.assertIn(self.staging, body)
         self.assertIn("No lesson rows in this change.", body)
 
@@ -135,7 +138,7 @@ class Decisions(Notice):
         self.land(rows(11, 8), NOW - timedelta(days=1))
         self.land(rows(19, 7), NOW - timedelta(hours=3))
         state, _ = self.ok()
-        self.assertEqual((state["count"], state["oldest_days"], state["due"]), ("15", "1", "true"))
+        self.assertEqual((state["count"], state["oldest_days"], state["due"], state["action"]), ("15", "1", "true", "notify"))
 
     def test_one_row_fourteen_days_old_is_due(self) -> None:
         self.land(rows(11, 1), NOW - timedelta(days=14))
@@ -149,6 +152,29 @@ class Decisions(Notice):
         self.land(rows(11, 1), NOW - timedelta(days=1), authored=NOW - timedelta(days=100))
         state, _ = self.ok()
         self.assertEqual((state["count"], state["oldest_days"], state["due"]), ("1", "1", "false"))
+
+    def test_young_rows_not_due_close(self) -> None:
+        self.land(rows(11, 3), NOW - timedelta(days=2))
+        state, body = self.ok()
+        self.assertEqual((state["count"], state["due"], state["action"]), ("3", "false", "close_not_due"))
+        self.assertIn("new lesson id", body)
+        self.assertIn('CONTRIBUTING.md, "Releasing a lesson batch"', body)
+
+    def test_squash_style_commit_counts_its_committer_date(self) -> None:
+        # One first-parent commit (no merge) authored in 2020, committed now: age 0.
+        text = insert_after(BASE, "| L9 ", *rows(11, 1))
+        self.staging = self.repo.at(NOW, datetime(2020, 1, 1, tzinfo=timezone.utc)).commit(
+            [self.staging], {LPATH: text}, "squash\n")
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["oldest_days"], state["due"]), ("1", "0", "false"))
+
+    def test_editing_a_waiting_row_restarts_its_clock(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=20))
+        edited = [self.added[0].replace("stay apart.", "stay apart, edited.")]
+        self.added = []
+        self.land(edited, NOW - timedelta(days=3))
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["oldest_days"], state["due"]), ("1", "3", "false"))
 
     def test_future_dated_merge_counts_as_age_zero(self) -> None:
         self.land(rows(11, 1), NOW + timedelta(days=30))
@@ -166,9 +192,82 @@ class Decisions(Notice):
         main_text = insert_after(BASE, "| S1 ", row("S2", unique_lesson(99)))
         main2 = self.repo.at(NOW - timedelta(days=1)).commit([self.main], {LPATH: main_text}, "release\n")
         state, body = self.ok(main=main2)
-        self.assertEqual((state["count"], state["main"]), ("1", main2))
+        self.assertEqual((state["count"], state["main"], state["due"], state["action"]), ("1", main2, "false", "close_not_due"))
         self.assertIn("behind main", body)
+        self.assertIn("sync", body)
         self.assertIn("S2", body)
+        self.assertNotIn("re-run", body)
+
+
+class Shapes(Notice):
+    """What counts: new ids only; released rows that differ are listed, never counted."""
+
+    def test_row_reworded_on_main_with_nothing_waiting_refreshes(self) -> None:
+        # main rewords P1 after staging forked: main is not an ancestor of staging, so staging
+        # is behind; nothing waits, but the row sets differ, so the issue is only refreshed
+        # (a close would hide that staging must be synced first).
+        text = BASE.replace("the story doc lands before any code.", "the story doc lands first.")
+        main2 = self.repo.at(NOW - timedelta(days=1)).commit([self.main], {LPATH: text}, "reword\n")
+        state, body = self.ok(main=main2)
+        self.assertEqual((state["count"], state["due"], state["action"]), ("0", "false", "refresh"))
+        self.assertIn("behind main", body)
+        self.assertIn("P1", body)
+
+    def test_released_row_reworded_on_staging_is_due(self) -> None:
+        text = BASE.replace("the story doc lands before any code.", "the story doc lands first.")
+        self.staging = self.repo.at(NOW - timedelta(days=1)).commit([self.staging], {LPATH: text}, "reword\n")
+        state, body = self.ok()
+        self.assertEqual((state["count"], state["due"], state["action"]), ("0", "true", "notify"))
+        self.assertIn("staging changes released rows", body)
+        self.assertIn("P1", body)
+        self.assertNotIn("re-run", body)
+        self.assertNotIn("lessons-maintainer-edit", body)
+
+    def test_retract_then_readd_counts_from_the_newest_arrival(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=20))
+        self.added = []
+        self.staging = self.repo.at(NOW - timedelta(days=10)).commit([self.staging], {LPATH: BASE}, "retract\n")
+        self.land(rows(11, 1), NOW - timedelta(days=2))
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["oldest_days"], state["due"]), ("1", "2", "false"))
+
+    def test_sync_merge_from_main_keeps_the_landing_date(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=20))
+        s2 = row("S2", unique_lesson(77))
+        main2 = self.repo.at(NOW - timedelta(days=3)).commit(
+            [self.main], {LPATH: insert_after(BASE, "| S1 ", s2)}, "release\n")
+        synced = insert_after(insert_after(BASE, "| L9 ", *self.added), "| S1 ", s2)
+        self.staging = self.repo.at(NOW - timedelta(days=1)).commit([self.staging, main2], {LPATH: synced}, "sync\n")
+        state, _ = self.ok(main=main2)
+        self.assertEqual((state["count"], state["oldest_days"], state["due"]), ("1", "20", "true"))
+
+    def test_row_inside_a_fence_is_not_a_candidate(self) -> None:
+        text = BASE + "\n```text\n| L50 | a fenced example row | x | y |\n```\n"
+        self.staging = self.repo.at(NOW - timedelta(days=30)).commit([self.staging], {LPATH: text}, "fence\n")
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["action"]), ("0", "close_released"))
+
+    def broken_on_top_of_twenty(self, breaker) -> tuple[dict[str, str], str]:
+        self.land(rows(11, 20), NOW - timedelta(days=1))
+        text = breaker(insert_after(BASE, "| L9 ", *self.added))
+        self.staging = self.repo.at(NOW - timedelta(hours=1)).commit([self.staging], {LPATH: text}, "break\n")
+        return self.ok()
+
+    def assert_never_closed(self, state: dict[str, str], body: str) -> None:
+        self.assertEqual((state["due"], state["action"]), ("true", "notify"))
+        self.assertIn("staging changes released rows", body)
+
+    def test_foreign_prefix_row_in_the_table_is_due_not_closed(self) -> None:
+        self.assert_never_closed(*self.broken_on_top_of_twenty(
+            lambda t: insert_after(t, "| L30 ", row("X1", unique_lesson(5)))))
+
+    def test_skip_marker_before_the_header_is_due_not_closed(self) -> None:
+        self.assert_never_closed(*self.broken_on_top_of_twenty(
+            lambda t: t.replace("## 8. LLM pipelines\n\n", "## 8. LLM pipelines\n\n<!-- dev-brain:skip -->\n")))
+
+    def test_unbalanced_fence_near_the_top_is_due_not_closed(self) -> None:
+        self.assert_never_closed(*self.broken_on_top_of_twenty(
+            lambda t: t.replace("# LESSONS\n", "# LESSONS\n\n```\n", 1)))
 
 
 class Body(Notice):
@@ -203,7 +302,62 @@ class Body(Notice):
         self.assertIn("boom here", body)
 
 
+    def test_over_300_rows_skips_the_summary(self) -> None:
+        self.land(rows(11, 301), NOW - timedelta(days=1))
+        state, body = self.ok()
+        self.assertEqual((state["count"], state["action"]), ("301", "notify"))
+        self.assertIn("summary was not generated", body)
+        self.assertIn("run", body)
+        self.assertNotIn("## Lesson batch", body)
+
+
+class Capped(unittest.TestCase):
+    TAIL = "**truncated**: run the summary locally"
+
+    def cap(self, rest: str, cap: int) -> str:
+        import lesson_notice
+        out = lesson_notice.capped("<!-- m -->\n# head\n", rest, cap, self.TAIL)
+        self.assertLessEqual(len(out), cap)
+        self.assertLessEqual(len(out.encode("utf-8")), min(cap, 64999))
+        return out
+
+    def test_cut_inside_a_fence_is_closed(self) -> None:
+        out = self.cap("intro\n````text\n" + "row line\n" * 2000 + "````\nafter\n", 3000)
+        lines = out.rstrip("\n").split("\n")
+        self.assertIn("````", lines[-3:])
+        self.assertEqual(sum(1 for x in lines if x.startswith("````")), 2)
+        self.assertIn("truncated", lines[-1])
+
+    def test_cut_inside_details_is_closed(self) -> None:
+        out = self.cap("<details>\n<summary>x</summary>\n\n" + "- item\n" * 2000 + "</details>\n", 3000)
+        self.assertEqual(out.count("<details>"), out.count("</details>"))
+
+    def test_four_byte_characters_hold_the_byte_cap(self) -> None:
+        import lesson_notice
+        out = self.cap(("\U0001D11E" * 50 + "\n") * 5000, lesson_notice.BODY_CAP)
+        self.assertLess(len(out.encode("utf-8")), 65000)
+        self.assertIn("truncated", out)
+
+    def test_long_backtick_fence_falls_back_to_header_and_tail(self) -> None:
+        fence = "`" * 2500
+        out = self.cap("x\n" + fence + "text\n" + "row\n" * 400 + fence + "\n", 3000)
+        self.assertNotIn(fence, out)
+        self.assertTrue(out.startswith("<!-- m -->\n# head\n"))
+        self.assertIn("truncated", out)
+
+    def test_short_body_is_unchanged(self) -> None:
+        self.assertEqual(self.cap("short\n", 3000), "<!-- m -->\n# head\nshort\n")
+
+
 class Errors(Notice):
+    def test_unexpected_error_in_the_walk_is_exit_2(self) -> None:
+        import lesson_notice
+        self.land(rows(11, 1), NOW - timedelta(days=1))
+        with mock.patch.object(lesson_notice, "rows_at", side_effect=RuntimeError("x")):
+            rc, _ = self.in_process()
+        self.assertEqual(rc, 2)
+        self.assertFalse((self.out / "state.txt").exists())
+
     def test_bad_sha_is_exit_2(self) -> None:
         r = self.run_tool(main="not-a-sha")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)

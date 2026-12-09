@@ -5,8 +5,8 @@ Lesson rows land on `staging` one PR at a time (scripts/lesson_gate.py, then a m
 commit GitHub writes). They reach `main` only in a release PR the maintainer reviews with
 scripts/lesson_batch.py's summary. This script tells the maintainer when that review is
 due; .github/workflows/lesson-batch-notice.yml runs it once a day and opens, updates or
-closes one issue from what it writes. It reads both commits through git plumbing only
-(lesson_gate.Git): nothing of staging is checked out, imported or executed.
+closes one issue as state.txt's `action` says. It reads both commits through git plumbing
+only (lesson_gate.Git): nothing of staging is checked out, imported or executed.
 
   lesson_notice.py --repo PATH --main SHA --staging SHA --now ISO-8601-UTC --out-dir DIR
 
@@ -14,32 +14,51 @@ closes one issue from what it writes. It reads both commits through git plumbing
   --now      the current time, `YYYY-MM-DDTHH:MM:SSZ` (given, so a run is reproducible).
   --out-dir  created when missing; state.txt and body.md are written there.
 
-A candidate is a row of a lessons table (lesson_gate.tables, outside fenced code) in
-skills/lessons/LESSONS.md at the staging commit that is not, by id and exact line, at the
-main commit. Its landing time is the committer date of the commit on staging's
-FIRST-PARENT history (git log --first-parent, newest first) where it arrived: the oldest
-commit of the unbroken run, from the staging tip back, whose file holds the row. That is
+Rows are the rows of lessons tables in skills/lessons/LESSONS.md (lesson_gate.tables:
+outside fenced code, one id prefix per table, not skip-marked), each read as (id, line).
+
+- A candidate is a staging row whose id is not on main. Candidates are counted by id.
+- A staging row whose id is on main with another line, and a main id missing from staging,
+  are differences in released rows: listed in the body, never counted, never dated.
+
+Landing time of a candidate: the committer date (never the author date) of the commit on
+staging's FIRST-PARENT history (newest first) where its exact line arrived: the oldest
+commit of the unbroken run, from the staging tip back, whose file holds that line. That is
 the merge commit GitHub wrote when the lesson PR merged; the contributor's own commit is a
 second parent and its dates (forgeable) are never read. A row retracted and added again
-counts from its newest arrival. A commit dated after --now counts as age 0. An older
-first-parent commit whose file cannot be read (missing, not a regular file, too large, not
-UTF-8) holds no rows.
+counts from its newest arrival, and editing a waiting row restarts its clock (the edited
+line is a new arrival). A commit dated after --now counts as age 0. An older first-parent
+commit whose file cannot be read (missing, not a regular file, too large, not UTF-8) holds
+no rows; a git failure is exit 2.
 
-Due when there are at least DUE_COUNT (15) candidates, or the oldest landed at least
-DUE_DAYS (14) whole days before --now.
+Direction: `git merge-base --is-ancestor main staging`.
+- main is an ancestor of staging and released rows differ: staging edits or drops a
+  released row (or a table of it stopped parsing). That is due on its own, and the summary
+  is made in lesson_batch's maintainer-edit mode, which lists the edit.
+- main is not an ancestor: staging is behind main (sync it first). Not due on its own.
+
+Due when there are at least DUE_COUNT (15) candidates, the oldest landed at least DUE_DAYS
+(14) whole days before --now, or staging changes released rows (above).
 
 state.txt, one `key=value` per line, in this order, each value checked before it is
-written: count=<digits>, oldest_days=<digits>, due=true|false, staging=<sha>, main=<sha>.
+written: count=<digits>, oldest_days=<digits>, due=true|false, staging=<sha>, main=<sha>,
+action=<one of ACTIONS>:
+  notify          due.
+  close_released  not due, no candidate, staging's rows equal main's.
+  close_not_due   not due, candidates wait.
+  refresh         not due, no candidate, the rows differ (staging behind main).
 
-body.md: a short header (the counts, the oldest age, both commits, where the release PR is
-described), then lesson_batch.py's summary for base=main, head=staging. When staging lacks
-rows main has (staging behind main), the header says so. When the summary cannot be made,
-the body says so and why: the state is written anyway, so a waiting batch is never hidden.
-The body is at most BODY_CAP (60000) characters; a cut one is closed (an open code block or
-<details>) and ends with a line saying it was truncated.
+body.md: a marker line `<!-- lesson-batch staging=<sha> -->`, a short header (the counts,
+the oldest age, both commits, the differences in released rows, where releasing a batch is
+described), then lesson_batch.py's summary for base=main, head=staging, without its advice
+about a CI label (an issue is not a PR). Over MAX_SUMMARY_ROWS (300) candidates, or when
+the summary cannot be made, the body says so and why instead: the state is written anyway,
+so a waiting batch is never hidden. The body is at most BODY_CAP (60000) characters and
+UTF-8 bytes; a cut one is closed (an open code block or <details>) and ends with a line
+saying it was truncated, or, when even that does not fit, is the header and that line.
 
-Exit 0 when both files are written (due or not); 2 on bad arguments, a git failure or an
-unreadable file at either commit's tip.
+Exit 0 when both files are written (any action); 2 on bad arguments, a git failure, an
+unreadable file at either tip, or anything unexpected.
 """
 
 from __future__ import annotations
@@ -57,10 +76,15 @@ import lessons_check as lc  # noqa: E402
 
 DUE_COUNT = 15
 DUE_DAYS = 14
-BODY_CAP = 60000
+BODY_CAP = 60000                    # characters and UTF-8 bytes (GitHub's issue body limit is 65536)
+MAX_SUMMARY_ROWS = 300
+ACTIONS = ("notify", "close_released", "close_not_due", "refresh")
 NOW_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 DIGITS = re.compile(r"[0-9]+")
 BOOL = re.compile(r"true|false")
+ACTION_RE = re.compile("|".join(ACTIONS))
+MARKER = "<!-- lesson-batch staging={sha} -->"
+RELEASING = 'How to release a batch: see CONTRIBUTING.md, "Releasing a lesson batch".'
 TRUNCATED = ("**The summary was truncated** at {cap} characters: run the summary locally "
              "(`python3 scripts/lesson_batch.py --repo . --base {main} --head {staging} --summary`).")
 FENCE_OPEN = re.compile(r"(`{3,})text")
@@ -87,8 +111,8 @@ def read_tip(git: lg.Git, sha: str, what: str) -> str:
 
 
 def landing_times(git: lg.Git, staging: str, candidates: set[Key]) -> dict[Key, int]:
-    """For each candidate, the committer time (epoch seconds) of the first-parent commit
-    where it arrived: walking back from the tip, the last commit whose file holds it."""
+    """For each candidate line, the committer time (epoch seconds) of the first-parent
+    commit where it arrived: walking back from the tip, the last commit whose file holds it."""
     log = git.out("log", "--first-parent", "--format=%H %ct", staging, "--").decode("ascii").split("\n")
     found: dict[Key, int] = {}
     open_ = set(candidates)                 # still held by every commit walked so far
@@ -109,31 +133,34 @@ def landing_times(git: lg.Git, staging: str, candidates: set[Key]) -> dict[Key, 
 
 
 def rows_at(git: lg.Git, sha: str, cache: dict[str, set[Key]]) -> set[Key]:
+    """The rows of the file at one commit (none when it cannot be read), cached by blob."""
     raw = git.out("ls-tree", "-z", "--full-tree", sha, "--", lb.LESSONS_PATH)
     entries = [e for e in raw.split(b"\0") if e]
     oid = entries[0].split(b"\t", 1)[0].decode("ascii", "replace").split()[-1] if entries else ""
     if oid not in cache:
         text, _ = lb.lessons_at(git, sha)
-        try:
-            cache[oid] = set(row_keys(text)) if text is not None else set()
-        except Exception:   # an old file that does not parse holds no rows
-            cache[oid] = set()
+        cache[oid] = set(row_keys(text)) if text is not None else set()
     return cache[oid]
 
 
-def capped(body: str, cap: int, tail: str) -> str:
-    """The body as is when it fits, else cut at a line, closed, and ended with `tail`."""
-    if len(body) <= cap:
-        return body
-    lines = body.split("\n")
+def size(text: str) -> int:
+    """What the cap measures: characters and UTF-8 bytes, the larger."""
+    return max(len(text), len(text.encode("utf-8")))
+
+
+def capped(head: str, rest: str, cap: int, tail: str) -> str:
+    """head + rest when it fits the cap; else head, rest cut at a line and closed, and
+    `tail`; else head and `tail`; else the first line of head and `tail`."""
+    if size(head + rest) <= cap:
+        return head + rest
+    room = cap - size(head) - size(tail) - 200   # the closers and the blank line
     kept: list[str] = []
-    size = 0
-    room = cap - len(tail) - 200            # space for the closers and the last line
-    for line in lines:
-        if size + len(line) + 1 > room:
+    used = 0
+    for line in rest.split("\n"):
+        if used + size(line) + 1 > room:
             break
         kept.append(line)
-        size += len(line) + 1
+        used += size(line) + 1
     fence, details = None, 0
     for line in kept:
         if fence is None and (m := FENCE_OPEN.fullmatch(line)):
@@ -144,8 +171,20 @@ def capped(body: str, cap: int, tail: str) -> str:
             details += 1
         elif fence is None and line == "</details>":
             details = max(0, details - 1)
+    # Close the open block: drop kept lines until the closers fit too.
     closers = ([fence] if fence else []) + ["</details>"] * details
-    return "\n".join(kept + closers + ["", tail]) + "\n"
+    out = head + "\n".join(kept + closers + ["", tail]) + "\n"
+    if size(out) <= cap:
+        return out
+    out = head + "\n" + tail + "\n"
+    if size(out) <= cap:
+        return out
+    return head.split("\n", 1)[0] + "\n" + tail + "\n"
+
+
+def ids_text(keys: list[str]) -> str:
+    shown = ", ".join(lb.code(i) for i in keys[:20])
+    return shown + (f" and {len(keys) - 20} more" if len(keys) > 20 else "")
 
 
 def notice(args: argparse.Namespace) -> int:
@@ -164,47 +203,83 @@ def notice(args: argparse.Namespace) -> int:
     main_text = read_tip(git, args.main, "main")
     staging_text = read_tip(git, args.staging, "staging")
     main_keys, staging_keys = row_keys(main_text), row_keys(staging_text)
-    on_main, on_staging = set(main_keys), set(staging_keys)
-    candidates = [k for k in dict.fromkeys(staging_keys) if k not in on_main]
-    behind = [k for k in dict.fromkeys(main_keys) if k not in on_staging]
-    landed = landing_times(git, args.staging, set(candidates))
-    ages = [max(0, now - landed[k]) // 86400 for k in candidates]
-    count, oldest = len(candidates), max(ages, default=0)
-    due = count >= DUE_COUNT or oldest >= DUE_DAYS
+    main_lines: dict[str, set[str]] = {}
+    for rid, line in main_keys:
+        main_lines.setdefault(rid, set()).add(line)
+    staging_ids = {rid for rid, _ in staging_keys}
+    new = [k for k in dict.fromkeys(staging_keys) if k[0] not in main_lines]
+    new_ids = list(dict.fromkeys(rid for rid, _ in new))
+    changed = list(dict.fromkeys(rid for rid, line in staging_keys
+                                 if rid in main_lines and line not in main_lines[rid]))
+    missing = [rid for rid in main_lines if rid not in staging_ids]
+    released_differ = bool(changed or missing)
+    ancestor = git.is_ancestor(args.main, args.staging)
+
+    landed = landing_times(git, args.staging, set(new))
+    age_of: dict[str, int] = {}
+    for key in new:
+        age = max(0, now - landed[key]) // 86400
+        age_of[key[0]] = max(age_of.get(key[0], 0), age)
+    count, oldest = len(new_ids), max(age_of.values(), default=0)
+    edits_released = ancestor and released_differ
+    due = count >= DUE_COUNT or oldest >= DUE_DAYS or edits_released
+    if due:
+        action = "notify"
+    elif count > 0:
+        action = "close_not_due"
+    elif set(staging_keys) == set(main_keys):
+        action = "close_released"
+    else:
+        action = "refresh"
 
     state = [("count", str(count), DIGITS), ("oldest_days", str(oldest), DIGITS),
              ("due", "true" if due else "false", BOOL), ("staging", args.staging, lg.SHA_RE),
-             ("main", args.main, lg.SHA_RE)]
+             ("main", args.main, lg.SHA_RE), ("action", action, ACTION_RE)]
     for key, value, pat in state:
         if not pat.fullmatch(value):
             raise InputError(f"state {key}: {lg.shown(value, 60)} is not a valid value")
 
-    head = ["# Lesson batch ready for review" if due else "# Lesson batch on staging (not due yet)", "",
-            f"- **{count}** lesson row(s) on staging are not on main yet; the oldest landed "
-            f"**{oldest}** day(s) ago.",
-            f"- Due when at least {DUE_COUNT} rows wait or the oldest has waited {DUE_DAYS} days: "
-            f"{'**due**' if due else 'not due'}.",
+    head = [MARKER.format(sha=args.staging),
+            "# Lesson batch ready for review" if due else "# Lesson batch on staging (not due yet)", "",
+            f"- **{count}** new lesson id(s) on staging are not on main yet; the oldest landed **{oldest}** "
+            "day(s) ago. (This counts new ids; the summary below counts inserted lines and may differ.)",
+            f"- Due when at least {DUE_COUNT} new ids wait, the oldest has waited {DUE_DAYS} days, or staging "
+            f"changes released rows: {'**due**' if due else 'not due'}.",
             f"- staging {lb.code(args.staging)}, main {lb.code(args.main)}.",
-            "- How to cut the release PR from staging into main: see CONTRIBUTING.md.", ""]
-    if behind:
-        ids = ", ".join(lb.code(i) for i, _ in behind[:20]) + (f" and {len(behind) - 20} more" if len(behind) > 20 else "")
-        head += [f"**Staging is behind main:** {len(behind)} row(s) of main are not on staging byte for byte "
-                 f"({ids}). Bring main into staging before the release PR; the summary below cannot read the "
-                 "change as inserted rows until then.", ""]
-    ns = argparse.Namespace(base=args.main, head=args.staging, pr_number=None, maintainer_edit=False)
-    try:
-        summary = lb.summary(ns, main_text, staging_text, None)
-    except Exception as exc:   # the notice must still go out
-        summary = [f"**The batch summary could not be generated**: {lb.code(exc.__class__.__name__ + ': ' + str(exc))}. "
-                   "Run lesson_batch.py --summary locally on the two commits above."]
+            f"- {RELEASING}", ""]
+    if released_differ:
+        what = []
+        if changed:
+            what.append(f"{len(changed)} released row(s) read differently on staging ({ids_text(changed)})")
+        if missing:
+            what.append(f"{len(missing)} released row(s) of main are not rows on staging ({ids_text(missing)})")
+        if edits_released:
+            head += ["**Staging changes released rows:** " + "; ".join(what) + ". Staging edits or drops a row "
+                     "main has released, or a table of it no longer reads as a lessons table. Read the summary "
+                     "below before any release.", ""]
+        else:
+            head += ["**Staging is behind main:** " + "; ".join(what) + ". It needs a sync first: merge main "
+                     "into staging by pull request; until then the summary below cannot read the change as inserted rows.", ""]
+    if count > MAX_SUMMARY_ROWS:
+        summary = [f"**The batch summary was not generated**: {count} new ids are over {MAX_SUMMARY_ROWS}. "
+                   "To read it, run lesson_batch.py --summary locally on the two commits above."]
+    else:
+        ns = argparse.Namespace(base=args.main, head=args.staging, pr_number=None, maintainer_edit=edits_released)
+        try:
+            summary = [line.replace(" " + lb.LABEL_HINT, "").replace(lb.LABEL_HINT, "")
+                       for line in lb.summary(ns, main_text, staging_text, None)]
+        except Exception as exc:   # the notice must still go out
+            summary = [f"**The batch summary could not be generated**: "
+                       f"{lb.code(exc.__class__.__name__ + ': ' + str(exc))}. "
+                       "To read it, run lesson_batch.py --summary locally on the two commits above."]
     tail = TRUNCATED.format(cap=BODY_CAP, main=args.main, staging=args.staging)
-    body = capped("\n".join(head + summary) + "\n", BODY_CAP, tail)
+    body = capped("\n".join(head) + "\n", "\n".join(summary) + "\n", BODY_CAP, tail)
 
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "state.txt").write_text("".join(f"{k}={v}\n" for k, v, _ in state), encoding="utf-8")
     (out / "body.md").write_text(body, encoding="utf-8")
-    print(" ".join(f"{k}={v}" for k, v, _ in state[:3]))
+    print(" ".join(f"{k}={v}" for k, v, _ in state if k not in ("staging", "main")))
     return 0
 
 
