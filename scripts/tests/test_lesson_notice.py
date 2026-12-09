@@ -365,11 +365,13 @@ class Shapes(Notice):
                 self.assert_irregular(*self.broken_new_table(
                     lambda t: t.replace("## 9. Operations\n", "```\n## 9. Operations\n"), behind))
 
-    def test_intact_new_table_counts_its_rows(self) -> None:
+    def test_intact_new_table_counts_its_rows_and_is_irregular(self) -> None:
+        # A hand-added table (heading, header, separator) is not only new rows: notify at once.
         with_section = BASE.replace("## How a lesson gets here", self.NEW_SECTION + "## How a lesson gets here")
         self.staging_commit(with_section, NOW - timedelta(days=2))
-        state, _ = self.ok()
-        self.assertEqual((state["count"], state["irregular"], state["action"]), ("3", "false", "close_not_due"))
+        state, body = self.ok()
+        self.assertEqual(state["count"], "3")
+        self.assert_irregular(state, body)
 
     # ── other shapes ─────────────────────────────────────────────────────────
     def test_retract_then_readd_counts_from_the_newest_arrival(self) -> None:
@@ -400,6 +402,156 @@ class Shapes(Notice):
     def test_prose_only_change_is_irregular(self) -> None:
         self.staging_commit(BASE.replace("Prose.", "Prose, edited."))
         self.assert_irregular(*self.ok())
+
+
+class Accounting(Shapes):
+    """Line accounting: staging's lines, less the counted new rows and main's own new lines,
+    are FORK's lines in order; anything else is irregular, however many intact new ids wait."""
+
+    def cur(self) -> str:
+        return insert_after(BASE, "| L9 ", *self.added)
+
+    def both(self, build) -> None:
+        for behind in (False, True):
+            with self.subTest(behind=behind):
+                self.tearDown(); self.setUp()
+                self.land(rows(11, 1), NOW - timedelta(days=3))
+                if behind:
+                    self.main_moves()
+                self.staging_commit(build(self.cur()), NOW - timedelta(days=2))
+                state, body = self.ok()
+                self.assert_irregular(state, body)
+                self.assertIn("lines that are not counted new rows", body.split("\n")[3].lower())
+
+    def test_blank_line_then_twenty_rows_in_the_same_table(self) -> None:
+        self.both(lambda t: insert_after(t, "| L11 ", "", *rows(12, 20)))
+
+    def test_new_table_broken_by_a_foreign_prefix_beside_an_intact_row(self) -> None:
+        sec = ("## 9. Ops\n\n| # | Lesson | Source | What prevents it now |\n|---|---|---|---|\n"
+               + "\n".join(row(f"O{k}", unique_lesson(500 + k)) for k in range(1, 21)) + "\n"
+               + row("X1", unique_lesson(7)) + "\n\n")
+        self.both(lambda t: t.replace("## How a lesson gets here", sec + "## How a lesson gets here"))
+
+    def test_twenty_rows_in_a_balanced_fence_beside_an_intact_row(self) -> None:
+        sec = "```\n" + "\n".join(rows(12, 20)) + "\n```\n\n"
+        self.both(lambda t: t.replace("## How a lesson gets here", sec + "## How a lesson gets here"))
+
+    def test_twenty_rows_with_a_leading_space_beside_an_intact_row(self) -> None:
+        self.both(lambda t: insert_after(t, "| L11 ", *[" " + r for r in rows(12, 20)]))
+
+    def test_twenty_rows_reusing_a_fork_id_plus_one_new_id(self) -> None:
+        self.both(lambda t: insert_after(t, "| L9 ", *[row("L9", unique_lesson(900 + k)) for k in range(20)]))
+
+    def test_twenty_rows_reusing_a_main_only_id_plus_one_new_id(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=3))
+        self.main_moves()                                   # main gains S2 after the fork
+        self.staging_commit(insert_after(self.cur(), "| S1 ", *[row("S2", unique_lesson(900 + k)) for k in range(20)]))
+        self.assert_irregular(*self.ok())
+
+    def test_prose_added_plus_one_new_id(self) -> None:
+        self.both(lambda t: t.replace("## How a lesson gets here", "Twenty lines of new doctrine.\n\n## How a lesson gets here"))
+
+    def test_a_second_copy_of_a_counted_new_row_is_irregular(self) -> None:
+        # Decided: counts must match. The accounting removes each counted new line once.
+        self.both(lambda t: insert_after(t, "| L11 ", self.added[0]))
+
+    def test_a_second_copy_of_a_fork_row_is_irregular(self) -> None:
+        self.both(lambda t: insert_after(t, "| L11 ", next(x for x in BASE.split("\n") if x.startswith("| L9 "))))
+
+    def test_a_hand_added_new_table_is_irregular(self) -> None:
+        sec = "## 9. Ops\n\n| # | Lesson | Source | What prevents it now |\n|---|---|---|---|\n" + row("O1", unique_lesson(501)) + "\n\n"
+        self.both(lambda t: t.replace("## How a lesson gets here", sec + "## How a lesson gets here"))
+
+    def test_the_irregular_lines_are_listed_capped(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=3))
+        self.staging_commit(insert_after(self.cur(), "| L11 ", "", *rows(12, 60)))
+        state, body = self.ok()
+        self.assert_irregular(state, body)
+        self.assertIn(rows(12, 1)[0][:150], body.split("## Lesson batch")[0])
+        self.assertIn("and 21 more", body)              # a blank line and 60 rows, 40 listed
+
+    def test_an_open_due_notice_is_not_closed_by_a_blank_line(self) -> None:
+        self.land(rows(11, 15), NOW - timedelta(days=3))
+        state, _ = self.ok()
+        self.assertEqual(state["action"], "notify")
+        self.staging_commit(insert_after(self.cur(), "| L11 ", ""), NOW - timedelta(days=1))
+        self.assert_irregular(*self.ok())
+
+    def test_orphaned_rows_are_not_hidden_by_a_relanded_row(self) -> None:
+        self.land(rows(11, 1), NOW - timedelta(days=40))
+        orphaned = insert_after(self.cur(), "| L11 ", "", *rows(12, 20))
+        self.staging_commit(orphaned, NOW - timedelta(days=39))
+        relanded = orphaned.replace(self.added[0], row("L11", unique_lesson(777)))
+        self.staging_commit(relanded, NOW - timedelta(days=1))
+        self.assert_irregular(*self.ok())
+
+    def test_mains_rewording_copied_onto_staging_without_a_sync_is_irregular(self) -> None:
+        # The line accounting passes (the new line is main's own); the fork row P1 is gone
+        # from staging, which the fork-row rule reports with its id.
+        self.land(rows(11, 1), NOW - timedelta(days=3))
+        self.main_moves(BASE.replace(*REWORD))
+        self.staging_commit(self.cur().replace(*REWORD))
+        self.assert_irregular(*self.ok(), "P1")
+
+    # ── squash releases ──────────────────────────────────────────────────────
+    def squash_release(self) -> None:
+        self.land(rows(11, 15), NOW - timedelta(days=30))
+        self.main = self.repo.at(NOW - timedelta(days=10)).commit([self.main], {LPATH: self.cur()}, "squash release\n")
+
+    def test_squash_release_without_a_sync_closes_released(self) -> None:
+        self.squash_release()
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["irregular"], state["action"]), ("0", "false", "close_released"))
+        self.land(rows(26, 1), NOW - timedelta(days=2))
+        state, body = self.ok()
+        self.assertEqual((state["count"], state["oldest_days"], state["irregular"], state["action"]),
+                         ("1", "2", "false", "close_not_due"))
+        self.assertIn("staging does not contain main's latest commit", body)
+
+    def test_squash_release_with_a_sync_closes_released(self) -> None:
+        self.squash_release()
+        self.staging = self.repo.at(NOW - timedelta(days=9)).commit([self.staging, self.main], {LPATH: self.cur()}, "sync\n")
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["irregular"], state["action"]), ("0", "false", "close_released"))
+        self.land(rows(26, 1), NOW - timedelta(days=2))
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["irregular"], state["action"]), ("1", "false", "close_not_due"))
+
+    def test_squash_release_then_a_released_row_reworded_beside_a_new_id(self) -> None:
+        for sync in (False, True):
+            with self.subTest(sync=sync):
+                self.tearDown(); self.setUp()
+                self.squash_release()
+                if sync:
+                    self.staging = self.repo.at(NOW - timedelta(days=9)).commit(
+                        [self.staging, self.main], {LPATH: self.cur()}, "sync\n")
+                self.land(rows(26, 1), NOW - timedelta(days=2))
+                self.staging_commit(self.cur().replace(unique_lesson(12), unique_lesson(4242)))
+                self.assert_irregular(*self.ok())
+
+    # ── normal life is unchanged ─────────────────────────────────────────────
+    def test_single_rows_landing_over_days(self) -> None:
+        for k in range(11, 25):
+            self.land(rows(k, 1), NOW - timedelta(days=13) + timedelta(hours=(k - 11) * 20))
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["oldest_days"], state["irregular"], state["action"]),
+                         ("14", "13", "false", "close_not_due"))
+        state, _ = self.ok(now="2026-12-10T12:00:00Z")
+        self.assertEqual((state["oldest_days"], state["irregular"], state["action"]), ("14", "false", "notify"))
+        self.land(rows(25, 1), NOW - timedelta(hours=1))
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["irregular"], state["action"]), ("15", "false", "notify"))
+
+    def test_a_merge_release_then_sync_then_new_rows(self) -> None:
+        self.land(rows(11, 15), NOW - timedelta(days=30))
+        self.main = self.repo.at(NOW - timedelta(days=10)).commit([self.main, self.staging], {LPATH: self.cur()}, "release\n")
+        self.staging = self.repo.at(NOW - timedelta(days=9)).commit([self.staging, self.main], {LPATH: self.cur()}, "sync\n")
+        state, _ = self.ok()
+        self.assertEqual(state["action"], "close_released")
+        self.land(rows(26, 1), NOW - timedelta(days=2))
+        state, _ = self.ok()
+        self.assertEqual((state["count"], state["oldest_days"], state["irregular"], state["action"]),
+                         ("1", "2", "false", "close_not_due"))
 
 
 class Body(Notice):

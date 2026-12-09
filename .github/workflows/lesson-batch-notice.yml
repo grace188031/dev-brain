@@ -11,7 +11,16 @@ name: Lesson batch notice
 #   close_released  staging holds nothing of its own (its file is the fork's or main's):
 #                   close it, "Batch released."
 #   close_not_due   new ids wait, not enough or not long enough: close it.
+# Anything on staging's lessons file other than new rows in existing tables (a new table,
+# prose, a fence, a blank line inside a table, an edited or removed row) opens the notice
+# at once, however many intact new rows wait beside it.
 #
+# - A red run (an unreadable file, several merge bases, no merge base) opens no issue:
+#   GitHub's failed-run email is the signal.
+# - Renaming the notice issue's title makes this workflow lose track of it (it looks for
+#   the exact title); a new notice is opened beside it.
+# - close_released says only that staging holds nothing of its own; it says nothing about
+#   main's own lessons file.
 # - It writes only to this repository's issues, with the built-in token (issues: write,
 #   contents: read), and only in the Notify step. No stored secret, no bot account.
 # - main's code judges: the checkout is the default branch. staging is fetched as git

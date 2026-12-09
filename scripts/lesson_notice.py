@@ -26,9 +26,20 @@ a row removed, renumbered or reworded there) never count and never date anything
 2. Otherwise staging changed the file since the fork:
    - new ids: ids of staging's rows that are neither at FORK nor on main. count = their
      number.
-   - irregular when ANY of: a row at FORK is missing or different on staging; the file
-     changed but no new id was found (prose, a fence, rows no table holds); staging has
-     fewer lessons tables than FORK. The body's first lines say so; a person must look.
+   - irregular when ANY of:
+     - line accounting fails: staging's lines, less each counted new row line once and
+       each line main gained since the fork once (multisets, so a second copy of a new
+       row or of a fork row is not accounted for), are not FORK's lines exactly, in order.
+       So anything other than new rows in existing tables (a new table, prose, a fence, a
+       blank line inside a table, an indented or duplicated row) is irregular at once,
+       however many intact new rows wait beside it;
+     - a row at FORK is missing or different on staging (named by id; this also catches
+       main's own edit copied onto staging without a sync);
+     - the file changed but no new id was found.
+     (A "fewer lessons tables than FORK" rule is not needed: every lessons table holds a
+     row, so a table that stops parsing loses FORK rows or changes lines.)
+     The body's first lines say so and list the unaccounted lines (the first ODD_LIST,
+     each cut at ODD_CUT characters); a person must look.
    - due = irregular, or count >= DUE_COUNT (15), or the oldest new id has waited
      DUE_DAYS (14) whole days. due: action notify; else close_not_due.
 main not being an ancestor of staging (staging lacks main's latest commit) is a note in
@@ -67,8 +78,10 @@ unreadable file at either tip, or anything unexpected.
 from __future__ import annotations
 
 import argparse
+import difflib
 import re
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -81,6 +94,8 @@ DUE_COUNT = 15
 DUE_DAYS = 14
 BODY_CAP = 60000                    # characters and UTF-8 bytes (GitHub's issue body limit is 65536)
 MAX_SUMMARY_ROWS = 300
+ODD_LIST = 40                       # irregular lines listed in the body, each cut at ODD_CUT
+ODD_CUT = 200
 ACTIONS = ("notify", "close_released", "close_not_due")
 NOW_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 DIGITS = re.compile(r"[0-9]+")
@@ -212,8 +227,30 @@ def fork_point(git: lg.Git, main: str, staging: str) -> str:
     return bases[0]
 
 
-def lesson_tables(text: str) -> int:
-    return sum(1 for t in lg.tables(text.split("\n")) if t.lessons)
+def unaccounted(staging_text: str, fork_text: str, main_text: str, new_lines: list[str]) -> list[str]:
+    """Line accounting. Staging's lines, less each counted new row line once and each line
+    main gained since the fork once (multisets: a second copy is not accounted for), must be
+    FORK's lines exactly, in order. Returns what differs, one entry per line ("staging line
+    N: text" or "fork line N, missing on staging: text"); empty when the lines account."""
+    fork_lines = fork_text.split("\n")
+    allowed = Counter(new_lines) + (Counter(main_text.split("\n")) - Counter(fork_lines))
+    kept: list[tuple[int, str]] = []
+    for n, line in enumerate(staging_text.split("\n"), 1):
+        if allowed[line] > 0:
+            allowed[line] -= 1
+        else:
+            kept.append((n, line))
+    rest = [line for _, line in kept]
+    if rest == fork_lines:
+        return []
+    out = []
+    sm = difflib.SequenceMatcher(None, fork_lines, rest, autojunk=False)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        out += [f"staging line {kept[j][0]}: {kept[j][1]}" for j in range(j1, j2)]
+        out += [f"fork line {i + 1}, missing on staging: {fork_lines[i]}" for i in range(i1, i2)]
+    return out
 
 
 def notice(args: argparse.Namespace) -> int:
@@ -235,7 +272,7 @@ def notice(args: argparse.Namespace) -> int:
     fork_text = lb.lessons_at(git, fork)[0] or ""
     synced = git.is_ancestor(args.main, args.staging)
 
-    count, oldest, irregular, why = 0, 0, False, []
+    count, oldest, irregular, why, odd = 0, 0, False, [], []
     staging_blob = blob_id(git, args.staging)
     if staging_blob in (blob_id(git, fork), blob_id(git, args.main)):
         action = "close_released"           # staging holds nothing of its own (rule 2)
@@ -250,6 +287,9 @@ def notice(args: argparse.Namespace) -> int:
         for key in new:
             age_of[key[0]] = max(age_of.get(key[0], 0), max(0, now - landed[key]) // 86400)
         count, oldest = len(new_ids), max(age_of.values(), default=0)
+        odd = unaccounted(staging_text, fork_text, main_text, [line for _, line in new])
+        if odd:
+            why.append(f"staging changes lines that are not counted new rows ({len(odd)} line(s), listed below)")
         changed = list(dict.fromkeys(rid for rid, line in row_keys(fork_text) if (rid, line) not in on_staging))
         if changed:
             why.append(f"{len(changed)} row(s) staging started from are missing or different on staging "
@@ -257,9 +297,6 @@ def notice(args: argparse.Namespace) -> int:
         if not new_ids:
             why.append("the file changed on staging but no new lesson row was found (prose, a fence, or rows "
                        "that no lessons table holds)")
-        fork_tables, staging_tables = lesson_tables(fork_text), lesson_tables(staging_text)
-        if staging_tables < fork_tables:
-            why.append(f"staging has {staging_tables} lessons table(s), {fork_tables} at the fork")
         irregular = bool(why)
         due = irregular or count >= DUE_COUNT or oldest >= DUE_DAYS
         action = "notify" if due else "close_not_due"
@@ -277,6 +314,10 @@ def notice(args: argparse.Namespace) -> int:
     if irregular:
         head += ["**Staging changes the lessons file in a way that is not only new rows: "
                  + "; ".join(why) + ". This needs a person now**, before any release.", ""]
+        if odd:
+            shown = [x if len(x) <= ODD_CUT else x[:ODD_CUT] + " [cut]" for x in odd[:ODD_LIST]]
+            head += ["Lines that are not counted new rows:", ""] + lb.block(shown)
+            head += ([f"... and {len(odd) - ODD_LIST} more."] if len(odd) > ODD_LIST else []) + [""]
     head += [f"- **{count}** new lesson id(s) on staging are not on main yet; the oldest landed **{oldest}** "
              "day(s) ago. (This counts new ids; the summary below counts inserted lines and may differ.)",
              f"- Due when at least {DUE_COUNT} new ids wait, the oldest has waited {DUE_DAYS} days, or staging "
