@@ -2,13 +2,21 @@ name: CI
 
 # The plugin's own gates (required on main, except zizmor until the user adds it to the
 # branch protection): the hook self-tests, the Python
-# tools' and release scripts' tests plus plan_lint on the fixture consumer, the sync-brain, new-app and
+# tools' and release scripts' tests plus plan_lint on the fixture consumer and, on a PR into main,
+# the lesson batch check, the sync-brain, new-app and
 # template CI-script self-tests, the command pins, the generalisation
-# contract, shellcheck, zizmor on the workflows and the manifest checks. No secret and no token: every
+# contract, shellcheck, zizmor on the workflows and the manifest checks. No secret: every
 # job reads only its own checkout (the Python tools job also downloads the
-# pinned, sha256-verified gitleaks release, with no credential).
+# pinned, sha256-verified gitleaks release, with no credential, and one of its lesson batch
+# steps reads the PR's labels, label events and its own run with the read-only github.token).
 on:
   pull_request:
+    # edited: GitHub fires it when the PR's base branch changes (and on a title or body
+    # edit), so a PR retargeted onto main gets the lesson batch check; the default types
+    # (opened, synchronize, reopened) do not. It re-runs every job here on each title or
+    # body edit too: accepted. After a lessons-maintainer-edit label, an edit starts a new
+    # run created after the label, which refuses the label until it is added again.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
@@ -36,10 +44,16 @@ jobs:
     name: Python tools
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read # the checkout
+      pull-requests: read # the lesson batch label step: the PR's labels and label events
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # 2: on a pull_request run the checkout is the PR's merge commit, and the
+          # lesson batch check below reads its first parent (main) as the base.
+          fetch-depth: 2
           persist-credentials: false
       # The real-scanner case of lessons_check.py `scan` (RealGitleaksTests) runs only with
       # gitleaks on PATH; without it the test skips. The pin is the consumers' Secrets Scan one
@@ -83,6 +97,137 @@ jobs:
           [ "$RC" -eq 0 ] || { echo "::error::plan_lint on the fixture consumer exited $RC"; exit 1; }
           # The summary line is column-aligned ("  TOTAL   ...   0"); any other count fails.
           grep -qE '^[[:space:]]*TOTAL[[:space:]]+0$' <<< "$OUT" || { echo "::error::plan_lint on the fixture consumer is not TOTAL 0"; exit 1; }
+      # The lesson batch check on a PR into main (scripts/lesson_batch.py, rules in its
+      # docstring): the whole change to skills/lessons/LESSONS.md between main and the PR's
+      # merge commit (what main becomes), so rows that landed on staging one PR at a time are
+      # judged together before a release. The base is the merge commit's first parent, the
+      # main commit GitHub merged the PR onto; every SHA reaches the shell through env: or
+      # git, never through an expression in run: text. On pull_request the script comes from
+      # the PR's own tree, so a PR can change its own judge: accepted, because a human reviews
+      # every PR into main (this check catches mistakes and stale verdicts; the review is the
+      # control). The inserted rows then go through the gitleaks pinned above, which must run
+      # and find nothing, and the summary goes to the job summary for the review. Push events
+      # and PRs into other branches skip both steps.
+      #
+      # A deliberate edit of released rows or of the file's prose passes only with the
+      # script's maintainer-edit flag, given when the PR carries the label
+      # lessons-maintainer-edit AND that label was added after this run was created. The
+      # label step below is the only step that holds the token, and it runs no code of the
+      # PR's tree (gh and bash only); it hands the batch step one word, true or false.
+      # - The labels are read LIVE from the API: a re-run reuses the event's payload, whose
+      #   labels are stale.
+      # - The time anchor is this run's created_at (GET actions/runs/<id>). GitHub sets it when
+      #   it creates the run, after the push or event that started it, and a re-run keeps it
+      #   (only run_started_at moves per attempt: seen on run 48221668149, attempt 2). So: the
+      #   label added after the push, then a re-run of that run, passes; a later push starts a
+      #   new run created after the label, which refuses until the label is removed and added
+      #   again. The payload's pull_request.updated_at was the other candidate: it also moves
+      #   with title, body and label edits, and nothing documents that it is never earlier than
+      #   the push, so created_at is the sounder anchor.
+      # - The newest `labeled` event for the label (GET issues/<n>/events, every page) must be
+      #   strictly later than created_at, compared as parsed UTC times.
+      # - Any failed API read, a missing event or an unparsable time fails the step: no
+      #   fallback to either mode.
+      - name: Lesson batch maintainer-edit label (PRs into main)
+        id: label
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::The PR number is not a number."; exit 1; }
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::The run id is not a number."; exit 1; }
+          LABELS=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.labels[].name') \
+            || { echo "::error::Could not read the PR's labels: no mode is chosen without them."; exit 1; }
+          # Both times are read on every run, so a missing permission fails every PR, not only a labelled one.
+          CREATED=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.created_at') \
+            || { echo "::error::Could not read this run's created_at."; exit 1; }
+          LABELED=$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/events" \
+            --jq '.[] | select(.event == "labeled" and .label.name == "lessons-maintainer-edit") | .created_at') \
+            || { echo "::error::Could not read the PR's label events."; exit 1; }
+          utc() {   # an ISO 8601 UTC time as seconds since the epoch; anything else fails
+            [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+            date -u -d "$1" +%s
+          }
+          CREATED_S=$(utc "$CREATED") || { echo "::error::This run's created_at is not a UTC time."; exit 1; }
+          MAINTAINER=false
+          if grep -qxF 'lessons-maintainer-edit' <<< "$LABELS"; then
+            LAST=$(sort <<< "$LABELED" | tail -n 1)
+            [ -n "$LAST" ] || { echo "::error::The PR carries lessons-maintainer-edit but no labeled event was found."; exit 1; }
+            LAST_S=$(utc "$LAST") || { echo "::error::The label's time is not a UTC time."; exit 1; }
+            if [ "$LAST_S" -le "$CREATED_S" ]; then
+              echo "::error::The lessons-maintainer-edit label was added before the newest push (label $LAST, this run created $CREATED): remove it and add it again after reading the change, then re-run the job."
+              exit 1
+            fi
+            MAINTAINER=true
+            echo "The PR carries lessons-maintainer-edit, added $LAST after this run was created ($CREATED): released rows and prose may change, and every such line is listed."
+          fi
+          echo "maintainer=$MAINTAINER" >> "$GITHUB_OUTPUT"
+      # No token here: the PR's own Python runs in this step.
+      - name: Lesson batch check and summary (PRs into main)
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          HEAD_SHA: ${{ github.sha }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MAINTAINER: ${{ steps.label.outputs.maintainer }}
+        run: |
+          set -euo pipefail
+          for v in HEAD_SHA EVENT_BASE_SHA; do
+            [[ "${!v}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$v is not 40 hex characters."; exit 1; }
+          done
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::The PR number is not a number."; exit 1; }
+          # ${MODE[@]+"${MODE[@]}"} below: an empty array under set -u, on any bash.
+          MODE=()
+          if [ "$MAINTAINER" = true ]; then
+            MODE=(--maintainer-edit)
+          elif [ "$MAINTAINER" != false ]; then
+            echo "::error::The label step gave no verdict."; exit 1
+          fi
+          G=(git -c core.fsmonitor=false -c protocol.file.allow=never)
+          [ "$("${G[@]}" rev-parse --verify 'HEAD^{commit}')" = "$HEAD_SHA" ] \
+            || { echo "::error::The checkout is not the event's merge commit."; exit 1; }
+          BASE_SHA=$("${G[@]}" rev-parse --verify 'HEAD^1^{commit}')
+          echo "base $BASE_SHA (the event names main at $EVENT_BASE_SHA); head $HEAD_SHA; PR #$PR_NUMBER"
+          D="$RUNNER_TEMP/batch"
+          mkdir -p "$D"
+          rc=0
+          python3 -I scripts/lesson_batch.py --repo . --base "$BASE_SHA" --head "$HEAD_SHA" --check ${MODE[@]+"${MODE[@]}"} \
+            --scan-dir "$D/scan" > "$D/check.out" 2>&1 || rc=$?
+          # The script prints row text only through its sanitiser (no workflow command).
+          cat "$D/check.out"
+          if [ "$rc" -ne 0 ]; then
+            { echo "## Lesson batch"; echo; echo '```'; cat "$D/check.out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::The lesson batch check refused this change (exit $rc); see the lines above."
+            if [ "${#MODE[@]}" -eq 0 ] && grep -qE '^REFUSED \(rule (RELEASED|PROSE)\)' "$D/check.out"; then
+              echo "::error::A deliberate edit of released rows or prose needs the lessons-maintainer-edit label, which the maintainer adds after reading the change, then re-runs the job."
+            fi
+            exit 1
+          fi
+          shopt -s nullglob
+          FILES=("$D"/scan/*.txt)
+          if [ "${#FILES[@]}" -gt 0 ]; then
+            rc=0
+            OUT=$(python3 -I scripts/lessons_check.py scan --text-file "${FILES[@]}" --gitleaks "$RUNNER_TEMP/gitleaks-bin/gitleaks") || rc=$?
+            printf '%s\n' "$OUT"
+            LAST=${OUT##*$'\n'}
+            if [ "$rc" -ne 0 ] || [ "$LAST" != "shape: OK; gitleaks: clean" ]; then
+              echo "::error::The secret scan of the inserted rows did not pass clean with gitleaks (exit $rc)."
+              exit 1
+            fi
+          fi
+          python3 -I scripts/lesson_batch.py --repo . --base "$BASE_SHA" --head "$HEAD_SHA" ${MODE[@]+"${MODE[@]}"} \
+            --pr-number "$PR_NUMBER" --summary > "$D/summary.md"
+          # GitHub drops a step summary over 1 MiB without a word: fail before that instead.
+          SIZE=$(wc -c < "$D/summary.md")
+          if [ "$SIZE" -gt 921600 ]; then
+            echo "::error::The lesson batch summary is $SIZE bytes, over 900 KiB: GitHub would drop it. Split the batch."
+            exit 1
+          fi
+          cat "$D/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
   scripts-and-template:
     name: sync-brain, template scripts, command pins, contract

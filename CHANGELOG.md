@@ -41,6 +41,49 @@ following release.
   workflows only; a job name built from an expression, or a workflow on a PR branch, is not
   caught by it. In the live experiment (2026-12-09) a PR's own same-named passing job left
   the PR blocked while the real gate's run failed or was cancelled.
+- **The lesson batch check and the batch summary.** `scripts/lesson_batch.py` judges the whole
+  change to `skills/lessons/LESSONS.md` between `main` and a PR into it (rules in its
+  docstring), so rows that landed on `staging` one PR at a time, each against the staging tip
+  of its moment, are judged together before a release. `--check` passes a change that only
+  inserts rows: every released row stays byte for byte and in order, no prose line changes,
+  each new row passes the gate's per-row rules, no two rows share an id, new ids rise above
+  `main`'s (a gap left by a retracted candidate passes with a note), no new row duplicates a
+  released row or another new row, the shape check is clean, and a batch holds at most 100
+  rows. A change that leaves the file alone passes ("no lesson rows in this change").
+  `--summary` writes the review body, naming the base and head commits and the PR first:
+  totals by section; the rows that need your eyes with their reasons (under a security
+  heading at any level; a "what prevents it now" cell that starts with `doctrine`; any cell
+  that says run, execute, skip, disable, allow, approve, ignore, bypass, delete, remove, drop,
+  force, override, suppress, silence or always, in any inflection, or turns or switches
+  something off, or uses `--no-verify`, `--force`, `-f`, `sudo`, "as root" or curl or wget
+  piped to a shell; a near match to another row; an origin with no released row yet, the
+  origin being free text nobody verifies); the rows with no automatic flag, collapsed; counts
+  per origin; and every row in full beside its nearest released row. On the live file these
+  rules flag 116 of 201 rows (58%); over-flagging only moves a row to the top list. Row text
+  is shown only in code spans and blocks it cannot close.
+- **The batch check in CI.** `ci.yml`'s "Python tools" job runs the check and the summary on
+  every PR into `main` (now also on `edited`, which a base-branch change fires), scans the new
+  texts with the pinned gitleaks, fails on a summary over 900 KiB (GitHub drops it silently),
+  and writes the summary to the job summary; a refusal fails the job. The check runs the PR's
+  own copy of the script, so the human review stays the control. `test-literals.sh` 11c pins
+  the two steps by sha256.
+- **A deliberate maintainer edit.** An edit of released rows or of the file's prose (a
+  superseded rule rewritten in place, a preamble change) passes only with
+  `--maintainer-edit`. CI gives it when the PR carries the label `lessons-maintainer-edit`,
+  read live from the API, AND the label's newest `labeled` event is later than the run's own
+  `created_at` (fixed across re-runs): the maintainer adds the label after reading the change
+  and re-runs the job, and a later push starts a new run that refuses the label until it is
+  added again. Only that step holds the token (`pull-requests: read`); the PR's own Python
+  runs without it. Every changed, removed, moved or added line is listed old and new
+  (trailing whitespace shown), in the check's output and at the top of the summary with its
+  risk flags. Every other rule still holds: released rows stay in lessons tables of their own
+  prefix and in their base order (an id moved or reused is refused), a rewritten row passes
+  the row, hidden-text, shape and duplicate rules, new prose passes the character and
+  hidden-text rules, new rows (also in a new section, ignoring fenced code) are judged
+  against the edited file, a released row removed for good must have its id added to
+  `lessons_check.RESERVED_IDS` in the same PR, and an edit of more than 500 lines or with a
+  line over 1,500 characters is refused. Without the label, a refusal under RELEASED or
+  PROSE says how to get it.
 
 ## v0.1.9
 
