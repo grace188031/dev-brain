@@ -93,37 +93,53 @@ following release.
   every lesson of `plan_sync/LESSONS.md` not yet in dev-brain, listed for the user to trim,
   then one confirmation. `--from-pr <n>` takes several `path:line` references, so
   `/dev-brain:save` Step 11a sends all the lines a merged PR added (at most 10, was 3) in one
-  lesson PR with one question. After the commit and before the push, the command runs the
-  plugin's own `scripts/lesson_gate.py` on the clone (advisory: dev-brain's copy on `main` is
-  the judge); a refusal stops before anything is pushed. The commit message and PR title take
-  the forms the gate accepts for one and for several rows. After the PR opens, the command
-  re-reads it (base, head branch, head SHA, not cross-repository) and turns on auto-merge with
-  a merge commit, bound to the pushed head, for that PR only; if that fails, the PR waits for a
-  manual merge. A draft check no longer rides in the lesson PR (the gate refuses it): it goes
-  in a separate PR into `main` for the maintainer's review, never auto-merged, shown in the
-  same confirmation. The lessons reach apps only when the maintainer releases `staging` into
-  `main` after a batch review.
-- **Guard hook: the lesson PR's auto-merge.** `on-pre-bash.sh` allows
-  `gh pr merge <n> --repo <slug> --auto --merge --match-head-commit <sha>` without a GREEN
-  marker only from the throwaway clone (a `.dev-brain-promote.*` top level with no
-  `.claude/guard.conf`, on a `lesson/...` branch whose HEAD is `<sha>`, origin `<slug>` on
-  github.com) and only when the live PR reads base `staging`, that head branch at `<sha>`, not
-  cross-repository; any other flag, a global `-R`, or any other merge keeps the GREEN-marker
-  rule. Self-tests in `test-pre-bash.sh` ("lesson auto-merge"); `test-literals.sh` section 12
-  pins that the command holds that one line, behind its comparisons, and no other text enables
-  auto-merge.
+  lesson PR with one question. Every lesson is checked against the Lesson gate's own text rules
+  (`scan --gate-row`, calling `lesson_gate.py`'s functions) before anything is asked, so a line
+  with an em dash, an arrow, a `$` or a backslash outside a code span, a tag or link syntax is
+  dropped alone with the rule's name, never after the user's yes; the sweep marks such a line
+  "not promotable as written: gate <rule>". Dropped lessons move out of the run's files, so
+  they never stop the others. Every row cell is checked before anything is appended, the
+  staged rows are compared with the lesson lines after `append`'s escaping (`same-text`), and
+  the final scan writes a sha256 manifest that the commit, push, PR and draft-copy calls each
+  verify first (the yes binds to those bytes; the committed diff must equal the staged diff the
+  scan read). After the commit and before the push, the command runs the plugin's own
+  `scripts/lesson_gate.py` on the clone (advisory: dev-brain's copy on `main` is the judge); a
+  refusal stops before anything is pushed. The commit message and PR title take the forms the
+  gate accepts for one and for several rows. A branch name already on dev-brain is never
+  reused or force-pushed (a numeric suffix is taken). **The agent never merges and never
+  enables auto-merge**: after the PR opens it prints the PR URL, says the PR merges into
+  `staging` once dev-brain's checks pass if auto-merge is on for it, and prints the one line the
+  user may type to turn it on (`! gh pr merge <n> --repo <owner>/<repo> --auto --merge
+  --match-head-commit <sha>`), unnecessary once dev-brain turns auto-merge on itself. A draft
+  check no longer rides in the lesson PR (the gate refuses it): it goes in a separate PR into
+  `main` for the maintainer's review, never auto-merged, shown and scanned in the same
+  confirmation. No `python3 -c` is chained with a plugin script any more (the guard hook
+  denies it; `/dev-brain:save` Step 11a's cleanup was one): `lessons_check.py` gained
+  `added-lines --expect/--write-rows`, `same-text`, `manifest` and `cleanup`. The lessons reach
+  apps only when the maintainer releases `staging` into `main` after a batch review.
 - **`lessons_check.py`.** `origin` exits 2 when `GUARD_PROJECT_NICKNAME`, normalised as the
-  branch slug is, equals the repository's bare name or `owner/name` (it hid nothing; before,
-  only the final `--forbid` scan caught it). An open lesson PR holds a lesson when its
-  `## Lesson` section, or one line of it, matches (a PR carrying several lessons lists one per
-  line); the Lesson gate's rule R9 uses the same function. The sweep report names `--all`.
+  branch slug is, equals or contains the repository's bare name, or equals `owner/name` (it hid
+  nothing; before, only the final `--forbid` scan caught it). An open lesson PR holds a lesson
+  when its `## Lesson` section, or one line of it, matches: CRLF bodies are read, an `(Adds to
+  <id>: ...)` note is not scored, one line needs at least four shared tokens, and only the
+  first ten lines count. `dedupe --project-short` says when the holding PR is this project's
+  own. The Lesson gate's rule R9 uses the same function. The sweep report names `--all`.
+- **Self-tests.** `hooks/tests/test-command-blocks.sh` runs every fenced bash command of
+  `/dev-brain:promote-lesson` and of `/dev-brain:save` Step 11a, placeholders filled, through
+  the guard hook and expects each to be allowed. `test-pre-bash.sh` pins that a throwaway
+  clone gets no auto-merge exception. `test-literals.sh` section 13 pins the staging target,
+  the order commit, local gate, push, PR, the manifest check before each publishing call,
+  and that no fenced command anywhere enables auto-merge.
 
 Upgrading from v0.1.9 (fragment, for the release notes):
 
-- Lesson PRs now go to dev-brain's `staging` branch, and opening one (and its auto-merge) needs
-  write access to the dev-brain repository.
-- A `GUARD_PROJECT_NICKNAME` equal to the repository's name is refused: choose another one in
-  `.claude/guard.conf` (a normal PR) before sending lessons.
+- Lesson PRs now go to dev-brain's `staging` branch, and opening one needs write access to the
+  dev-brain repository.
+- The agent does not enable auto-merge on the lesson PR. Until dev-brain turns it on by
+  itself, the user types the one line the command prints; without it the PR waits for a
+  manual merge.
+- A `GUARD_PROJECT_NICKNAME` equal to, or containing, the repository's name is refused: choose
+  another one in `.claude/guard.conf` (a normal PR) before sending lessons.
 - Apps still on an older pin keep opening lesson PRs into `main`; those get the maintainer's
   normal review.
 

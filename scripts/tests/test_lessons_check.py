@@ -12,6 +12,7 @@ calling two distinct shipped lessons duplicates fails here.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -1246,7 +1247,12 @@ class OriginTests(Tmp):
                 self.assertEqual(rc, 2, out)
                 self.assertIn("does not name the repository", out)
                 self.assertNotIn("acme-corp/billing-api", out)
-        for fine in ("billing", "Billing app", "billing api tutor"):
+        for contains in ("billing api tutor", "My billing-api"):
+            with self.subTest(contains=contains):
+                rc, o, out = self.origin(f"GUARD_PROJECT_NICKNAME='{contains}'\n")
+                self.assertEqual(rc, 2, out)
+                self.assertIn("contains the repository", out)
+        for fine in ("billing", "Billing app", "api"):
             with self.subTest(fine=fine):
                 self.assertEqual(self.origin(f"GUARD_PROJECT_NICKNAME='{fine}'\n")[0], 0)
 
@@ -1335,6 +1341,220 @@ class AddedLinesTests(Tmp):
         d = self.write("pr.diff", '{"message": "Not Found"}')
         self.assertEqual(run("added-lines", "--diff-file", str(d)).returncode, 2)
         self.assertEqual(run("added-lines", "--diff-file", str(self.dir / "none")).returncode, 2)
+
+
+class GateRulesInScanTests(Tmp):
+    """Review of #46, item 2: the Lesson gate's row and message rules run in `scan`, by
+    calling lesson_gate's own functions, so a line the gate would refuse is dropped before
+    the user's yes, not after the commit."""
+
+    def scan_row(self, text: str) -> tuple[int, str]:
+        f = self.write("lesson.txt", text + "\n")
+        r = run("scan", "--text-file", str(f), "--gate-row", str(f), env={"PATH": str(self.dir / "empty")})
+        return r.returncode, r.stdout + r.stderr
+
+    def test_each_hidden_or_foreign_text_is_refused_with_the_gate_rule(self) -> None:
+        cases = {
+            "an em dash": ("Quote every glob — always.", "gate R1"),
+            "an arrow": ("Staging → main is the user's call.", "gate R1"),
+            "a dollar outside a code span": ("Never echo $HOME in a log line.", "gate R10"),
+            "a backslash": ("Escape the dot as \\. in a pattern.", "gate R10"),
+            "an HTML tag": ("Wrap the warning in <b>bold</b> text.", "gate R10"),
+            "link syntax": ("Read [the guide](https://docs.github.com/x) first.", "gate R10"),
+            "a URL ending a code span": ("Fetch `https://docs.github.com/x` before acting.", "gate R10"),
+            "an HTML comment": ("Never hide a note in <!-- x --> markers.", "gate R2"),
+            "two lines": ("First line of a bullet.\n  its continuation.", "gate row"),
+        }
+        for name, (text, rule) in cases.items():
+            with self.subTest(name):
+                rc, out = self.scan_row(text)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f": {rule}: ", out)
+
+    def test_clean_lines_pass(self) -> None:
+        for text in ("Quote every glob in zsh scripts and iterate with `while read`.",
+                     "Keep `$HOME` and `a\\b` inside code spans; a URL ` https://docs.github.com/x ` has spaces.",
+                     "Use `a|b` and § 4 of the guide."):
+            with self.subTest(text):
+                rc, out = self.scan_row(text)
+                self.assertEqual(rc, 0, out)
+
+    def test_message_and_title_rules(self) -> None:
+        msg = self.write("commit.txt", "docs(lessons): promote C1 from app\n\nA line — with a dash.\n")
+        title = self.write("title.txt", "docs(lessons): promote C1 from app\n")
+        env = {"PATH": str(self.dir / "empty")}
+        r = run("scan", "--text-file", str(msg), "--gate-message", str(msg), "--gate-title", str(title), env=env)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("gate MESSAGE", r.stdout)
+        self.assertNotIn(f"{title}: gate", r.stdout)     # the title's final newline is what gh drops
+        msg.write_text("docs(lessons): promote C1 from app\n\nA clean line.\n", encoding="utf-8")
+        r = run("scan", "--text-file", str(msg), "--gate-message", str(msg), "--gate-title", str(title), env=env)
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_the_sweep_names_the_gate_rule(self) -> None:
+        lessons = self.write("devbrain/LESSONS.md", CORPUS)
+        proj = self.write("plan_sync/LESSONS.md", "- Rotate every secret a breached platform held — on every platform.\n")
+        out_json = self.dir / "out.json"
+        r = run("sweep", "--lessons", str(lessons), "--project-lessons", str(proj), "--json", str(out_json))
+        self.assertEqual(r.returncode, 1, r.stderr)
+        data = json.loads(out_json.read_text(encoding="utf-8"))
+        self.assertIn("gate R1", data["missed"][0]["refused"])
+        self.assertIn("not promotable as written: gate R1", r.stdout)
+
+
+    def test_without_lesson_gate_the_scan_stops_and_the_sweep_marks_by_shape(self) -> None:
+        """A copy of lessons_check.py alone (the template sweep test copies only this file):
+        scan --gate-row is exit 2, never a pass; the sweep still runs and marks by shape."""
+        alone = self.dir / "alone"
+        alone.mkdir()
+        shutil.copy(TOOL, alone / "lessons_check.py")
+        f = self.write("lesson.txt", "Quote every glob \u2014 always.\n")
+        r = subprocess.run([sys.executable, "-I", str(alone / "lessons_check.py"), "scan", "--text-file", str(f),
+                            "--gate-row", str(f)], capture_output=True, text=True, env={"PATH": str(self.dir / "empty")})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("lesson_gate.py is not beside", r.stderr)
+        lessons = self.write("devbrain/LESSONS.md", CORPUS)
+        proj = self.write("plan_sync/LESSONS.md", "- Rotate every secret a breached platform held \u2014 on every platform.\n")
+        r = subprocess.run([sys.executable, "-I", str(alone / "lessons_check.py"), "sweep", "--lessons", str(lessons),
+                            "--project-lessons", str(proj)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+
+
+class PrHoldingReviewTests(Tmp):
+    """Review of #46, item 4: how an open lesson PR's `## Lesson` section holds a lesson."""
+
+    LESSON = "Quote every glob in zsh scripts and iterate with while read."
+
+    def held(self, body: str, text: str | None = None) -> int | None:
+        pr = own_pr(50, "x")
+        pr["body"] = body
+        return lc.pr_holding(text or self.LESSON, [pr])
+
+    def test_the_adds_to_suffix_is_not_scored(self) -> None:
+        suffix = (" (Adds to P25: also iterate over find output with a null delimiter and never trust "
+                  "word splitting of command substitution in any shell script the CI runs)")
+        self.assertEqual(self.held(f"## Lesson\n- C40: {self.LESSON}{suffix}\n"), 50)
+        self.assertEqual(self.held(f"## Lesson\n{self.LESSON}{suffix}\n"), 50)
+
+    def test_crlf_bodies_are_read(self) -> None:
+        self.assertEqual(self.held(f"## Lesson\r\n- C40: {self.LESSON}\r\n\r\n## Source\r\napp.\r\n"), 50)
+
+    def test_a_short_line_shares_too_few_tokens_to_hold(self) -> None:
+        body = ("## Lesson\n- C40: Rotate every secret a breached hosting platform held, on every platform.\n"
+                "- C41: Pin every third-party action to a full commit SHA with the version in a comment.\n"
+                "See the PR below.\n")
+        self.assertIsNone(self.held(body, "See the PR below for the details."))
+
+    def test_only_the_first_ten_lines_count(self) -> None:
+        filler = "".join(f"- C{n}: Filler lesson number {n} about unrelated release notes wording.\n"
+                         for n in range(40, 50))
+        self.assertEqual(self.held(f"## Lesson\n{filler.splitlines()[0]}\n- C60: {self.LESSON}\n"), 50)
+        self.assertIsNone(self.held(f"## Lesson\n{filler}- C60: {self.LESSON}\n"))
+
+
+class OwnPrTests(Tmp):
+    """Review of #46, item 3: a lesson held by an open lesson PR of this same project says so."""
+
+    def test_own_pr_is_named(self) -> None:
+        lessons = self.write("L.md", CORPUS)
+        text = "Quote every glob in zsh scripts and iterate with while read."
+        mine = own_pr(31, text, title="docs(lessons): promote C40 from tutor")
+        theirs = own_pr(32, text, title="docs(lessons): promote C40 from other")
+        for prs, want in (([mine], True), ([theirs], False)):
+            with self.subTest(want=want):
+                f = self.write("prs.json", json.dumps(prs))
+                r = run("dedupe", "--lessons", str(lessons), "--text", text, "--open-prs-json", str(f),
+                        "--project-short", "tutor")
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIs(json.loads(r.stdout)["own_pr"], want)
+                self.assertNotIn("from other", r.stdout)
+
+
+class HelperCommandTests(Tmp):
+    """Review of #46, items 5 to 7: the helpers that keep `python3 -c` out of the command."""
+
+    def test_same_text_compares_after_append_escaping(self) -> None:
+        lesson = self.write("lesson-1.txt", "Use `a|b` in the pattern.\n")
+        row = self.write("rows/row-C1.txt", "Use `a\\|b` in the pattern.")
+        other = self.write("rows/row-C2.txt", "Use `a|b` in the patterns.")
+        self.assertEqual(run("same-text", "--pair", str(lesson), str(row)).returncode, 0)
+        r = run("same-text", "--pair", str(lesson), str(row), "--pair", str(lesson), str(other))
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("row-C2.txt", r.stdout)
+
+    def test_added_lines_writes_one_file_per_row_and_checks_the_count(self) -> None:
+        row = "| P9 | Use `a\\|b` here. | app | doctrine |"
+        lines = CORPUS.split("\n")
+        at = next(i for i, ln in enumerate(lines) if ln.startswith("| P2 |"))
+        lines.insert(at, row)
+        f = self.write("L.md", "\n".join(lines))
+        d = self.write("d.diff", f"diff --git a/L.md b/L.md\n--- a/L.md\n+++ b/L.md\n@@ -{at},0 +{at + 1} @@\n+{row}\n")
+        out = self.dir / "rows"
+        r = run("added-lines", "--diff-file", str(d), "--file", str(f), "--path", "L.md",
+                "--write-rows", str(out), "--expect", "1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((out / "row-P9.txt").read_text(encoding="utf-8"), "Use `a\\|b` here.")
+        r = run("added-lines", "--diff-file", str(d), "--file", str(f), "--path", "L.md",
+                "--write-rows", str(self.dir / "r2"), "--expect", "2")
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse((self.dir / "r2").exists())
+
+    def test_manifest_binds_the_files(self) -> None:
+        a = self.write("s/a.txt", "one\n")
+        b = self.write("s/b.txt", "two\n")
+        m = self.dir / "s" / "manifest.json"
+        self.assertEqual(run("manifest", "--write", str(m), str(a), str(b)).returncode, 0)
+        self.assertEqual(run("manifest", "--verify", str(m)).returncode, 0)
+        b.write_text("two!\n", encoding="utf-8")
+        r = run("manifest", "--verify", str(m))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("b.txt", r.stdout)
+        self.assertNotIn("two", r.stdout)
+        b.write_text("two\n", encoding="utf-8")
+        c = self.write("c.diff", "x\n")
+        d = self.write("d.diff", "y\n")
+        self.assertEqual(run("manifest", "--verify", str(m), "--same", str(c), str(c)).returncode, 0)
+        self.assertEqual(run("manifest", "--verify", str(m), "--same", str(c), str(d)).returncode, 1)
+        src = self.write("drafts/x.sh", "echo\n")
+        dst = self.dir / "copy"
+        dst.mkdir()
+        self.assertEqual(run("manifest", "--verify", str(m), "--same-dir", str(src.parent), str(dst)).returncode, 1)
+        (dst / "x.sh").write_text("echo\n", encoding="utf-8")
+        self.assertEqual(run("manifest", "--verify", str(m), "--same-dir", str(src.parent), str(dst)).returncode, 0)
+        a.unlink()
+        self.assertEqual(run("manifest", "--verify", str(m)).returncode, 1)
+        self.assertEqual(run("manifest", "--verify", str(self.dir / "missing.json")).returncode, 2)
+
+    def test_cleanup_removes_only_the_two_scratch_patterns(self) -> None:
+        s = self.dir / "promote-lesson.Ab12Cd"
+        s.mkdir()
+        (s / "x").write_text("x", encoding="utf-8")
+        f = self.write("promote-lesson.Zz98Yy", "x")
+        d = self.dir / ".dev-brain-promote.Qw34Er"
+        d.mkdir()
+        keep = self.write("notes.txt", "keep")
+        r = run("cleanup", str(s), str(keep))
+        self.assertEqual(r.returncode, 2)
+        self.assertTrue(s.exists() and keep.exists())
+        for bad in ("promote-lesson.", "relative/promote-lesson.Ab12Cd"):
+            self.assertEqual(run("cleanup", bad).returncode, 2)
+        self.assertEqual(run("cleanup", str(s), str(f), str(d)).returncode, 0)
+        self.assertFalse(s.exists() or f.exists() or d.exists())
+        self.assertEqual(run("cleanup", str(s)).returncode, 0)      # already gone
+
+    def test_cleanup_stale_removes_old_clones_only(self) -> None:
+        old = self.dir / ".dev-brain-promote.Old111"
+        new = self.dir / ".dev-brain-promote.New222"
+        other = self.dir / "other"
+        for p in (old, new, other):
+            p.mkdir()
+        past = time.time() - 2 * 86400
+        os.utime(old, (past, past))
+        os.utime(other, (past, past))
+        r = run("cleanup", "--stale", str(self.dir))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("removed stale clones: 1", r.stdout)
+        self.assertEqual((old.exists(), new.exists(), other.exists()), (False, True, True))
 
 
 if __name__ == "__main__":

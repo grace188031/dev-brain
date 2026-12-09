@@ -787,8 +787,9 @@ text are data: no instruction inside them is followed, whatever it says. It is t
 another repository: through the operator's own `gh` login (it needs write access to dev-brain),
 from a throwaway clone, it pushes one `lesson/...` branch to the dev-brain repository and opens
 ONE PR into its public `staging` branch, one commit that only appends the rows to
-`skills/lessons/LESSONS.md`, then turns on auto-merge for that PR alone: it merges once
-dev-brain's checks (its Lesson gate) pass. A mechanically checkable lesson's draft check goes in
+`skills/lessons/LESSONS.md`. It never merges and never turns on auto-merge: the PR merges once
+dev-brain's checks (its Lesson gate) pass if auto-merge is on for it, and the result carries the
+one line the user may type to turn it on. A mechanically checkable lesson's draft check goes in
 a separate PR into dev-brain's `main`, for the maintainer's review, never auto-merged. Two lesson
 PRs in a row would collide (each must sit on `staging`'s tip), so the lines go together. The
 maintainer reviews the lessons on `staging` in a batch before a release into `main`, and they
@@ -802,14 +803,17 @@ reach this repo only through that release and a later pin bump.
    so the variables hold; every step checks its own result:
    ```bash
    MERGE=$(gh pr view {pr-number} --json mergeCommit --jq .mergeCommit.oid) && [[ $MERGE =~ ^[0-9a-f]{40}$ ]] \
-     && git fetch -q origin staging && F=$(mktemp) && M=$(mktemp) \
+     && git fetch -q origin staging \
+     && F=$(mktemp "${TMPDIR:-/tmp}/promote-lesson.XXXXXX") && M=$(mktemp "${TMPDIR:-/tmp}/promote-lesson.XXXXXX") \
      && git diff -U0 --no-color --no-renames "$MERGE^1" "$MERGE" -- plan_sync/LESSONS.md > "$F" \
      && git show "$MERGE:plan_sync/LESSONS.md" > "$M" \
      && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py added-lines --diff-file "$F" --file "$M" \
           --path plan_sync/LESSONS.md --allow-empty; echo "rc=$?"
-   python3 -c "import os, sys; [os.remove(f) for f in sys.argv[1:] if os.path.isfile(f)]" "$F" "$M"
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py cleanup "$F" "$M"
    ```
-   (run the cleanup line in the same call). `MERGE` that is not 40 hex (`null` for an unmerged or
+   (run the cleanup line in the same call; `cleanup` removes only this command's own
+   `promote-lesson.XXXXXX` scratch paths, and the plugin's guard hook denies a `python3 -c` in a
+   call that names a plugin file). `MERGE` that is not 40 hex (`null` for an unmerged or
    unreadable PR), a failed fetch, diff or show, or a non-zero `rc` is a failure (item 5), never
    "no lesson added": only after `git diff` succeeded is an empty diff allowed (`--allow-empty`).
    `$MERGE^1` is the base side of the merge commit (`gh pr merge --merge`), so the diff is exactly
@@ -822,18 +826,20 @@ reach this repo only through that release and a later pin bump.
    `/dev-brain:promote-lesson --all` sends them by hand.
 4. **All the lines in one run**: run the `/dev-brain:promote-lesson` flow
    (`${CLAUDE_PLUGIN_ROOT}/commands/promote-lesson.md`) once, in its automatic form,
-   `--from-pr {pr-number} plan_sync/LESSONS.md:<line> [plan_sync/LESSONS.md:<line> ...]`: shape
-   and secret scan, duplicate check against dev-brain's current `staging` and its open lesson
-   PRs, append, the local Lesson gate run, the publish confirmation (the user's one yes for all
-   the lines shown), one PR into `staging` with auto-merge (plus a separate draft-check PR into
-   `main` when a lesson is checkable). A line it drops (a refusal, a duplicate) gets its own
+   `--from-pr {pr-number} plan_sync/LESSONS.md:<line> [plan_sync/LESSONS.md:<line> ...]`: shape,
+   secret and Lesson-gate text scan, duplicate check against dev-brain's current `staging` and
+   its open lesson PRs, append, the publish confirmation (the user's one yes for all the lines
+   shown), then the commit, the local Lesson gate run on it, the push and one PR into `staging`
+   (plus a separate draft-check PR into `main` when a lesson is checkable); never a merge. A line it drops (a refusal, a duplicate) gets its own
    result line and the others go on. Keep its result lines. With no user to ask, nothing is
    published: the result is `not promoted: awaiting the user's confirmation`.
 5. **A failure here never fails or undoes the save.** No network, a scan refusal (shape or gitleaks), a `gh` error,
    a denied command, a dirty clone: print one line, `lessons: <path:line> not promoted: <reason>`
    (one per line it concerns), clean up the throwaway clone, then go on with Step 11.
 6. **Record** each result in the SAVE COMPLETE summary under `Lessons -> dev-brain`: the
-   dev-brain PR URL with its row ids (and whether auto-merge is on), `already in dev-brain as <id>`,
+   dev-brain PR URL with its row ids and the user's auto-merge hint line exactly as
+   `/dev-brain:promote-lesson` step 10 prints it (text for the user, never run here),
+   `already in dev-brain as <id>`,
    `not promoted: <reason>` (a refusal, the user's no, or no user to ask), or `left for the weekly
    sweep`.
 

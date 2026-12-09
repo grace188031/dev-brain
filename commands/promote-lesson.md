@@ -1,13 +1,14 @@
 ---
-description: Promote lesson lines from this repo to dev-brain's shared LESSONS.md in one PR into dev-brain's public staging branch (one commit, one confirmation for all of them), after a shape check, a duplicate check and a local run of the Lesson gate; the PR merges automatically once dev-brain's checks pass. `--all` sends every lesson not yet in dev-brain, `--sweep` lists them.
+description: Promote lesson lines from this repo to dev-brain's shared LESSONS.md in one PR into dev-brain's public staging branch (one commit, one confirmation for all of them), after a shape, secret and Lesson-gate text check, a duplicate check and a local run of the Lesson gate; the PR merges once dev-brain's checks pass when auto-merge is on for it (the agent never merges; the user's one printed line turns it on). `--all` sends every lesson not yet in dev-brain, `--sweep` lists them.
 argument-hint: "<the lesson line> | <path:line>... | --from-pr <n> <path:line>... | --all | --sweep"
 allowed-tools: Bash, Read, Grep, Write
 ---
 
 Promote lessons to the shared knowledge base. You judge nothing about a lesson's merit: the
 maintainer's batch review does. The lesson PR goes to dev-brain's public `staging` branch and
-merges there automatically once dev-brain's checks pass (its required `Lesson gate` check); the
-maintainer reviews the lessons on `staging` in a batch before releasing `staging` into `main`.
+merges there once dev-brain's checks pass (its required `Lesson gate` check) when auto-merge is
+on for it; this command never merges and never turns auto-merge on (step 10 prints the one line
+the user may type for that). The maintainer reviews the lessons on `staging` in a batch before releasing `staging` into `main`.
 The consumer keeps its own line until that release and its own pin bump.
 
 Project configuration: the dev-brain repository is the marketplace this repo declares in
@@ -15,7 +16,9 @@ Project configuration: the dev-brain repository is the marketplace this repo dec
 the lessons file in dev-brain is `skills/lessons/LESSONS.md`; this repo's template-grade lessons
 file is `plan_sync/LESSONS.md` (`/dev-brain:save` Step 4d). The mechanical decisions are made by
 `python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py` (its docstring is the contract); never
-redo one of them by eye.
+redo one of them by eye. Never chain a `python3 -c` with a plugin script in one Bash call: the
+plugin's guard hook denies it, and every helper this command needs is a `lessons_check.py`
+subcommand.
 
 **Shape is a filter, not a guarantee.** `lessons_check.py scan` runs `shape`, a best-effort pattern
 filter that refuses too much rather than too little, and, when gitleaks 8.19.0 or later is
@@ -37,11 +40,11 @@ preventing rules; a draft check, when one is written, goes in a separate PR (ste
 repo's committed `.claude/guard.conf` sets `GUARD_PROJECT_NICKNAME`, each origin is
 `<nickname>, <date>` (plus a story or bug id the lesson line itself carries), and the commit
 messages, PR titles, PR bodies and branch names carry the nickname: no `owner/name`, file path,
-line or PR number of this repo. A nickname that names the repository itself (its bare name or
-`owner/name`, compared as the branch slug is) is refused in step 3. Without a nickname the origin
-names this repo (`owner/name`, the file path and line, the date, and the merged PR's number when
-there is one), and the publish confirmation says so in one line. The lesson lines themselves are
-copied verbatim either way: a nickname hides nothing a line says.
+line or PR number of this repo. A nickname that names or contains the repository's name
+(compared as the branch slug is) is refused in step 3. Without a nickname the origin names this
+repo (`owner/name`, the file path and line, the date, and the merged PR's number when there is
+one), and the publish confirmation says so in one line. The lesson lines themselves are copied
+verbatim either way: a nickname hides nothing a line says.
 
 ## Forms
 
@@ -52,8 +55,9 @@ copied verbatim either way: a nickname hides nothing a line says.
   merge commit (`git show <merge sha>:<path>`), not from the working tree. Ask exactly one
   question, the publish confirmation of step 9; every stop prints its result lines (step 10) and
   returns, and nothing here can fail the caller.
-- `--all`: every lesson of `plan_sync/LESSONS.md` not yet in dev-brain, in one PR, with one
-  question: go to "All" below first.
+- `--all`: every lesson of `plan_sync/LESSONS.md` not yet in dev-brain, in one PR: go to "All"
+  below first. It asks two questions: which listed lessons to leave out (that answer publishes
+  nothing), then the one publish confirmation of step 9, the only yes.
 - `--sweep`: list this repo's lessons that are neither in dev-brain nor in an open lesson PR
   (the weekly `Lessons Sweep` workflow runs the same check). Promotes nothing: go to "Sweep".
 
@@ -70,16 +74,24 @@ later command in this file writes `<S>`, `<D>` or `<TOP>` for those literal path
 and `<k>` for a lesson's number in this run (1, 2, ...). Never leave one empty: with an empty
 path, `cd ""` and `git -C ""` act on THIS checkout.
 
+**Kept and dropped.** A lesson's files live in `<S>/kept/` (`lesson-<k>.txt`, then
+`origin-<k>.json`, `origin-<k>.txt` and `prevents-<k>.txt`) while it is in the run. Dropping a
+lesson moves all of them to `<S>/dropped/` in one call, `mv <S>/kept/*-<k>.* <S>/dropped/`, with
+its result line; nothing in `<S>/dropped/` is scanned, shown or sent, so a dropped lesson never
+stops the others.
+
 ## All (`--all`)
 
-Run the commands of "Sweep" below (with its `<S>`, which becomes this run's `<S>`), adding
-`--json <S>/sweep.json` to the `sweep` call. Its `missed` list, minus every item whose `refused`
-is not empty (it is reported as "not promotable as written: <classes>", and goes nowhere), is the
-candidate list. Show it numbered (`<n>. <path:line>: <text>`, near rows named) and ask which
-numbers to leave out, if any; that question publishes nothing. The remaining items, at most 10 in
-file order (the rest are named as left for the next run), are this run's `<path:line>`
-references: go on with step 1. With no candidate, print `PROMOTE-LESSON: nothing to promote` and
-stop. With no user to ask, `--all` stops before the list: `not promoted: awaiting the user's
+Make this run's `<S>` as step 1 does (`mktemp -d`, then `mkdir <S>/kept <S>/dropped`) and run the
+three calls of "Sweep" below into it, adding `--json <S>/sweep.json` to the `sweep` call; do not
+clean `<S>` up after them, it is this run's. The `missed` list of `<S>/sweep.json`, minus every
+item whose `refused` is not empty (reported as "not promotable as written: <classes>", a shape
+class or a `gate <rule>`, and sent nowhere), is the candidate list. Show it numbered
+(`<n>. <path:line>: <text>`, near rows named) and ask which numbers to leave out, if any; that
+question publishes nothing. The remaining items, at most 10 in file order (the rest are named as
+left for the next run), are this run's `<path:line>` references: go on with step 1 (which then
+only writes the lesson files). With no candidate, print `PROMOTE-LESSON: nothing to promote` and
+clean up. With no user to ask, `--all` stops before the list: `not promoted: awaiting the user's
 confirmation`.
 
 ## Steps
@@ -88,35 +100,39 @@ confirmation`.
    into this repo (`CLAUDE.md`, `plan_sync/LESSONS.md`, a `.claude/rules/*.md` file or a bug
    doc's `## Lesson` section). With a reference, read that line (and its bullet continuation
    lines) verbatim; from a table row take the Lesson cell. With nothing, ask the user for the
-   line (the automatic form never gets here). Make the scratch directory and print it:
-   `mktemp -d "${TMPDIR:-/tmp}/promote-lesson.XXXXXX"` (that path is `<S>`). Write lesson `<k>`
-   with the Write tool to `<S>/lesson-<k>.txt`: the lessons travel in files from here on, because
-   the guard hooks read a command's text and a lesson that mentions a command (`.env`,
-   `gh pr merge`) can trip them.
-2. **Shape and secret scan: refuse what is not template-grade by shape, not by merit.** For each
-   lesson:
+   line (the automatic form never gets here). Make the scratch directory and print it (that
+   path is `<S>`), then its two subdirectories:
    ```bash
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/lesson-<k>.txt
+   mktemp -d "${TMPDIR:-/tmp}/promote-lesson.XXXXXX"
+   mkdir <S>/kept <S>/dropped
    ```
-   Exit 1 is a refusal of that lesson: drop it with its result line and print its
+   Write lesson `<k>` with the Write tool to `<S>/kept/lesson-<k>.txt`: the lessons travel in
+   files from here on, because the guard hooks read a command's text and a lesson that mentions
+   a command (`.env`, `gh pr merge`) can trip them.
+2. **Shape, secret and gate-text scan: refuse what is not template-grade by shape, not by
+   merit.** For each lesson:
+   ```bash
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/kept/lesson-<k>.txt --gate-row <S>/kept/lesson-<k>.txt
+   ```
+   Exit 1 is a refusal of that lesson: drop it with its result line, `not promoted: scan refused
+   <class>` (a `gate <rule>` class names the Lesson gate's rule), and print its
    `REFUSED <file>: <class>` lines (a hostname, URL or IP
    address, an account or org id or cloud ARN, a connection string, an email address, a
    secret-looking token, a private path, an `owner/repo#n` issue reference, a public side effect
-   such as `Fixes #3` or an `@mention`, the skip marker, or `gitleaks: <rule id>`; the script
-   never echoes a secret in full, and neither do you). Exit 1 with `scan: gitleaks failed on
-   <file>: <reason>` drops it too: an installed gitleaks that crashed or timed out on this text
-   is not a pass. Exit 2 stops the run. Then read each line
+   such as `Fixes #3` or an `@mention`, the skip marker, `gitleaks: <rule id>`, or a `gate`
+   rule; the script never echoes a secret in full, and neither do you). Exit 1 with `scan:
+   gitleaks failed on <file>: <reason>` drops it too: an installed gitleaks that crashed or timed
+   out on this text is not a pass. Exit 2 stops the run. Then read each line
    yourself for what a pattern cannot see (the known passes above): user or learner data, a
    private resource named without a URL or inside a public one, a phone or card number, a name;
    drop it the same way. A project file path is fine (it becomes provenance when no nickname is set).
-   **The gate's text rules.** dev-brain's Lesson gate refuses a row that could render as
-   something other than its text (its rules R1, R2 and R10). Outside code spans a row may not
-   carry: a backslash (except `\|`, an escaped pipe); `<` followed by a letter, `/`, `!` or `?`
-   (an HTML tag, comment or autolink); a character reference (`&#`, or `&name;`); link, image,
-   reference or footnote syntax (`](`, `][`, `![`, `[^`); or a `$`. Inside a code span all of
-   these are allowed. A word holding `://` (or starting with `www.`) may hold no backtick and no
-   backslash, so a URL that ends a code span needs a space before the closing backtick; no row
-   holds `<!--` or `-->`, or a character outside printable ASCII and `§`. Lines are never
+   **The gate's text rules, for authors.** `--gate-row` runs dev-brain's Lesson gate's own row
+   rules (`scripts/lesson_gate.py`, rules R1, R2 and R10) on the line as it will sit in its
+   cell: one line (a bullet with continuation lines cannot be a row), printable ASCII and `§`
+   only (no em dash, no arrow), no `<!--` or `-->`, and outside code spans no backslash (except
+   `\|`), no `<` before a letter, `/`, `!` or `?` (a tag or autolink), no character reference,
+   no link, image, reference or footnote syntax, and no `$`; inside a code span all of these are
+   allowed, but a URL in a code span needs a space between it and each backtick. Lines are never
    paraphrased: a line that breaks one of these is fixed in this project's own file by a normal
    PR, then sent again.
 3. **Find the source and the target.**
@@ -131,34 +147,35 @@ confirmation`.
      run ("no dev-brain repository in the committed settings").
    - Origin: the project nickname comes from the COMMITTED `.claude/guard.conf` on the default
      branch (fetched above), never the working tree, and is read by the script, never sourced.
-     Once per lesson:
+     Once per kept lesson:
      ```bash
      git cat-file -e origin/main:.claude/guard.conf && git show origin/main:.claude/guard.conf > <S>/guard.conf; echo "rc=$?"
      python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py origin --repo <source repo> --date <date> \
-       --guard-conf <S>/guard.conf --path <path:line> --pr <n> --lesson-file <S>/lesson-<k>.txt > <S>/origin-<k>.json; echo "rc=$?"
+       --guard-conf <S>/guard.conf --path <path:line> --pr <n> --lesson-file <S>/kept/lesson-<k>.txt > <S>/kept/origin-<k>.json; echo "rc=$?"
      ```
      Drop `--guard-conf` when the first call printed a non-zero `rc` (no committed guard.conf:
      no nickname), `--path` without a reference and `--pr` outside the `--from-pr` form. Exit 2
      stops the run with the script's message (a malformed `GUARD_PROJECT_NICKNAME`, or one that
-     names the repository: choose a nickname that does not name it, in a normal PR). From
-     `<S>/origin-<k>.json`: `source` (`<source>` below) names this project in the commit message,
-     `short` (`<short>`) in the PR title, `slug` (`<source slug>`) in the branch name (all three
-     are the same for every lesson), `origin` (`<origin k>`) is lesson `<k>`'s origin string, and
-     `note` (set only when no nickname is) is the line the publish confirmation shows.
+     names or contains the repository's name: choose a nickname that does not, in a normal PR).
+     From `<S>/kept/origin-<k>.json`: `source` (`<source>` below) names this project in the
+     commit message, `short` (`<short>`) in the PR title, `slug` (`<source slug>`) in the branch
+     name (all three are the same for every lesson), `origin` (`<origin k>`) is lesson `<k>`'s
+     origin string, and `note` (set only when no nickname is) is the line the publish
+     confirmation shows.
 4. **Throwaway clone of `staging`, inside this checkout's top level.** A session in this repo
    never writes into another repo's working copy, so the clone is new and is deleted in step 11.
-   It lives under this checkout's top level because step 9 must run `gh pr create` and
-   `gh pr merge` with the Bash call's working directory inside the clone: the guard hook judges
+   It lives under this checkout's top level because step 9 must run `gh pr create` with the
+   Bash call's working directory inside the clone: the guard hook judges
    that directory (a `cd` inside the command does not move it, and `--repo` does not lift this
    repo's rule that only the integration branch opens a PR into `main`), and Claude Code keeps a
    `cd` only inside the session's working directories. The clone has no `.claude/guard.conf`, so
    the hook judges it as a repository with no integration branch (pinned in the plugin's
    `hooks/tests/test-pre-bash.sh`, "lesson clone"). The exclude line keeps it out of
-   `git status` and `git add -A` here. First remove leftovers of a crashed run, older than a day,
-   and say how many went:
+   this checkout's status and staging. First remove leftovers of a crashed run, older than a day
+   (the script says how many went):
    ```bash
    git rev-parse --show-toplevel                                   # prints <TOP>
-   python3 -c "import glob, os, shutil, sys, time; old = [p for p in glob.glob(os.path.join(sys.argv[1], '.dev-brain-promote.*')) if time.time() - os.path.getmtime(p) > 86400]; [shutil.rmtree(p, ignore_errors=True) for p in old]; print('removed stale clones:', len(old))" <TOP>
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py cleanup --stale <TOP>
    EX=$(git rev-parse --path-format=absolute --git-path info/exclude); grep -qxF '/.dev-brain-promote.*/' "$EX" 2>/dev/null || printf '%s\n' '/.dev-brain-promote.*/' >> "$EX"
    mktemp -d <TOP>/.dev-brain-promote.XXXXXX                       # prints <D>
    gh repo clone <owner>/<repo> <D> -- --depth 1 --branch staging
@@ -168,23 +185,27 @@ confirmation`.
    (`gh repo clone` uses the operator's existing login; no token is written anywhere.) A failed
    clone or fetch stops the run ("could not clone dev-brain"); a repository with no `staging`
    branch stops it too.
-5. **Duplicate check, before anything is appended.** Each lesson, in order, against the clone's
-   `staging`, the open lesson PRs and the lessons this run already kept:
+5. **Duplicate check, before anything is appended.** Each kept lesson, in order, against the
+   clone's `staging`, the open lesson PRs and the lessons this run already kept:
    ```bash
    gh pr list --repo <owner>/<repo> --state open --search 'docs(lessons) in:title' --limit 100 \
-     --json number,headRefName,isCrossRepository,body > <S>/prs.json; echo "rc=$?"
+     --json number,title,headRefName,isCrossRepository,body > <S>/prs.json; echo "rc=$?"
    python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py dedupe --lessons <D>/skills/lessons/LESSONS.md \
-     --also <S>/kept.md --open-prs-json <S>/prs.json --text-file <S>/lesson-<k>.txt; echo "rc=$?"
+     --also <S>/kept.md --open-prs-json <S>/prs.json --project-short '<short>' --text-file <S>/kept/lesson-<k>.txt; echo "rc=$?"
    ```
-   (the `gh pr list` once; `--also <S>/kept.md` only once a lesson was kept: after a lesson is
-   kept, add it to `<S>/kept.md` as one `- <the lesson line>` bullet with the Write tool.) A
+   (the `gh pr list` once; `--also <S>/kept.md` only once a lesson passed this step: after one
+   passes, add it to `<S>/kept.md` as one `- <the lesson line>` bullet with the Write tool.) A
    non-zero `gh pr list` stops the run ("could not list the open lesson PRs"): `gh` prints an
    HTTP error's JSON body on stdout, and the script refuses a body that is not a PR list (exit 2),
    so an error never reads as "no open PR". Only a PR from dev-brain's own `lesson/...` branch whose
    `## Lesson` section (or one line of it) matches counts; a fork PR never does, and only its
    number is printed. Then, by the dedupe exit code:
    - `1` duplicate: drop the lesson with `already in dev-brain as <id>` (the first `nearest` id:
-     a row id, `PR #<n>` for an open lesson PR, or `kept.md:<n>` for one this run kept).
+     a row id, `PR #<n>` for an open lesson PR, or `kept.md:<n>` for one this run kept). When
+     `own_pr` is true the holding PR is this project's own earlier lesson PR: say so plainly,
+     `already in this project's open lesson PR #<n>`, and tell the user that if that PR was
+     refused by dev-brain's Lesson gate or has a conflict, a person closes it on GitHub; the
+     lesson can be sent again only after that.
    - `3` near: read the `nearest` rows. Keep it only when the line adds a rule none of them
      states, and name that rule in the PR body (`## Lesson`, "Adds to <id>: ..."). Otherwise
      drop it as a duplicate of the nearest row: `already in dev-brain as <id> (near)`. The
@@ -192,22 +213,37 @@ confirmation`.
      needs the yes of step 9).
    - `0` new: keep it. `2`: stop the run with the script's message.
    With no lesson kept, print the result lines and clean up: nothing is asked.
-6. **Append the rows.** For each kept lesson, pick the section by the lesson's subject (`P`
-   process, `C` CI and release, `D` data and schema, `O` observability, `S` security, `F`
-   frontend, `B` backend, `L` LLM pipelines; the `lessons` skill), and the preventing rule: the
-   pin or gate the line names, else `doctrine`. Write that rule to `<S>/prevents-<k>.txt` and the
-   `origin` value of `<S>/origin-<k>.json` to `<S>/origin-<k>.txt`. Create the branch once, then
-   append in order:
+6. **Check every row, then append them.** For each kept lesson, pick the section by the lesson's
+   subject (`P` process, `C` CI and release, `D` data and schema, `O` observability, `S`
+   security, `F` frontend, `B` backend, `L` LLM pipelines; the `lessons` skill), and the
+   preventing rule: the pin or gate the line names, else `doctrine`. Write that rule to
+   `<S>/kept/prevents-<k>.txt` and the `origin` value of `<S>/kept/origin-<k>.json` to
+   `<S>/kept/origin-<k>.txt`. Every cell of every row is checked BEFORE anything is appended, so
+   a bad one is dropped alone and the clone never holds a half-appended set:
    ```bash
-   git -C <D> switch -c lesson/<source slug>-<date>-<slug>
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/kept/*.txt --gate-row <S>/kept/*.txt
+   ```
+   A refusal drops the lesson whose file it names (all its files, as above) and the call runs
+   again over the rest. Then choose the branch name: `lesson/<source slug>-<date>-<slug>`, where
+   `<slug>` is three to five lowercase words of the first kept lesson, `[a-z0-9-]` only, followed
+   by `-and-<m>-more` when `<m>` more lessons go with it. It must be new on dev-brain:
+   ```bash
+   git -C <D> ls-remote --heads origin refs/heads/<branch>
+   ```
+   prints nothing for a free name. A name that exists (a leftover of a run whose `gh pr create`
+   failed, or of another project with the same nickname) is never reused or force-pushed: take
+   the same name with `-2`, then `-3`, up to `-9`, the first one that prints nothing (more than
+   that stops the run: a person deletes the stale `lesson/...` branches on GitHub). Then create
+   the branch once and append in order:
+   ```bash
+   git -C <D> switch -c <branch>
    python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py append --lessons <D>/skills/lessons/LESSONS.md \
-     --prefix <P|C|D|O|S|F|B|L> --lesson-file <S>/lesson-<k>.txt \
-     --origin "$(cat <S>/origin-<k>.txt)" --prevents-file <S>/prevents-<k>.txt
+     --prefix <P|C|D|O|S|F|B|L> --lesson-file <S>/kept/lesson-<k>.txt \
+     --origin "$(cat <S>/kept/origin-<k>.txt)" --prevents-file <S>/kept/prevents-<k>.txt
    ```
    Each call appends one row after its section's last row with the next id never used (the id
-   column plus the file's dropped ids; prints it: `<id k>`) and changes no other line. `<slug>`
-   is three to five lowercase words of the first kept lesson, `[a-z0-9-]` only, followed by
-   `-and-<m>-more` when `<m>` more lessons go with it.
+   column plus the file's dropped ids; prints it: `<id k>`) and changes no other line. An append
+   that fails stops the run (the clone is thrown away).
 7. **Draft checks (only for a lesson that is mechanically checkable), in a separate PR.** A
    lesson is checkable when
    all three hold: (a) breaking it leaves a mark in a file's text (a line pattern, a missing flag,
@@ -234,8 +270,7 @@ confirmation`.
    The draft PR never wires it into CI, a hook or the template; `checks/drafts/README.md` says
    why, and promotion to a real check is a separate PR with tests seen red. Not checkable: no file.
    All drafts of this run go in one PR, from branch `lesson-check/<source slug>-<date>-<slug>`.
-8. **Write what goes public, then check all of it.** With the Write tool, `<S>/commit.txt`, for
-   one lesson:
+8. **Write what goes public.** With the Write tool, `<S>/commit.txt`, for one lesson:
    ```
    docs(lessons): promote <id> from <source>
 
@@ -274,8 +309,8 @@ confirmation`.
    ```
    docs(lessons): promote <id 1>[, <id 2>, ...] from <short>
    ```
-   Only printable ASCII and `§` in the commit message and the title (the gate's rule MESSAGE).
-   When step 7 wrote a draft, also `<S>/check-commit.txt`
+   The final scan holds the commit message and the title to the gate's rule MESSAGE (printable
+   ASCII and `§`, the cap). When step 7 wrote a draft, also `<S>/check-commit.txt`
    (`chore(checks): draft check for LESSONS <id> from <source>`, a blank line, then
    `Proposed with the lesson PR from branch <the lesson branch>; a draft only, unwired.`),
    `<S>/check-title.txt` (its first line) and `<S>/check-body.md`:
@@ -290,7 +325,7 @@ confirmation`.
    None: the lesson is in the lesson PR.
    ```
 9. **Verify the clone, stage, check everything public, ask once, commit, run the gate, push, open
-   the PR, turn on auto-merge.** Every git or gh call on the clone first proves it acts on the
+   the PR.** Every git or gh call on the clone first proves it acts on the
    clone, on a `lesson/...` branch whose `origin` is exactly the dev-brain repository on
    github.com, and stops otherwise:
    ```bash
@@ -299,42 +334,54 @@ confirmation`.
    (`<CHECK>` below is that test, pasted literally in front of each command and joined with `&&`;
    `<CHECKD>` is the same test with `lesson-check/*` for the draft branch; the host is anchored,
    so `https://evilgithub.com/<owner>/<repo>` fails; no pipe into `grep -q`; the hooks allow a
-   `lesson/...` push with `git -C` from any branch here). Stage first, so the shape check sees
-   exactly the rows the commit will carry:
+   `lesson/...` push with `git -C` from any branch here). Stage first, so the scan sees exactly
+   the rows the commit will carry:
    ```bash
    <CHECK> && git -C <D> add skills/lessons/LESSONS.md
    ```
    Then everything that leaves passes the scan at this last moment, or the call exits 1 and the
-   flow stops here (nothing is committed; report `not promoted: scan refused <file>: <class>`
-   and clean up). That includes the rows as staged: the lesson cell of every line the staged diff
-   adds to `skills/lessons/LESSONS.md` (exactly one per kept lesson), read back with
-   `added-lines` and written one file per row id:
+   flow does not go on (nothing is committed). The rows as staged are read back from the staged
+   diff into one file per row id (exactly one row per kept lesson), and each must be its lesson
+   line, as `append` escapes it (every `|` as `\|`):
    ```bash
-   git -C <D> diff --cached -U0 --no-color -- skills/lessons/LESSONS.md > <S>/row.diff \
-     && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py added-lines --diff-file <S>/row.diff \
-          --path skills/lessons/LESSONS.md --file <D>/skills/lessons/LESSONS.md > <S>/rows.json \
-     && python3 -c "import json, os, sys; r = json.load(open(sys.argv[1])); assert len(r) == int(sys.argv[3]), r; [open(os.path.join(sys.argv[2], 'row-%s.txt' % x['id']), 'w').write(x['text']) for x in r]" <S>/rows.json <S> <number of kept lessons>
+   git -C <D> diff --cached -U0 --no-color > <S>/row.diff && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py added-lines --diff-file <S>/row.diff --path skills/lessons/LESSONS.md --file <D>/skills/lessons/LESSONS.md --expect <number of kept lessons> --write-rows <S>/rows
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py same-text --pair <S>/kept/lesson-<k>.txt <S>/rows/row-<id k>.txt
    ```
-   One call over every file (shape on each, and gitleaks on each when it is installed). The
-   branch name is written from git itself, so the name scanned is the one the push will carry:
+   (`same-text` takes one `--pair` per kept lesson in one call; exit 1 stops the run: the staged
+   row is not the lesson line.) Then one call over every file that leaves (shape on each,
+   gitleaks on each when it is installed, the gate's row rules on each row and its message rules
+   on the commit message and the title), which on a pass writes the manifest that binds the
+   user's yes to exactly these bytes. The branch name is written from git itself, so the name
+   scanned is the one the push will carry:
    ```bash
-   git -C <D> branch --show-current > <S>/branch.txt && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/row-*.txt <S>/lesson-*.txt <S>/commit.txt <S>/body.md <S>/prevents-*.txt <S>/origin-*.txt <S>/branch.txt <S>/title.txt <S>/drafts/* <S>/check-*.txt --forbid '<source repo>' --forbid '<repo name>'
+   git -C <D> branch --show-current > <S>/branch.txt && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/rows/* <S>/kept/*.txt <S>/commit.txt <S>/body.md <S>/branch.txt <S>/title.txt <S>/row.diff <S>/drafts/* <S>/check-commit.txt <S>/check-title.txt <S>/check-body.md --gate-row <S>/rows/* --gate-message <S>/commit.txt --gate-title <S>/title.txt --forbid '<source repo>' --forbid '<repo name>' && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --write <S>/manifest.json <S>/rows/* <S>/kept/*.txt <S>/commit.txt <S>/body.md <S>/branch.txt <S>/title.txt <S>/row.diff <S>/drafts/* <S>/check-commit.txt <S>/check-title.txt <S>/check-body.md
    ```
-   `<S>/drafts/*` and `<S>/check-*.txt` only when step 7 wrote a draft. The two `--forbid`
-   options are given only when the `origin-<k>.json` files have a `nickname`: they are
-   this repository's `owner/name` and its bare name (from step 3), and a file that still names
-   either is refused (`forbidden text`; the value is never echoed). Without a nickname, leave
+   `<S>/drafts/*`, `<S>/check-commit.txt`, `<S>/check-title.txt` and `<S>/check-body.md` (in
+   both lists) only when step 7 wrote a draft. A refusal of a draft or a `check-` file drops
+   the drafts alone: `mv <S>/drafts <S>/check-*.txt <S>/check-body.md <S>/dropped/`, say so in a
+   result line (`draft check not proposed: scan refused <file>: <class>`), rewrite
+   `<S>/body.md`'s `## Draft check` to `None: the draft was refused by the scan`, and run the
+   call again without the draft files; the lessons go on.
+   A refusal of a lesson's own file drops that lesson: move its files, then
+   `<CHECK> && git -C <D> restore --staged --worktree skills/lessons/LESSONS.md` and go back to
+   the append of step 6 for the rest. Any other refusal stops the run: report `not promoted:
+   scan refused <file>: <class>` and clean up. The two `--forbid` options are given only when the
+   `origin-<k>.json` files have a `nickname`: they are this repository's `owner/name` and its
+   bare name (from step 3), and a file that still names either is refused (`forbidden text`; the
+   value is never echoed). `--forbid` matches anywhere, ignoring case: with a short repository
+   name (`app`, `api`), every lesson that contains that word is refused; then reword the line in
+   this project's file (a normal PR) or send it without a nickname. Without a nickname, leave
    them out: the origin names the repository by design.
    **Publish confirmation (every form): nothing is committed, pushed or opened before the user says yes, once, to this whole list.**
    The lesson PR is public the moment it opens, and `shape` is a pattern filter, not a
    guarantee, so a person reads what leaves first. Only after the scan call exited 0, show the
    user everything that leaves, verbatim and in this order: the target (`<owner>/<repo>`,
-   public, base `staging`, merged automatically once dev-brain's checks pass), the branch name
+   public, base `staging`, merged once dev-brain's checks pass if auto-merge is on for it), the branch name
    (`<S>/branch.txt`) and the PR title (`<S>/title.txt`); for each kept lesson, its lesson line
-   (`<S>/lesson-<k>.txt`) and its staged row's lesson cell (`<S>/row-<id k>.txt`), which must be
-   the same text (stop if they differ), its origin string (`<S>/origin-<k>.txt`) and its
-   preventing rule (`<S>/prevents-<k>.txt`); when no nickname is set, the `note` line of
-   `<S>/origin-1.json` (the origin names this repository, and how to set a nickname); the commit
+   (`<S>/kept/lesson-<k>.txt`) and its staged row's lesson cell (`<S>/rows/row-<id k>.txt`; `same-text`
+   proved they are the same text), its origin string (`<S>/kept/origin-<k>.txt`) and its
+   preventing rule (`<S>/kept/prevents-<k>.txt`); when no nickname is set, the `note` line of
+   `<S>/kept/origin-1.json` (the origin names this repository, and how to set a nickname); the commit
    message (`<S>/commit.txt`); the whole PR body (`<S>/body.md`); when step 7 wrote a draft, the
    separate draft PR (target `<owner>/<repo>`, base `main`, the maintainer's review, never
    auto-merged): its branch, `<S>/check-title.txt`, `<S>/check-commit.txt`,
@@ -347,6 +394,8 @@ confirmation`.
    the scan call checked and what the commits and the PRs will carry. Also name each lesson
    dropped on the way, with its result line.
    If any of those files changes after the yes, the yes is void: run the scan call and ask again.
+   Every call below that commits, pushes, opens a PR or copies a draft first runs
+   `manifest --verify <S>/manifest.json`, which fails on any changed byte.
    Then ask once:
    "Publish these <N> lessons to <owner>/<repo> (public) as one PR into staging[, plus the draft check as a PR into main]?" and wait.
    - Go on only when the user answers yes in this session, for this list. A yes covers exactly
@@ -364,7 +413,7 @@ confirmation`.
    Only after that yes, commit, then run the Lesson gate on the commit BEFORE anything is pushed
    (the title the gate reads is the one `gh pr create` will send, without the final newline):
    ```bash
-   <CHECK> && git -C <D> commit -q -F <S>/commit.txt && git -C <D> rev-parse HEAD     # prints <head sha>
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json && <CHECK> && git -C <D> commit -q -F <S>/commit.txt && git -C <D> rev-parse HEAD     # prints <head sha>
    printf '%s' "$(cat <S>/title.txt)" > <S>/gate-title.txt && python3 -I ${CLAUDE_PLUGIN_ROOT}/scripts/lesson_gate.py --repo <D> --head <head sha> --staging <staging sha> --main <main sha> --pr-title-file <S>/gate-title.txt; echo "rc=$?"
    ```
    A non-zero `rc` stops the run before the push: print the gate's `Lesson gate: REFUSED ...` and
@@ -372,14 +421,17 @@ confirmation`.
    (local run)`; clean up. This local run is advisory: dev-brain's own copy of the gate on its
    `main` is the judge, and the pinned plugin's copy may be older, so a pass here can still be
    refused on the PR (it then stays open, unmerged, for the maintainer) and a refusal here may
-   be fixed by a newer pin. Then push:
+   be fixed by a newer pin. Then push, once the committed change is proved to be exactly the
+   staged diff the scan read:
    ```bash
-   <CHECK> && [ "$(git -C <D> rev-parse HEAD)" = "<head sha>" ] && git -C <D> push -u origin HEAD
+   <CHECK> && [ "$(git -C <D> rev-parse HEAD)" = "<head sha>" ] && git -C <D> diff -U0 --no-color HEAD~1 HEAD > <S>/commit.diff && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same <S>/row.diff <S>/commit.diff && git -C <D> push -u origin HEAD
    ```
+   The push never forces: a branch that appeared on dev-brain since step 6 makes it fail, and the
+   run stops there ("the branch name was taken; run the command again").
    Then open the PR with the working directory inside the clone, as separate Bash calls
    (step 4 says why): `cd <D>`; then
    ```bash
-   [ "$(git rev-parse --show-toplevel)" = "<D>" ] && <CHECK> && gh pr create --repo <owner>/<repo> --head <branch> --base staging --title "$(cat <S>/title.txt)" --body-file <S>/body.md
+   [ "$(git rev-parse --show-toplevel)" = "<D>" ] && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json && <CHECK> && gh pr create --repo <owner>/<repo> --head <branch> --base staging --title "$(cat <S>/title.txt)" --body-file <S>/body.md
    ```
    (the first test fails, and nothing is created, if the `cd` did not hold and the shell is back
    in this checkout). `--repo` is the literal slug from step 3 and `--head` the literal branch:
@@ -388,60 +440,78 @@ confirmation`.
    title is the scanned and shown `<S>/title.txt`, and carries no lesson text (step 1). It prints
    the PR URL; `<pr>` below is its number. If the PR call is refused or fails, the pushed branch
    stays: report the compare link
-   `https://github.com/<owner>/<repo>/compare/staging...<branch>?expand=1` so a person can open it.
-   **Auto-merge, for this PR only.** Still inside the clone, re-read the PR and compare its base,
-   head branch, head SHA and origin with what was pushed; only when all match, turn on
-   auto-merge with a merge commit, bound to the pushed head (one line, the comparisons first):
-   ```bash
-   [ "$(git rev-parse --show-toplevel)" = "<D>" ] && <CHECK> && [ "$(git rev-parse HEAD)" = "<head sha>" ] && [ "$(gh pr view <pr> --repo <owner>/<repo> --json baseRefName,headRefName,headRefOid,isCrossRepository --jq '[.baseRefName, .headRefName, .headRefOid, (.isCrossRepository | tostring)] | join(" ")')" = "staging <branch> <head sha> false" ] && gh pr merge <pr> --repo <owner>/<repo> --auto --merge --match-head-commit <head sha>
-   ```
-   Never anything else: no direct merge, never `--admin`, never another PR or another base. The
-   plugin's guard hook allows this one form only from the throwaway clone, for that PR, and
-   checks the same values itself. If it fails or is refused (no write access, auto-merge off in
-   dev-brain, a comparison that does not hold), the run still succeeds: report the PR URL and
-   that it waits for a manual merge.
+   `https://github.com/<owner>/<repo>/compare/staging...<branch>?expand=1` so a person can open it
+   (a later run never reuses that branch name; step 6).
+   **Merging is not this command's.** The agent never runs a merge or auto-merge command, for
+   this PR or any other, in any form: no `gh pr merge`, no GraphQL mutation, no API call. The PR
+   merges into `staging` by itself once dev-brain's checks pass only if auto-merge is on for it;
+   step 10 hands the user the one line that turns it on, for the user to type.
    **The draft PR, when step 7 wrote one** (still inside the clone, after the lesson PR): cut the
-   draft branch from dev-brain's `main`, copy each draft unchanged, and open it with base `main`:
+   draft branch from dev-brain's `main` and copy each draft unchanged:
    ```bash
    <CHECK> && git -C <D> switch -q -c lesson-check/<source slug>-<date>-<slug> origin/main
-   python3 -c "import os, shutil, sys; [shutil.copyfile(p, os.path.join(sys.argv[1], os.path.basename(p))) for p in sys.argv[2:]]" <D>/checks/drafts <S>/drafts/*
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json && cp <S>/drafts/* <D>/checks/drafts/
    ```
-   then, each line its own Bash call:
+   then commit only those files, push, and open the PR with base `main`, each line its own Bash
+   call:
    ```bash
-   <CHECKD> && git -C <D> add checks/drafts/ && [ "$(git -C <D> diff --cached --name-only | grep -cv '^checks/drafts/')" = 0 ] && git -C <D> commit -q -F <S>/check-commit.txt && git -C <D> push -u origin HEAD
-   [ "$(git rev-parse --show-toplevel)" = "<D>" ] && <CHECKD> && gh pr create --repo <owner>/<repo> --head lesson-check/<source slug>-<date>-<slug> --base main --title "$(cat <S>/check-title.txt)" --body-file <S>/check-body.md
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same-dir <S>/drafts <D>/checks/drafts && <CHECKD> && git -C <D> add checks/drafts/ && [ "$(git -C <D> diff --cached --name-only | grep -cv '^checks/drafts/')" = 0 ] && git -C <D> commit -q -F <S>/check-commit.txt
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json && <CHECKD> && git -C <D> push -u origin HEAD
+   [ "$(git rev-parse --show-toplevel)" = "<D>" ] && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json && <CHECKD> && gh pr create --repo <owner>/<repo> --head lesson-check/<source slug>-<date>-<slug> --base main --title "$(cat <S>/check-title.txt)" --body-file <S>/check-body.md
    ```
    It is never auto-merged. A failure here leaves the lesson PR as it is: report
-   `draft check not proposed: <reason>`. Then `cd <TOP>`.
+   `draft check not proposed: <reason>`; when the push succeeded and only the PR call failed,
+   also report the compare link
+   `https://github.com/<owner>/<repo>/compare/main...lesson-check/<source slug>-<date>-<slug>?expand=1`,
+   where a person opens the draft PR (the only retry: a new run finds the lesson already on
+   `staging` and proposes no draft). Then `cd <TOP>`.
 10. **Report.** The result lines, the form `/dev-brain:save` Step 11a records: one
-    `PROMOTE-LESSON: opened <PR url> (<id 1>[, <id 2>, ...]); auto-merge on` (or `; waits for a
-    manual merge`), then `PROMOTE-LESSON: draft check <PR url>` when one opened, and one
-    `PROMOTE-LESSON: <path:line or k> already in dev-brain as <id>` or
+    `PROMOTE-LESSON: opened <PR url> (<id 1>[, <id 2>, ...])`, then
+    `PROMOTE-LESSON: draft check <PR url>` when one opened, and one
+    `PROMOTE-LESSON: <path:line or k> already in dev-brain as <id>`,
+    `PROMOTE-LESSON: <path:line or k> already in this project's open lesson PR #<n>` or
     `PROMOTE-LESSON: <path:line or k> not promoted: <reason>` per dropped lesson (or one
-    `PROMOTE-LESSON: not promoted: <reason>` when the whole run stopped). By hand, also tell the
-    user: the PR merges into dev-brain's public `staging` automatically once its checks pass (or
-    waits for a manual merge); the maintainer reviews the lessons in a batch before a release
-    into `main`; the consumer keeps its own lines until that release and its own pin bump in
+    `PROMOTE-LESSON: not promoted: <reason>` when the whole run stopped). After an opened PR,
+    in this order: the PR URL; that it merges into dev-brain's public `staging` by itself once
+    dev-brain's checks pass IF auto-merge is on for it; and this one line, printed as text for
+    the user to type at the prompt themselves (the agent never runs it, never puts it in a Bash
+    call, and never runs any other merge command):
+
+    ! gh pr merge <pr> --repo <owner>/<repo> --auto --merge --match-head-commit <head sha>
+
+    with the note: "if the PR page already shows auto-merge enabled (a later dev-brain release
+    may turn it on by itself), do nothing; without auto-merge the PR waits for a manual merge".
+    The automatic form records the same result line and this hint. Also tell the user: the
+    maintainer reviews the lessons in a batch before a release into `main`; the consumer keeps its own lines until that release and its own pin bump in
     `.claude/settings.json` (a PR in this repo, like any dependency bump); record the PR link in
-    the story or bug doc's Progress where a lesson came from.
+    the story or bug doc's Progress where a lesson came from. When dev-brain's Lesson gate
+    refuses the PR because `staging` moved (another lesson PR merged first; "staging has moved:
+    rebase this branch onto staging"), the contributor closes that PR on GitHub and runs this
+    command again: the lines are still not in dev-brain, and the new run sits on the new tip.
+    Any other refused or conflicted lesson PR is closed the same way, by a person, before its
+    lessons can be sent again.
 11. **Clean up, on every path after step 1.** `cd <TOP>` first if the shell is inside the clone,
-    then `python3 -c "import shutil, sys; [shutil.rmtree(p, ignore_errors=True) for p in sys.argv[1:]]" <D> <S>`
-    (never `rm`).
+    then remove the clone and the scratch directory (the script removes only these two kinds of
+    path, never anything else; never `rm`):
+    ```bash
+    python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py cleanup <D> <S>
+    ```
 
 ## Sweep (`--sweep`)
 
-Reads; writes nothing in either repository. With `<S>` from `mktemp -d` and `<owner>/<repo>`
-from step 3:
+Reads; writes nothing in either repository. With `<S>` from step 1's `mktemp -d` and
+`<owner>/<repo>` from step 3:
 ```bash
 gh api "repos/<owner>/<repo>/contents/skills/lessons/LESSONS.md?ref=staging" -H 'Accept: application/vnd.github.raw' > <S>/LESSONS.md; echo "rc=$?"
-gh pr list --repo <owner>/<repo> --state open --search 'docs(lessons) in:title' --limit 100 --json number,headRefName,isCrossRepository,body > <S>/prs.json; echo "rc=$?"
+gh pr list --repo <owner>/<repo> --state open --search 'docs(lessons) in:title' --limit 100 --json number,title,headRefName,isCrossRepository,body > <S>/prs.json; echo "rc=$?"
 python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py sweep --project-lessons plan_sync/LESSONS.md \
   --lessons <S>/LESSONS.md --open-prs-json <S>/prs.json; echo "rc=$?"
 ```
 A non-zero `gh` call means the sweep could not run: say so, never "nothing missed". Print the
 report (exit 0 nothing missed, 1 some missed, 2 error). Each missed line comes with its
 `/dev-brain:promote-lesson <path:line>` command, or with "not promotable as written: <class>"
-when shape would refuse it (reword it in a PR here, or mark it). `/dev-brain:promote-lesson --all`
-sends every promotable one in one PR with one confirmation. A project-only line is kept out of
-every sweep by `<!-- dev-brain:skip project-only -->` on it, in a PR here. Clean up `<S>` as in
-step 11.
+when shape or the Lesson gate's text rules would refuse it (reword it in a PR here, or mark it).
+`/dev-brain:promote-lesson --all` sends every promotable one in one PR with one confirmation. A
+project-only line is kept out of every sweep by `<!-- dev-brain:skip project-only -->` on it, in
+a PR here. `--sweep` alone cleans up `<S>` as in step 11; under `--all` the same `<S>` is the
+run's own and stays until the run ends.

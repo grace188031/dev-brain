@@ -636,8 +636,8 @@ absent_in 'It runs without asking' "$SAVE"
 # v0.1.7: gitleaks behind shape. Both checks run as `scan` (step 2 and one call over every file
 # in step 9), and the confirmation shows the scan's own last line, so the user knows when gitleaks
 # did not run.
-present 'lessons_check.py scan --text-file <S>/lesson-<k>.txt' "$PROMOTE"
-present 'lessons_check.py scan --text-file <S>/row-*.txt <S>/lesson-*.txt <S>/commit.txt <S>/body.md <S>/prevents-*.txt <S>/origin-*.txt <S>/branch.txt' "$PROMOTE"
+present 'lessons_check.py scan --text-file <S>/kept/lesson-<k>.txt --gate-row <S>/kept/lesson-<k>.txt' "$PROMOTE"
+present 'lessons_check.py scan --text-file <S>/rows/* <S>/kept/*.txt <S>/commit.txt <S>/body.md <S>/branch.txt <S>/title.txt' "$PROMOTE"
 absent_in 'lessons_check.py shape --text-file' "$PROMOTE"
 present "and the scan call's last line, verbatim" "$PROMOTE"
 present '(`shape: OK; gitleaks: clean`, or `shape: OK; gitleaks: not available (shape only): <reason>`),' "$PROMOTE"
@@ -649,7 +649,7 @@ present 'never this repo'"'"'s allow-list' "$PROMOTE"
 present 'lessons_check.py origin --repo <source repo> --date <date>' "$PROMOTE"
 present 'never the working tree, and is read by the script, never sourced' "$PROMOTE"
 present 'branch names carry the nickname: no `owner/name`, file path,' "$PROMOTE"
-present '`<S>/origin-1.json` (the origin names this repository, and how to set a nickname)' "$PROMOTE"
+present '`<S>/kept/origin-1.json` (the origin names this repository, and how to set a nickname)' "$PROMOTE"
 present 'Source: <origin 1>. Promoted by /dev-brain:promote-lesson.' "$PROMOTE"
 # The PR title is a scanned and shown file (review C11), not a string typed into the command.
 present 'docs(lessons): promote <id 1>[, <id 2>, ...] from <short>' "$PROMOTE"
@@ -658,9 +658,9 @@ absent_in '--title "docs(lessons): promote <id> from <short>"' "$PROMOTE"
 present 'git -C <D> branch --show-current > <S>/branch.txt && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan' "$PROMOTE"
 present '<S>/branch.txt <S>/title.txt' "$PROMOTE"
 present "--forbid '<source repo>' --forbid '<repo name>'" "$PROMOTE"
-present 'its staged row'"'"'s lesson cell (`<S>/row-<id k>.txt`), which must be' "$PROMOTE"
+present 'its staged row'"'"'s lesson cell (`<S>/rows/row-<id k>.txt`; `same-text`' "$PROMOTE"
 # the last scan call comes before the confirmation (review C11 d)
-scan9=$(grep -nF 'lessons_check.py scan --text-file <S>/row-*.txt' "$PROMOTE" | head -1 | cut -d: -f1)
+scan9=$(grep -nF 'lessons_check.py scan --text-file <S>/rows/*' "$PROMOTE" | head -1 | cut -d: -f1)
 conf9=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
 if [ -n "$scan9" ] && [ -n "$conf9" ] && [ "$scan9" -lt "$conf9" ]; then ok "the final scan call precedes the publish confirmation"; else bad "the final scan call precedes the publish confirmation (scan=$scan9 conf=$conf9)"; fi
 absent_in 'there is no setting for a nickname' "$PROMOTE"
