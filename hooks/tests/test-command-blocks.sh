@@ -55,6 +55,7 @@ fill() {
   sub '<P|C|D|O|S|F|B|L>' C
   sub '<path:line>' plan_sync/LESSONS.md:3
   sub '<path>' plan_sync/LESSONS.md
+  sub '<confirmed draft paths>' "'checks/drafts/x.sh'"
   sub '<line>' 3
   sub '<id k>' C40
   sub '<branch>' lesson/app-2026-12-09-quote-globs

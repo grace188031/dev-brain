@@ -574,8 +574,10 @@ done < <(fenced_lines "$PL" | cut -d: -f2-)
 # compares the copies with the confirmed drafts and refuses any other staged path, the staged
 # rows are compared with the lessons, and the final scan holds the message and title to the gate.
 # shellcheck disable=SC2016  # literal command text
-DCOMMIT='   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same-dir <S>/drafts <D>/checks/drafts && <CHECKD> && git -C <D> add checks/drafts/ && [ "$(git -C <D> diff --cached --name-only | grep -cv '"'"'^checks/drafts/'"'"')" = 0 ] && git -C <D> commit -q -F <S>/check-commit.txt'
-grep -qxF -- "$DCOMMIT" "$PL" || H="${H}the draft commit line (--same-dir, the non-drafts count) is not there exactly"$'\n'
+DCOMMIT='   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same-dir <S>/drafts <D>/checks/drafts && <CHECKD> && git -C <D> add -- <confirmed draft paths> && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same-dir <S>/drafts <D>/checks/drafts --staged <D> && git -C <D> commit -q -F <S>/check-commit.txt'
+grep -qxF -- "$DCOMMIT" "$PL" || H="${H}the draft commit line (only the confirmed names staged, --staged checks them exactly) is not there exactly"$'\n'
+h=$(grep -nE 'git -C <D> add (--[[:space:]]+)?checks/drafts/?([[:space:]]|$)' "$PL" || true)
+[ -z "$h" ] || H="${H}the whole drafts directory is staged:"$'\n'"$h"$'\n'
 while IFS= read -r line; do
   for a in 'git -C <D> commit ' 'git -C <D> push '; do
     case $line in *"$a"*)

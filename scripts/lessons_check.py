@@ -527,7 +527,7 @@ def corpus(lessons: Path, also: list[Path]) -> list[Entry]:
 # refuses too much rather than too little: a refusal costs one manual promotion,
 # a miss publishes private data (security review P1-2).
 # It is a best-effort pattern filter, NOT a guarantee. Known passes, left to the
-# model's own read in promote-lesson step 2 and to the user, who confirms every
+# model's own read in promote-lesson step 3 and to the user, who confirms every
 # lesson before it is published (the full list is in the module docstring): another
 # organisation's repository named inside a public
 # URL (`https://github.com/<org>/<private repo>/issues/12`), a phone or card
@@ -1507,15 +1507,63 @@ def cmd_added(args: argparse.Namespace) -> int:
     return 0
 
 
+def lesson_at(path: Path, n: int) -> str:
+    """The lesson that starts on line n, read as _parse reads it (a table row's Lesson or Rule
+    cell; a top-level bullet with its continuation lines joined by one space), looking only
+    at that line, its own table's header and its continuation lines, so another table of the
+    file without a Lesson column does not matter. ParseError when no lesson starts there."""
+    lines = [raw.rstrip() for raw in read_text(path).splitlines()]
+    nope = ParseError(f"{path}:{n}: no lesson starts on that line")
+    if not 1 <= n <= len(lines):
+        raise nope
+    fence = False
+    for raw in lines[:n - 1]:
+        if raw.lstrip().startswith("```"):
+            fence = not fence
+    line = lines[n - 1]
+    if fence or line.lstrip().startswith("```") or SKIP_MARK.search(line):
+        raise nope
+    if line.startswith("|"):
+        i = n - 1
+        while i > 0 and lines[i - 1].startswith("|"):
+            i -= 1
+        if n - 1 <= i + 1 or not is_separator(split_cells(lines[i + 1])):
+            raise nope                                  # the header, the separator, or no table
+        prev = next((x for x in reversed(lines[:i]) if x.strip()), "")
+        if SKIP_MARK.search(lines[i]) or SKIP_MARK.fullmatch(prev.strip()):
+            raise nope
+        les = header_columns(split_cells(lines[i]))[1]
+        cells = split_cells(line)
+        if les is None or les >= len(cells) or not cells[les].strip():
+            raise nope
+        return cells[les].strip()
+    m = re.match(r"^[-*] +(.*)$", line)
+    if not m:
+        raise nope
+    text = m.group(1)
+    for nxt in lines[n:]:
+        if not (nxt.startswith((" ", "\t")) and nxt.strip() and not LOOKS_LIKE_ROW.search(nxt)):
+            break
+        text += " " + nxt.strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text or SKIP_MARK.search(text):
+        raise nope
+    return text
+
+
 def cmd_lesson_text(args: argparse.Namespace) -> int:
     """lesson-text --file F --line N --out OUT: the lesson that starts on line N of F, as
     parse_file reads it (a table row's Lesson cell; a bullet with its continuation lines
     joined by one space: the same reading as the sweep and added-lines), written to OUT
     with one final newline. Exit 2 when no lesson starts on that line."""
-    found = [e for e in parse_lessons(Path(args.file)) if e.line == args.line]
-    if len(found) != 1:
-        raise ParseError(f"{args.file}:{args.line}: no lesson starts on that line")
-    Path(args.out).write_text(found[0].text.strip() + "\n", encoding="utf-8")
+    text = lesson_at(Path(args.file), args.line)
+    out = Path(args.out)
+    if out.is_symlink():
+        raise ParseError(f"{out}: a symlink")
+    try:
+        out.write_text(text + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise ParseError(f"{out}: cannot write ({exc.__class__.__name__})") from exc
     print(f"lesson-text: {args.file}:{args.line}")
     return 0
 
@@ -1547,7 +1595,8 @@ def cmd_manifest(args: argparse.Namespace) -> int:
     --verify M [--same A B]... [--same-dir A B]...: each listed file still has its hash (the
     yes is void otherwise); A and B are byte-identical; directory A is not empty, every
     entry of it is a regular file listed in the manifest, and each is byte-identical in
-    directory B. --write refuses a symlink. Exit 0 all hold, 1 a difference (the path named, never
+    directory B. --staged REPO: the paths staged in REPO are exactly those files at B's place
+    (nothing else, nothing missing). --write refuses a symlink. Exit 0 all hold, 1 a difference (the path named, never
     the content), 2 usage or an unreadable manifest."""
     m = Path(args.manifest_write or args.manifest_verify)
     if args.manifest_write:
@@ -1595,6 +1644,17 @@ def cmd_manifest(args: argparse.Namespace) -> int:
             q = Path(b) / p.name
             if not q.is_file() or q.read_bytes() != p.read_bytes():
                 bad.append(f"DIFFERENT {p} {q}")
+    if args.staged:
+        # Exactly the confirmed drafts are staged in REPO: one path per file of each --same-dir
+        # A, at B's place in REPO; any other staged path (an unconfirmed file, an edited README)
+        # or a missing one fails. NUL-separated: any file name.
+        want = sorted(os.path.relpath(Path(b).resolve() / q.name, Path(args.staged).resolve())
+                      for a, b in args.same_dir or [] for q in (Path(a).iterdir() if Path(a).is_dir() else []))
+        r = subprocess.run(["git", "-C", args.staged, "diff", "--cached", "--name-only", "--no-renames", "-z"],
+                           capture_output=True, check=False)
+        got = sorted(x.decode("utf-8", "replace") for x in r.stdout.split(b"\0") if x)
+        if r.returncode != 0 or not want or got != want:
+            bad.append(f"STAGED {len(got)} path(s) in {args.staged}, not exactly the {len(want)} confirmed draft(s)")
     for line in bad:
         print(line)
     if bad:
@@ -1609,6 +1669,16 @@ def cmd_manifest(args: argparse.Namespace) -> int:
 SCRATCH_NAME = re.compile(r"(?:promote-lesson|\.dev-brain-promote)\.[A-Za-z0-9]{6}")
 
 
+def _scratch_root_ok(p: Path) -> bool:
+    """promote-lesson.XXXXXX sits directly in the temp directory mktemp used (${TMPDIR:-/tmp},
+    resolved); .dev-brain-promote.XXXXXX is a directory directly in a checkout's top (its
+    parent holds .git)."""
+    parent = p.parent.resolve()
+    if p.name.startswith("promote-lesson."):
+        return parent == Path(os.environ.get("TMPDIR") or "/tmp").resolve()
+    return not p.is_file() and (parent / ".git").exists()
+
+
 def _ours(p: Path) -> bool:
     """A scratch path this command made: a regular file (/dev-brain:save Step 11a's
     mktemp files), or a directory that is empty or holds our marker as a real directory
@@ -1616,7 +1686,7 @@ def _ours(p: Path) -> bool:
     if p.is_symlink():
         return False
     if p.is_file():
-        return True
+        return p.name.startswith("promote-lesson.")
     if not p.is_dir():
         return False
     marker = p / ("kept" if p.name.startswith("promote-lesson.") else ".git")
@@ -1632,8 +1702,8 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     clone that is ours and older than a day, and print each one removed."""
     if args.stale:
         top = Path(args.stale)
-        if not top.is_absolute() or not top.is_dir():
-            raise ParseError("--stale needs an absolute directory")
+        if not top.is_absolute() or not top.is_dir() or not (top / ".git").exists():
+            raise ParseError("--stale needs the absolute top level of a checkout (it holds .git)")
         old = [p for p in sorted(top.iterdir()) if SCRATCH_NAME.fullmatch(p.name) and p.name.startswith(".")
                and p.is_dir() and _ours(p) and time.time() - p.stat().st_mtime > 86400]
         gone = []
@@ -1652,7 +1722,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         if not p.is_absolute() or not SCRATCH_NAME.fullmatch(p.name) or ".." in p.parts:
             raise ParseError(f"{raw}: not one of this command's scratch paths (an absolute "
                              "promote-lesson.XXXXXX or .dev-brain-promote.XXXXXX)")
-        if (p.exists() or p.is_symlink()) and not _ours(p):
+        if (p.exists() or p.is_symlink()) and not (_ours(p) and _scratch_root_ok(p)):
             raise ParseError(f"{raw}: not made by this command (a symlink, or a directory without its marker)")
     for raw in args.paths:
         p = Path(raw)
@@ -1734,6 +1804,7 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("files", nargs="*")
     m.add_argument("--same", nargs=2, action="append", metavar=("A", "B"))
     m.add_argument("--same-dir", nargs=2, action="append", metavar=("A", "B"))
+    m.add_argument("--staged", metavar="REPO", help="the paths staged in REPO are exactly the --same-dir files")
     k = sub.add_parser("cleanup")
     k.add_argument("paths", nargs="*")
     k.add_argument("--stale", metavar="TOP")

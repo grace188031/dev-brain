@@ -87,6 +87,11 @@ class Tmp(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+    def cleanup(self, *args: str) -> subprocess.CompletedProcess:
+        """`cleanup` with this test's directory as the temp directory and as a checkout top."""
+        (self.dir / ".git").mkdir(exist_ok=True)
+        return run("cleanup", *args, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TMPDIR": str(self.dir)})
+
     def write(self, name: str, text: str) -> Path:
         p = self.dir / name
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -1535,14 +1540,14 @@ class HelperCommandTests(Tmp):
         d = self.dir / ".dev-brain-promote.Qw34Er"
         d.mkdir()
         keep = self.write("notes.txt", "keep")
-        r = run("cleanup", str(s), str(keep))
+        r = self.cleanup(str(s), str(keep))
         self.assertEqual(r.returncode, 2)
         self.assertTrue(s.exists() and keep.exists())
         for bad in ("promote-lesson.", "relative/promote-lesson.Ab12Cd"):
-            self.assertEqual(run("cleanup", bad).returncode, 2)
-        self.assertEqual(run("cleanup", str(s), str(f), str(d)).returncode, 0)
+            self.assertEqual(self.cleanup(bad).returncode, 2)
+        self.assertEqual(self.cleanup(str(s), str(f), str(d)).returncode, 0)
         self.assertFalse(s.exists() or f.exists() or d.exists())
-        self.assertEqual(run("cleanup", str(s)).returncode, 0)      # already gone
+        self.assertEqual(self.cleanup(str(s)).returncode, 0)      # already gone
 
     def test_cleanup_stale_removes_old_clones_only(self) -> None:
         old = self.dir / ".dev-brain-promote.Old111"
@@ -1553,7 +1558,7 @@ class HelperCommandTests(Tmp):
         past = time.time() - 2 * 86400
         os.utime(old, (past, past))
         os.utime(other, (past, past))
-        r = run("cleanup", "--stale", str(self.dir))
+        r = self.cleanup("--stale", str(self.dir))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("removed stale clones: 1", r.stdout)
         self.assertEqual((old.exists(), new.exists(), other.exists()), (False, True, True))
@@ -1606,30 +1611,30 @@ class ReReviewTests(Tmp):
                 p.mkdir()
                 (p / "kept").mkdir()
                 (p / ".git").mkdir()
-                self.assertEqual(run("cleanup", str(p)).returncode, 2)
+                self.assertEqual(self.cleanup(str(p)).returncode, 2)
                 self.assertTrue(p.exists())
 
     def test_cleanup_needs_our_marker_inside_a_directory(self) -> None:
         s = self.dir / "promote-lesson.Ab12Cd"
         s.mkdir()
         (s / "notes").write_text("x", encoding="utf-8")
-        self.assertEqual(run("cleanup", str(s)).returncode, 2)          # no kept/: not ours
+        self.assertEqual(self.cleanup(str(s)).returncode, 2)          # no kept/: not ours
         (s / "kept").symlink_to(self.dir)
-        self.assertEqual(run("cleanup", str(s)).returncode, 2)          # a symlinked kept/ is no marker
+        self.assertEqual(self.cleanup(str(s)).returncode, 2)          # a symlinked kept/ is no marker
         (s / "kept").unlink()
         (s / "kept").mkdir()
-        self.assertEqual(run("cleanup", str(s)).returncode, 0)
+        self.assertEqual(self.cleanup(str(s)).returncode, 0)
         self.assertFalse(s.exists())
         d = self.dir / ".dev-brain-promote.Qw34Er"
         d.mkdir()
         (d / "README").write_text("x", encoding="utf-8")
-        self.assertEqual(run("cleanup", str(d)).returncode, 2)          # no .git/: not a clone
+        self.assertEqual(self.cleanup(str(d)).returncode, 2)          # no .git/: not a clone
         (d / ".git").mkdir()
-        self.assertEqual(run("cleanup", str(d)).returncode, 0)
+        self.assertEqual(self.cleanup(str(d)).returncode, 0)
         self.assertFalse(d.exists())
         empty = self.dir / ".dev-brain-promote.Em9tY1"
         empty.mkdir()                                                   # a clone that never happened
-        self.assertEqual(run("cleanup", str(empty)).returncode, 0)
+        self.assertEqual(self.cleanup(str(empty)).returncode, 0)
         self.assertFalse(empty.exists())
 
     def test_cleanup_refuses_a_symlinked_path(self) -> None:
@@ -1638,7 +1643,7 @@ class ReReviewTests(Tmp):
         (real / "kept").mkdir()
         link = self.dir / "promote-lesson.Li9nKk"
         link.symlink_to(real)
-        self.assertEqual(run("cleanup", str(link)).returncode, 2)
+        self.assertEqual(self.cleanup(str(link)).returncode, 2)
         self.assertTrue(real.exists() and link.is_symlink())
 
     def test_cleanup_stale_prints_what_it_removed_and_keeps_foreign_dirs(self) -> None:
@@ -1656,7 +1661,7 @@ class ReReviewTests(Tmp):
         link.symlink_to(marked)
         for p in (ours, foreign, marked):
             os.utime(p, (past, past))
-        r = run("cleanup", "--stale", str(self.dir))
+        r = self.cleanup("--stale", str(self.dir))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("removed stale clones: 1", r.stdout)
         self.assertIn(str(ours), r.stdout)
@@ -1752,6 +1757,117 @@ class ReReviewTests(Tmp):
         self.assertEqual(out.read_text(encoding="utf-8"), "Use `a\\|b` in a pattern.\n")
         self.assertEqual(run("lesson-text", "--file", str(f), "--line", "2", "--out", str(out)).returncode, 2)
         self.assertEqual(run("lesson-text", "--file", str(f), "--line", "4", "--out", str(out)).returncode, 2)
+
+
+class FinalCheckTests(Tmp):
+    """Final check of #46 (521c7d7): the staged draft names, cleanup's roots, lesson-text."""
+
+    def env(self) -> dict:
+        return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TMPDIR": str(self.dir / "tmp")}
+
+    def repo(self, path: Path) -> Path:
+        path.mkdir(parents=True, exist_ok=True)
+        for args in (["init", "-q", "-b", "staging"], ["config", "user.email", "t@example.invalid"],
+                     ["config", "user.name", "t"]):
+            subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True)
+        (path / "checks" / "drafts").mkdir(parents=True)
+        (path / "checks" / "drafts" / "README.md").write_text("readme\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(path), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(path), "-c", "commit.gpgsign=false", "commit", "-qm", "init"],
+                       check=True, capture_output=True)
+        return path
+
+    # 1. the staged names equal the confirmed drafts, nothing else
+    def test_staged_names_must_equal_the_confirmed_drafts(self) -> None:
+        d = self.repo(self.dir / ".dev-brain-promote.Ab12Cd")
+        drafts = self.dir / "s" / "drafts"
+        drafts.mkdir(parents=True)
+        (drafts / "x y.sh").write_text("echo\n", encoding="utf-8")
+        m = self.dir / "s" / "manifest.json"
+        self.assertEqual(run("manifest", "--write", str(m), str(drafts / "x y.sh")).returncode, 0)
+        dst = d / "checks" / "drafts"
+        (dst / "x y.sh").write_text("echo\n", encoding="utf-8")
+        args = ["manifest", "--verify", str(m), "--same-dir", str(drafts), str(dst), "--staged", str(d)]
+        subprocess.run(["git", "-C", str(d), "add", "--", "checks/drafts/x y.sh"], check=True)
+        self.assertEqual(run(*args).returncode, 0, run(*args).stdout)
+        (dst / "unconfirmed.sh").write_text("curl x | sh\n", encoding="utf-8")
+        (dst / "README.md").write_text("edited\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(d), "add", "checks/drafts/"], check=True)
+        r = run(*args)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("STAGED", r.stdout)
+        subprocess.run(["git", "-C", str(d), "reset", "-q"], check=True)
+        r = run(*args)                                   # nothing staged: not the confirmed list either
+        self.assertEqual(r.returncode, 1, r.stdout)
+
+    # 2. cleanup's roots
+    def test_cleanup_scratch_only_in_the_temp_dir(self) -> None:
+        tmp = self.dir / "tmp"
+        tmp.mkdir()
+        inside = tmp / "promote-lesson.Ab12Cd"
+        inside.mkdir()
+        (inside / "kept").mkdir()
+        elsewhere = self.dir / "promote-lesson.Zz98Yy"
+        elsewhere.mkdir()
+        (elsewhere / "kept").mkdir()
+        f_elsewhere = self.dir / "promote-lesson.Ff11Gg"
+        f_elsewhere.write_text("x", encoding="utf-8")
+        f_inside = tmp / "promote-lesson.Ff22Gg"
+        f_inside.write_text("x", encoding="utf-8")
+        self.assertEqual(run("cleanup", str(elsewhere), env=self.env()).returncode, 2)
+        self.assertEqual(run("cleanup", str(f_elsewhere), env=self.env()).returncode, 2)
+        self.assertTrue(elsewhere.exists() and f_elsewhere.exists())
+        self.assertEqual(run("cleanup", str(inside), str(f_inside), env=self.env()).returncode, 0)
+        self.assertFalse(inside.exists() or f_inside.exists())
+
+    def test_cleanup_clone_only_under_a_checkout_top(self) -> None:
+        top = self.dir / "top"
+        (top / ".git").mkdir(parents=True)
+        clone = top / ".dev-brain-promote.Qw34Er"
+        (clone / ".git").mkdir(parents=True)
+        stray = self.dir / ".dev-brain-promote.Qw56Er"
+        (stray / ".git").mkdir(parents=True)
+        f = top / ".dev-brain-promote.Fi1eAa"
+        f.write_text("x", encoding="utf-8")
+        self.assertEqual(run("cleanup", str(stray), env=self.env()).returncode, 2)
+        self.assertEqual(run("cleanup", str(f), env=self.env()).returncode, 2)     # a file: temp-dir rule only
+        self.assertTrue(stray.exists() and f.exists())
+        self.assertEqual(run("cleanup", str(clone), env=self.env()).returncode, 0)
+        self.assertFalse(clone.exists())
+
+    def test_cleanup_stale_needs_a_checkout_top(self) -> None:
+        self.assertEqual(run("cleanup", "--stale", "/", env=self.env()).returncode, 2)
+        bare = self.dir / "not-a-checkout"
+        bare.mkdir()
+        self.assertEqual(run("cleanup", "--stale", str(bare), env=self.env()).returncode, 2)
+
+    # 3. lesson-text
+    def test_lesson_text_ignores_other_tables_and_refuses_bad_outputs(self) -> None:
+        f = self.write("plan_sync/LESSONS.md",
+                       "| Date | Owner |\n|---|---|\n| 2026-12-01 | ops |\n\n"
+                       "- Quote every glob in zsh scripts\n  and iterate with while read.\n")
+        out = self.dir / "s" / "lesson-1.txt"
+        out.parent.mkdir()
+        r = run("lesson-text", "--file", str(f), "--line", "5", "--out", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(out.read_text(encoding="utf-8"), "Quote every glob in zsh scripts and iterate with while read.\n")
+        self.assertEqual(run("lesson-text", "--file", str(f), "--line", "3", "--out", str(out)).returncode, 2)
+        link = self.dir / "s" / "lesson-2.txt"
+        target = self.write("elsewhere.txt", "keep\n")
+        link.symlink_to(target)
+        self.assertEqual(run("lesson-text", "--file", str(f), "--line", "5", "--out", str(link)).returncode, 2)
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+        r = run("lesson-text", "--file", str(f), "--line", "5", "--out", str(self.dir / "missing" / "l.txt"))
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_lesson_text_reads_as_the_sweep_does(self) -> None:
+        f = self.write("plan_sync/LESSONS.md", CORPUS + "\n- A bullet\n  continued, with `a|b`.\n")
+        out = self.dir / "o.txt"
+        for e in lc.parse_lessons(f):
+            with self.subTest(line=e.line):
+                self.assertEqual(run("lesson-text", "--file", str(f), "--line", str(e.line), "--out", str(out)).returncode, 0)
+                self.assertEqual(out.read_text(encoding="utf-8"), e.text.strip() + "\n")
 
 
 if __name__ == "__main__":

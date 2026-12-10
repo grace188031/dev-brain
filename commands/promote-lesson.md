@@ -52,7 +52,9 @@ verbatim either way: a nickname hides nothing a line says.
   unclear.
 - `--from-pr <n> <path:line> [<path:line> ...]`: the automatic form, run by `/dev-brain:save`
   Step 11a after PR `<n>` merged, with every line that PR added. Read each line from that PR's
-  merge commit (`git show <merge sha>:<path>`), not from the working tree. Ask exactly one
+  merge commit, not from the working tree: `<merge sha>` is
+  `gh pr view <n> --json mergeCommit --jq .mergeCommit.oid`, which must be 40 lowercase hex
+  characters (anything else, `null` included, stops the run). Ask exactly one
   question, the publish confirmation of step 9; every stop prints its result lines (step 10) and
   returns, and nothing here can fail the caller.
 - `--all`: every lesson of `plan_sync/LESSONS.md` not yet in dev-brain, in one PR: go to "All"
@@ -111,8 +113,9 @@ confirmation`.
    the publish confirmation shows the joined line like everything else. For `--from-pr`, first
    write the merged file with `git show <merge sha>:<path> > <S>/merged-<k>.md` and read from it:
    ```bash
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py lesson-text --file <path> --line <line> --out <S>/kept/lesson-<k>.txt
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py lesson-text --file <S>/merged-<k>.md --line <line> --out <S>/kept/lesson-<k>.txt
    ```
+   (by hand, `--file <path>`: the reference's own file in this checkout)
    (exit 2: no lesson starts on that line; drop that reference with its result line). A lesson
    given as text is written with the Write tool to `<S>/kept/lesson-<k>.txt`, as given. The
    lessons travel in files from here on, because the guard hooks read a command's text and a
@@ -456,7 +459,7 @@ confirmation`.
    in this checkout). `--repo` is the literal slug from step 2 and `--head` the literal branch:
    without them, when the committed marketplace repository is a fork, gh opens the PR on its
    PARENT, a repository none of these checks verified and whose PRs step 5 never listed. The
-   title is the scanned and shown `<S>/title.txt`, and carries no lesson text (step 1). It prints
+   title is the scanned and shown `<S>/title.txt`, and carries no lesson text (step 8). It prints
    the PR URL; `<pr>` below is its number. If the PR call is refused or fails, the pushed branch
    stays: report the compare link
    `https://github.com/<owner>/<repo>/compare/staging...<branch>?expand=1` so a person can open it
@@ -475,9 +478,11 @@ confirmation`.
    python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json && cp <S>/drafts/* <D>/checks/drafts/
    ```
    then commit only those files, push, and open the PR with base `main`, each line its own Bash
-   call:
+   call. `<confirmed draft paths>` is `'checks/drafts/<name>'` for each file in `<S>/drafts/`,
+   each quoted; `--staged <D>` fails unless exactly those paths are staged (an unconfirmed file
+   or an edited `README.md` in `<D>/checks/drafts/` is never committed):
    ```bash
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same-dir <S>/drafts <D>/checks/drafts && <CHECKD> && git -C <D> add checks/drafts/ && [ "$(git -C <D> diff --cached --name-only | grep -cv '^checks/drafts/')" = 0 ] && git -C <D> commit -q -F <S>/check-commit.txt
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same-dir <S>/drafts <D>/checks/drafts && <CHECKD> && git -C <D> add -- <confirmed draft paths> && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same-dir <S>/drafts <D>/checks/drafts --staged <D> && git -C <D> commit -q -F <S>/check-commit.txt
    python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json && <CHECKD> && git -C <D> push -u origin HEAD
    [ "$(git rev-parse --show-toplevel)" = "<D>" ] && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json && <CHECKD> && gh pr create --repo <owner>/<repo> --head lesson-check/<source slug>-<date>-<slug> --base main --title "$(cat <S>/check-title.txt)" --body-file <S>/check-body.md
    ```

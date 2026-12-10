@@ -633,7 +633,7 @@ conf0=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -
 if [ -n "$commit" ] && [ -n "$conf0" ] && [ "$conf0" -lt "$commit" ]; then ok "the publish confirmation precedes the commit"; else bad "the publish confirmation precedes the commit (conf=$conf0 commit=$commit)"; fi
 present 'asks the user exactly once for all the lines the PR' "$SAVE"
 absent_in 'It runs without asking' "$SAVE"
-# v0.1.7: gitleaks behind shape. Both checks run as `scan` (step 2 and one call over every file
+# v0.1.7: gitleaks behind shape. Both checks run as `scan` (step 3 and one call over every file
 # in step 9), and the confirmation shows the scan's own last line, so the user knows when gitleaks
 # did not run.
 present 'lessons_check.py scan --text-file <S>/kept/lesson-<k>.txt --gate-row <S>/kept/lesson-<k>.txt' "$PROMOTE"
