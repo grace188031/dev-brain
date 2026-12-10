@@ -70,6 +70,11 @@ could get wrong, so none of them depends on the model noticing:
           on stdout, JSON to --json. Exit 0 nothing missed, 1 some missed,
           2 error. A missing project file is "no project lessons file" (exit 0:
           a new app has none).
+          --count (not with --json): print only the number of missed lines,
+          one integer and a newline, and exit 0 (2 on an error, with nothing on
+          stdout). The same missed list, without the report or the per-line
+          shape marks. The session-start hook's entry point: no lesson text
+          ever reaches its output.
   origin  --repo OWNER/NAME --date D [--guard-conf F] [--path P:L] [--pr N] [--lesson-file F]
           What a lesson PR says about its source, as JSON {nickname, source,
           short, slug, origin, note}. With GUARD_PROJECT_NICKNAME in F (the
@@ -425,13 +430,25 @@ def candidate_text(text: str) -> str:
     return m.group(1) if m else s
 
 
+# tokens() of each corpus row, by its text: a sweep classifies every project line against
+# the same rows, and tokens() is a pure function of the text (read only, never mutated).
+_ROW_TOKENS: dict[str, set[str]] = {}
+
+
+def row_tokens(text: str) -> set[str]:
+    got = _ROW_TOKENS.get(text)
+    if got is None:
+        got = _ROW_TOKENS[text] = tokens(text)
+    return got
+
+
 def classify(text: str, entries: list[Entry]) -> tuple[str, list[dict]]:
     a = tokens(candidate_text(text))
     if not a:
         raise ParseError("the lesson has no words left after normalisation")
     ranked = []
     for e in entries:
-        j, c, inter = scores(a, tokens(e.text))
+        j, c, inter = scores(a, row_tokens(e.text))
         ranked.append((j, c, inter, e))
     ranked.sort(key=lambda r: (r[0], r[1]), reverse=True)
     verdict = "new"
@@ -1257,6 +1274,8 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
 
 
 def cmd_sweep(args: argparse.Namespace) -> int:
+    if args.count and args.json:
+        raise ParseError("sweep: --count takes no --json")
     entries = corpus(Path(args.lessons), [])
     prs = load_prs(Path(args.open_prs_json) if args.open_prs_json else None)
     result: dict = {"files": [], "missing_files": [], "missed": [], "unparsed": [], "in_dev_brain": [], "in_open_pr": []}
@@ -1282,10 +1301,16 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             if held is not None:
                 result["in_open_pr"].append({**item, "pr": held})
                 continue
+            if args.count:
+                result["missed"].append(item)
+                continue
             item["verdict"] = verdict
             item["nearest"] = [{"id": n["id"], "score": n["score"]} for n in nearest]
             item["refused"] = sorted({c for c, _ in shape_findings(e.text) + sweep_gate_findings(e.text)})
             result["missed"].append(item)
+    if args.count:
+        print(len(result["missed"]))
+        return 0
     if args.json:
         Path(args.json).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     out = ["## Lessons sweep", ""]
@@ -1769,6 +1794,7 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--lessons", required=True)
     w.add_argument("--open-prs-json")
     w.add_argument("--json")
+    w.add_argument("--count", action="store_true", help="print only the number of missed lines (exit 0)")
     o = sub.add_parser("origin")
     o.add_argument("--repo", required=True)
     o.add_argument("--date", required=True)

@@ -2,9 +2,11 @@
 # lessons-sweep.sh: the weekly Lessons Sweep (.github/workflows/lessons-sweep.yml).
 # Lists this repository's template-grade lessons (LESSONS_FILES, by default
 # plan_sync/LESSONS.md) that are neither in dev-brain's skills/lessons/LESSONS.md
-# on its CURRENT main nor in an open dev-brain lesson PR (a same-repository
-# lesson/... branch: a fork PR never counts), writes the report to the job
-# summary, and keeps ONE issue in this repository up to date:
+# on its CURRENT staging (where lesson PRs land before a release takes them to
+# main) nor in an open dev-brain lesson PR (a same-repository lesson/... branch:
+# a fork PR never counts), writes the report to the job summary, warns with the
+# count (`::warning::`, never lesson text; the run stays green) when lessons are
+# missed, and keeps ONE issue in this repository up to date:
 #   - lessons missed: the open issue opened by GitHub Actions (author
 #     app/github-actions), with the dev-brain-lessons label, the exact title
 #     "Lessons not yet in dev-brain" and the marker comment below, gets the new
@@ -18,9 +20,13 @@
 # Inputs, with no credential beyond this repository's own GITHUB_TOKEN:
 #   - DEV_BRAIN_ROOT: the pinned plugin, fetched by `plan-lint-ci.sh fetch` in an
 #     earlier step of the same job. That fetch also fetched dev-brain's main to
-#     check the pin's provenance (refs/remotes/upstream/<branch>), so dev-brain's
-#     current LESSONS.md is read from there with no further network call. The
-#     file is data only: lessons_check.py (from the PINNED commit) reads it;
+#     check the pin's provenance (refs/remotes/upstream/main). This script fetches
+#     dev-brain's staging afresh into a throwaway repository of its own (no token,
+#     two tries; the given clone is never written to) and reads the current
+#     LESSONS.md from it. When staging cannot be fetched it reads main's instead
+#     and says so (a ::warning::, a note in the summary and the issue), and a clean
+#     result then leaves the issue as it is. The file is data only: lessons_check.py
+#     (from the PINNED commit) reads it;
 #   - dev-brain's open PRs: first `gh pr list --repo` with GH_TOKEN, this job's own
 #     GITHUB_TOKEN (sent only to GitHub's API, like the issue calls). GitHub's docs
 #     limit that token's permissions to the repository that contains the workflow
@@ -35,9 +41,15 @@
 # comment on the open sweep issue when there is one, and exit 0, never a false
 # "nothing missed". A failure to read or write the issue is exit 1 (red).
 # Untrusted text (lesson lines; PR text from a public repository) reaches gh only
-# through --body-file, and no PR title or body is ever written to the issue.
+# through --body-file, and no PR title or body is ever written to the issue. The
+# only lesson text written anywhere is the app's own missed lines, in the report
+# (summary and issue body); an error from the checker is reported as its exit code
+# and a file and line number, never its message (which may quote either file).
 # Environment: DEV_BRAIN_ROOT; DEV_BRAIN_URL (default the public repository, the
-# same default as plan-lint-ci.sh); DEV_BRAIN_BRANCH (main); DEV_BRAIN_API
+# same default as plan-lint-ci.sh); DEV_BRAIN_BRANCH (staging; for the self-test
+# only, not a consumer setting: plan-lint-ci.sh reads the same name for its
+# provenance check, which must stay on main, so the shipped workflow never sets it
+# and its self-test fails when it does); DEV_BRAIN_API
 # (https://api.github.com); LESSONS_FILES (space-separated paths);
 # GITHUB_STEP_SUMMARY (stdout without it); GH_TOKEN for gh.
 # Self-test: .github/scripts/tests/test-lessons-sweep.sh (stub gh and curl, no network).
@@ -50,7 +62,7 @@ MARKER='<!-- dev-brain:lessons-sweep -->'
 LABEL=dev-brain-lessons
 AUTHOR=app/github-actions
 URL=${DEV_BRAIN_URL:-https://github.com/grace188031/dev-brain}
-BRANCH=${DEV_BRAIN_BRANCH:-main}
+BRANCH=${DEV_BRAIN_BRANCH:-staging}
 API=${DEV_BRAIN_API:-https://api.github.com}
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/stdout}
 read -r -a FILES <<< "${LESSONS_FILES:-plan_sync/LESSONS.md}"
@@ -96,8 +108,44 @@ SLUG=$(printf '%s' "$URL" | sed -nE 's#^https://github\.com/([^/[:space:]]+/[^/[
 PLUGIN=${DEV_BRAIN_ROOT:-}
 { [ -n "$PLUGIN" ] && [ -f "$PLUGIN/scripts/lessons_check.py" ]; } \
   || cannot "the pinned dev-brain plugin was not fetched (the fetch step failed, or the pin predates lessons_check.py)"
-git -C "$PLUGIN" show "refs/remotes/upstream/$BRANCH:skills/lessons/LESSONS.md" > "$T/LESSONS.md" 2>/dev/null \
-  || cannot "dev-brain's $BRANCH copy of skills/lessons/LESSONS.md is not in the fetched clone"
+[[ $BRANCH =~ ^[A-Za-z0-9._/-]+$ ]] || cannot "DEV_BRAIN_BRANCH is not a branch name"
+# dev-brain's LESSONS.md on BRANCH (staging: lesson PRs land there first and reach main only
+# with a release). main is read from the fetch step's clone (refs/remotes/upstream/main, fetched
+# there for the provenance check). Any other branch is fetched afresh on every run, with no
+# token (dev-brain is public), two tries, into a throwaway repository under $T: the given clone
+# is never written to (a fetch into it would make a full checkout shallow, and would leave an
+# existing ref unrefreshed). Its error text is never shown.
+#   - fetched, with the file: the sweep compares with it;
+#   - fetched, without skills/lessons/LESSONS.md: could not run (that is not a network fault);
+#   - not fetched: the sweep compares with main instead and says so (a ::warning::, the run
+#     summary, the issue). main is not staging: a lesson already on staging may be listed as
+#     missed, and a row staging has removed may still match, so a clean result under the
+#     fallback is not "nothing missed": the issue is left as it is (see clean-incomplete).
+# With neither, the sweep could not run.
+FALLBACK=''
+show_main() { git -C "$PLUGIN" show "refs/remotes/upstream/main:skills/lessons/LESSONS.md" > "$T/LESSONS.md" 2>/dev/null; }
+if [ "$BRANCH" = main ]; then
+  show_main || cannot "dev-brain's main copy of skills/lessons/LESSONS.md is not in the fetched clone"
+else
+  FETCHED=''
+  if git init -q --template= "$T/dev-brain" > /dev/null 2>&1; then
+    for try in 1 2; do
+      if GIT_TERMINAL_PROMPT=0 git -C "$T/dev-brain" fetch -q --no-tags --depth 1 "$URL" "+refs/heads/$BRANCH:refs/sweep/branch" > /dev/null 2>&1; then
+        FETCHED=1; break
+      fi
+      [ "$try" -eq 1 ] && sleep 3
+    done
+  fi
+  if [ -n "$FETCHED" ]; then
+    git -C "$T/dev-brain" show "refs/sweep/branch:skills/lessons/LESSONS.md" > "$T/LESSONS.md" 2>/dev/null \
+      || cannot "dev-brain's $BRANCH has no skills/lessons/LESSONS.md"
+  else
+    show_main || cannot "dev-brain's $BRANCH could not be fetched, and its main copy of skills/lessons/LESSONS.md is not in the fetched clone"
+    FALLBACK="dev-brain's $BRANCH could not be fetched, so this run compared with its main: a lesson already on $BRANCH but not yet released may be listed as missed, and a clean result is not trusted (the issue is left as it is)"
+    echo "::warning::lessons sweep: $FALLBACK"
+    BRANCH=main
+  fi
+fi
 
 # dev-brain's open PRs: the job token through gh first (whether it may read another
 # public repository is not documented), the unauthenticated REST call when gh is refused;
@@ -229,7 +277,8 @@ for p in data:
 json.dump(keep, open(sys.argv[2], "w", encoding="utf-8"))
 PY
 
-python3 -I "$PLUGIN/scripts/lessons_check.py" sweep --project-lessons "${FILES[@]}" --lessons "$T/LESSONS.md" \
+# -B: no scripts/__pycache__/ written into the given clone (it imports lesson_gate.py).
+python3 -I -B "$PLUGIN/scripts/lessons_check.py" sweep --project-lessons "${FILES[@]}" --lessons "$T/LESSONS.md" \
   --open-prs-json "$T/prs.json" --json "$T/out.json" > "$T/report.md" 2> "$T/sweep.err"
 RC=$?
 # The verdict comes from the JSON, never from the exit code alone: a crash also exits 1.
@@ -253,15 +302,57 @@ else:
     print("bad")
 PY
 )
+# where_failed: which file and line the checker refused, from its first stderr line, or nothing.
+# Its message quotes text from the lessons files (a ParseError names table header cells), so
+# only the file (dev-brain's, or one of LESSONS_FILES as configured, when that is a plain path)
+# and the line number are kept, never the message.
+# Paths are compared as Python prints them: runs of / collapsed, a leading ./ dropped.
+norm_path() {
+  local p=$1
+  while [[ $p == *//* ]]; do p=${p//\/\//\/}; done
+  while [[ $p == ./* ]]; do p=${p#./}; done
+  printf '%s' "$p"
+}
+where_failed() {
+  local first f path line
+  first=$(head -n 1 "$T/sweep.err" 2>/dev/null | head -c 4096)
+  [[ $first =~ ^lessons_check\.py:\ (.+):([0-9]{1,7}):\  ]] || return 0
+  path=${BASH_REMATCH[1]}; line=${BASH_REMATCH[2]}
+  if [ "$path" = "$(norm_path "$T/LESSONS.md")" ]; then
+    printf "; dev-brain's LESSONS.md, line %s" "$line"; return 0
+  fi
+  for f in "${FILES[@]}"; do
+    if [ "$path" = "$(norm_path "$f")" ]; then
+      [[ $f =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || f='a file of LESSONS_FILES'
+      printf '; %s, line %s' "$f" "$line"; return 0
+    fi
+  done
+}
 case $STATE in
-  bad) cannot "lessons_check.py sweep did not produce a result (rc=$RC: $(head -c 300 "$T/sweep.err" | tr '\n' ' '))" ;;
+  bad) cannot "lessons_check.py sweep did not produce a result (rc=$RC$(where_failed))" ;;
+esac
+# A clean result against main (the fallback) is weaker than the comparison asked for: never
+# "nothing missed", so the issue is left as it is (the clean-incomplete path below).
+case $STATE in
+  clean) [ -n "$FALLBACK" ] && STATE="clean-incomplete:the comparison was with dev-brain's main, not staging" ;;
+  clean-incomplete:*) [ -n "$FALLBACK" ] && STATE="$STATE; the comparison was with dev-brain's main, not staging" ;;
 esac
 if [ -n "$INCOMPLETE" ]; then
   echo "::warning::lessons sweep: the open-PR list may be incomplete ($INCOMPLETE)"
   { printf '**Note:** the open-PR list may be incomplete: some lessons below may already be proposed (%s).\n\n' "$INCOMPLETE"
     cat "$T/report.md"; } > "$T/report.tmp" && mv "$T/report.tmp" "$T/report.md"
 fi
+if [ -n "$FALLBACK" ]; then
+  { printf '**Note:** %s.\n\n' "$FALLBACK"; cat "$T/report.md"; } > "$T/report.tmp" && mv "$T/report.tmp" "$T/report.md"
+fi
 cat "$T/report.md" >> "$SUMMARY"
+# A run that finds missed lessons stays green but is not silent: one warning with the count
+# only (lesson lines are untrusted text and never reach the log; the list is in the summary).
+if [ "$STATE" = missed ]; then
+  MISSED=$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1], encoding="utf-8"))["missed"]))' "$T/out.json" 2>/dev/null)
+  [[ $MISSED =~ ^[0-9]{1,6}$ ]] || MISSED='some'
+  echo "::warning::lessons sweep: $MISSED lesson line(s) here are not in dev-brain's $BRANCH nor in an open dev-brain lesson PR; the list is in the run summary and the sweep issue"
+fi
 
 ISSUE=$(find_issue) || fail "gh issue list failed or did not return a JSON array of issues: $(head -c 300 "$T/issues.json" "$T/gh.err" | tr '\n' ' ')"
 
