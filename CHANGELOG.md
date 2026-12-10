@@ -157,6 +157,42 @@ following release.
   clone gets no auto-merge exception. `test-literals.sh` section 13 pins the staging target,
   the order commit, local gate, push, PR, the manifest check before each publishing call,
   and that no fenced command anywhere enables auto-merge.
+- **A session-start line for lessons not in dev-brain.** In a consumer app, the SessionStart
+  hook prints one line when the app's `plan_sync/LESSONS.md` holds lessons that the loaded
+  plugin's `skills/lessons/LESSONS.md` does not, for example `3 lessons here are not in the
+  loaded dev-brain release 0.1.10 (some may already be sent): /dev-brain:promote-lesson --sweep
+  shows which still need sending.` (`1 lesson here is not in ... (it may already be sent):
+  ... shows whether it still needs sending.` for one). It is offline: it cannot see `staging`
+  or open lesson PRs, so a lesson already sent but not yet released still counts, and so does
+  one `--sweep` marks "not promotable as written"; the line says so and points at `--sweep`,
+  which reads `staging` and the open PRs. It reads `plan_sync/LESSONS.md` only (the file
+  `/dev-brain:promote-lesson` reads), and only when it is a regular file of at most 1 MiB, not
+  a symlink and not under a symlinked `plan_sync/`; anything else is skipped before python
+  runs. The "is this dev-brain itself" check reads the app's `.claude-plugin/plugin.json` only
+  as a regular file of at most 64 KiB, not a symlink; anything else there keeps the hook
+  silent. The count comes from the sweep's own logic, through the
+  new `lessons_check.py sweep --count` (one integer on stdout, nothing else; no report, no
+  per-line marks). Only that integer, and the plugin version when it is `x.y.z`, reach the
+  output: no lesson text. The hook says nothing at 0, without a lessons file, and in dev-brain
+  itself, and when anything fails (no `python3`, a crash, odd output, a missing plugin file, or
+  more than 5 seconds, after which the count is killed) its output is exactly what it is without
+  the line. Self-test: `hooks/tests/test-session-lessons.sh`. The sweep's duplicate check now
+  reads each dev-brain row's words once per run instead of once per project line (a 183-line
+  file: about 1 s to 0.2 s).
+- **The weekly Lessons Sweep compares with dev-brain's `staging`.** `lessons-sweep.sh`'s
+  `DEV_BRAIN_BRANCH` default is now `staging` (was `main`; the variable is for the self-test
+  only, see the upgrade note). The fetch step still fetches `main` for the pin's provenance
+  check; the script fetches `staging` afresh on every run into a throwaway repository of its
+  own (no token, two tries) and never writes into the fetched plugin clone. When `staging`
+  cannot be fetched, the sweep compares with `main` and says so in a `::warning::`, at the top
+  of the run summary and in the issue; a lesson already on `staging` may then be listed as
+  missed, and a clean result is not trusted: the issue is left as it is, with a warning saying
+  why. A `staging` that fetches but has no `skills/lessons/LESSONS.md` is "could not run", as is
+  having neither branch. A run that finds missed lessons now prints one `::warning::` with the
+  count (no lesson text) and stays green. When the checker fails, "could not run" gives its
+  exit code and, when it names one, the file (dev-brain's `LESSONS.md` or the configured app
+  file) and line number; it no longer copies the checker's message, which can quote table
+  header cells, into the log, the summary or the issue comment.
 
 Upgrading from v0.1.9 (fragment, for the release notes):
 
@@ -169,9 +205,20 @@ Upgrading from v0.1.9 (fragment, for the release notes):
   another one in `.claude/guard.conf` (a normal PR) before sending lessons.
 - Apps still on an older pin keep opening lesson PRs into `main`; those get the maintainer's
   normal review.
-- Until the template's weekly `Lessons Sweep` is updated (a later release), it still reads
-  dev-brain's `main` and lists lessons already on `staging` as missing; `/dev-brain:promote-lesson
+- After the pin bump, `sync-brain` rewrites `.github/scripts/lessons-sweep.sh`, its self-test
+  `.github/scripts/tests/test-lessons-sweep.sh` and `.github/workflows/lessons-sweep.yml` (the
+  `sweep-schedule` and `sweep-files` keep blocks are kept). Nothing to hand-edit: the new
+  default comes from the script. Do not set `DEV_BRAIN_BRANCH` in that workflow (a keep block
+  included): `plan-lint-ci.sh fetch` reads the same name for its provenance check, which must
+  stay on `main`, and the synced self-test fails when the workflow sets it. Until the sync, the old sweep
+  reads `main` and lists lessons already on `staging` as missing; `/dev-brain:promote-lesson
   --sweep` and `--all` read `staging` and are right.
+- The session-start line needs nothing in the app; it appears once the new plugin version is
+  installed (`claude plugin update dev-brain@dev-brain --scope project`, then a restart). It
+  counts against the installed version's lessons, so it also counts lessons already sent to
+  `staging` and not yet released; `/dev-brain:promote-lesson --sweep` lists those still to send.
+  Like `--sweep` and `--all`, it reads `plan_sync/LESSONS.md` only, whatever the sweep
+  workflow's `LESSONS_FILES` says.
 
 ## v0.1.9
 
