@@ -14,8 +14,8 @@
 #   - Warns when the checkout has no .claude/guard.conf, and when the loaded
 #     plugin's version differs from DEV_BRAIN_VERSION there (a note when the
 #     key is missing).
-#   - In an app, one count-only line when its lessons files hold lessons the
-#     loaded plugin's skills/lessons/LESSONS.md does not (lesson_count below).
+#   - In an app, one count-only line when its plan_sync/LESSONS.md holds lessons
+#     the loaded plugin's skills/lessons/LESSONS.md does not (lesson_count below).
 # Best effort: never blocks; always exits 0.
 set -uo pipefail
 HOOK_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -119,18 +119,20 @@ fi
 # LOADED plugin's skills/lessons/LESSONS.md nor skip-marked, counted by
 # `lessons_check.py sweep --count` (the weekly sweep's own logic). Offline: it
 # cannot see dev-brain's staging or open lesson PRs, so a lesson already sent
-# but not yet released still counts, and the line says only "not in dev-brain
-# <version>". The files are LESSONS_FILES of .github/workflows/lessons-sweep.yml
-# (the sweep's own list), else plan_sync/LESSONS.md; a path that is absolute,
-# leaves the repo or has any character outside [A-Za-z0-9._/-] is skipped.
+# but not yet released still counts, and the line says so and points at
+# `/dev-brain:promote-lesson --sweep`, which reads staging and the open PRs.
+# One file, the one promote-lesson reads: plan_sync/LESSONS.md, only when it is
+# a regular file (not a symlink, nor under a symlinked plan_sync/) of at most
+# LESSON_COUNT_MAX_KIB; anything else is skipped before python runs. Every
+# step on the app's files is inside that size bound and the time bound below.
 # Prints a bare integer or nothing. Lesson files are untrusted text: only a
 # validated integer leaves here. Any failure (no python, a crash, a missing
 # plugin file, more than LESSON_COUNT_SECONDS) prints nothing, so the rest of
 # the context is unchanged. Silent in dev-brain itself.
 LESSON_COUNT_SECONDS=5
+LESSON_COUNT_MAX_KIB=1024
 lesson_count() {
-  local top=$1 lessons="$GUARD_PLUGIN_ROOT/skills/lessons/LESSONS.md" wf list f out pid i rc
-  local -a paths=()
+  local top=$1 lessons="$GUARD_PLUGIN_ROOT/skills/lessons/LESSONS.md" f out pid i rc
   command -v python3 >/dev/null 2>&1 || return 0
   [ -f "$GUARD_PLUGIN_ROOT/scripts/lessons_check.py" ] && [ -f "$lessons" ] || return 0
   [ "$top" = "$GUARD_PLUGIN_ROOT" ] && return 0
@@ -138,25 +140,14 @@ lesson_count() {
      && grep -qE '^[[:space:]]*"name"[[:space:]]*:[[:space:]]*"dev-brain"' "$top/.claude-plugin/plugin.json" 2>/dev/null; then
     return 0
   fi
-  list=plan_sync/LESSONS.md
-  wf="$top/.github/workflows/lessons-sweep.yml"
-  if [ -f "$wf" ]; then
-    f=$(sed -nE 's/^[[:space:]]*LESSONS_FILES:[[:space:]]*//p' "$wf" 2>/dev/null | head -1 \
-      | sed -E "s/[[:space:]]+#.*\$//; s/^'(.*)'\$/\\1/; s/^\"(.*)\"\$/\\1/")
-    [ -n "$f" ] && list=$f
-  fi
-  set -f
-  for f in $list; do
-    [ "${#paths[@]}" -ge 20 ] && break
-    [[ $f =~ ^[A-Za-z0-9._/-]+$ ]] || continue
-    case "/$f/" in //*|*/../*|*/./*) continue ;; esac
-    [ -f "$top/$f" ] && paths+=("$top/$f")
-  done
-  set +f
-  [ "${#paths[@]}" -gt 0 ] || return 0
+  f="$top/plan_sync/LESSONS.md"
+  [ ! -L "$top/plan_sync" ] && [ ! -L "$f" ] && [ -f "$f" ] || return 0
+  # find's -size reads the size from stat, never the file; -type f does not follow a link.
+  [ -n "$(find "$f" -prune -type f 2>/dev/null)" ] || return 0
+  [ -z "$(find "$f" -prune -size +"${LESSON_COUNT_MAX_KIB}"k 2>/dev/null)" ] || return 0
   out=$(mktemp "${TMPDIR:-/tmp}/dev-brain-lessons.XXXXXX") || return 0
   python3 -I "$GUARD_PLUGIN_ROOT/scripts/lessons_check.py" sweep --count --lessons "$lessons" \
-    --project-lessons "${paths[@]}" < /dev/null > "$out" 2> /dev/null &
+    --project-lessons "$f" < /dev/null > "$out" 2> /dev/null &
   pid=$!
   i=0
   while kill -0 "$pid" 2>/dev/null; do
@@ -175,12 +166,12 @@ N_LESSONS=$(lesson_count "$TOP" 2>/dev/null)
 case $N_LESSONS in ''|*[!0-9]*) N_LESSONS=0 ;; esac
 if [ "$N_LESSONS" -gt 0 ]; then
   # Printed into the context: an x.y.z version only, else no version.
-  WHERE="the loaded dev-brain"
-  [[ ${VERSION:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && WHERE="dev-brain $VERSION"
+  WHERE="the loaded dev-brain release"
+  [[ ${VERSION:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && WHERE="the loaded dev-brain release $VERSION"
   if [ "$N_LESSONS" -eq 1 ]; then
-    echo "1 lesson here is not in $WHERE: /dev-brain:promote-lesson --all lists the unsent ones."
+    echo "1 lesson here is not in $WHERE (it may already be sent): /dev-brain:promote-lesson --sweep shows whether it still needs sending."
   else
-    echo "$N_LESSONS lessons here are not in $WHERE: /dev-brain:promote-lesson --all lists the unsent ones."
+    echo "$N_LESSONS lessons here are not in $WHERE (some may already be sent): /dev-brain:promote-lesson --sweep shows which still need sending."
   fi
   echo ""
 fi

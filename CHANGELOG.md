@@ -158,14 +158,17 @@ following release.
   the order commit, local gate, push, PR, the manifest check before each publishing call,
   and that no fenced command anywhere enables auto-merge.
 - **A session-start line for lessons not in dev-brain.** In a consumer app, the SessionStart
-  hook prints one line when the app's lessons files hold lessons that the loaded plugin's
-  `skills/lessons/LESSONS.md` does not, for example `3 lessons here are not in dev-brain
-  0.1.10: /dev-brain:promote-lesson --all lists the unsent ones.` (`1 lesson here is ...` for
-  one). It is offline: it cannot see `staging` or open lesson PRs, so a lesson already sent but
-  not yet released still counts, and the line says only that the lesson is not in that version.
-  The files are `LESSONS_FILES` of the app's `.github/workflows/lessons-sweep.yml`, else
-  `plan_sync/LESSONS.md`; a path that is absolute, leaves the repository or has a character
-  outside `[A-Za-z0-9._/-]` is skipped. The count comes from the sweep's own logic, through the
+  hook prints one line when the app's `plan_sync/LESSONS.md` holds lessons that the loaded
+  plugin's `skills/lessons/LESSONS.md` does not, for example `3 lessons here are not in the
+  loaded dev-brain release 0.1.10 (some may already be sent): /dev-brain:promote-lesson --sweep
+  shows which still need sending.` (`1 lesson here is not in ... (it may already be sent):
+  ... shows whether it still needs sending.` for one). It is offline: it cannot see `staging`
+  or open lesson PRs, so a lesson already sent but not yet released still counts, and so does
+  one `--sweep` marks "not promotable as written"; the line says so and points at `--sweep`,
+  which reads `staging` and the open PRs. It reads `plan_sync/LESSONS.md` only (the file
+  `/dev-brain:promote-lesson` reads), and only when it is a regular file of at most 1 MiB, not
+  a symlink and not under a symlinked `plan_sync/`; anything else is skipped before python
+  runs. The count comes from the sweep's own logic, through the
   new `lessons_check.py sweep --count` (one integer on stdout, nothing else; no report, no
   per-line marks). Only that integer, and the plugin version when it is `x.y.z`, reach the
   output: no lesson text. The hook says nothing at 0, without a lessons file, and in dev-brain
@@ -205,9 +208,9 @@ Upgrading from v0.1.9 (fragment, for the release notes):
 - The session-start line needs nothing in the app; it appears once the new plugin version is
   installed (`claude plugin update dev-brain@dev-brain --scope project`, then a restart). It
   counts against the installed version's lessons, so it also counts lessons already sent to
-  `staging` and not yet released; `--all` lists only those not yet sent. `--all` reads
-  `plan_sync/LESSONS.md` only: an app whose `LESSONS_FILES` names other files sees them
-  counted, but `--all` does not list them.
+  `staging` and not yet released; `/dev-brain:promote-lesson --sweep` lists those still to send.
+  Like `--sweep` and `--all`, it reads `plan_sync/LESSONS.md` only, whatever the sweep
+  workflow's `LESSONS_FILES` says.
 
 ## v0.1.9
 
