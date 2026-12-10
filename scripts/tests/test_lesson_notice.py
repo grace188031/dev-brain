@@ -451,6 +451,19 @@ class Accounting(Shapes):
     def test_prose_added_plus_one_new_id(self) -> None:
         self.both(lambda t: t.replace("## How a lesson gets here", "Twenty lines of new doctrine.\n\n## How a lesson gets here"))
 
+    def test_a_fork_prose_line_removed_beside_one_new_row_is_irregular(self) -> None:
+        # A line that existed at the fork and is not a row: its removal is never reached
+        # in the walk, so the lines do not account.
+        self.both(lambda t: t.replace("Intro prose naming L10 and B14 to B18 as unused ids.\n", ""))
+
+    def test_a_fork_blank_line_removed_beside_one_new_row_is_irregular(self) -> None:
+        self.both(lambda t: t.replace("## How a lesson gets here\n\nProse.", "## How a lesson gets here\nProse."))
+
+    def test_the_forks_closing_lines_removed_beside_one_new_row_are_irregular(self) -> None:
+        # Every line staging keeps matches FORK in order; only the FORK lines never
+        # reached (the blank line and "Prose." at the end) show the removal.
+        self.both(lambda t: t.replace("## How a lesson gets here\n\nProse.\n", "## How a lesson gets here\n"))
+
     def test_a_second_copy_of_a_counted_new_row_is_irregular(self) -> None:
         # Decided: counts must match. The accounting removes each counted new line once.
         self.both(lambda t: insert_after(t, "| L11 ", self.added[0]))
@@ -534,6 +547,20 @@ class Accounting(Shapes):
         self.main_moves(BASE + "\nA new closing paragraph by the maintainer.\n")
         state, _ = self.ok()
         self.assertEqual((state["count"], state["irregular"], state["action"]), ("1", "false", "close_not_due"))
+
+    def test_synced_staging_after_main_gains_a_blank_line_and_a_paragraph(self) -> None:
+        # After a sync by pull request the fork is main's tip, so main's new lines are
+        # FORK lines: the one waiting row is counted, dated from its own landing, and
+        # nothing is irregular.
+        paragraph = "\nA new closing paragraph by the maintainer.\n"
+        self.land(rows(11, 1), NOW - timedelta(days=3))
+        self.main_moves(BASE + paragraph)
+        self.staging = self.repo.at(NOW - timedelta(days=1)).commit(
+            [self.staging, self.main], {LPATH: self.cur() + paragraph}, "sync\n")
+        state, body = self.ok()
+        self.assertEqual((state["count"], state["oldest_days"], state["irregular"], state["action"]),
+                         ("1", "3", "false", "close_not_due"))
+        self.assertNotIn("staging does not contain main's latest commit", body)
 
     def test_main_gains_a_section_with_a_table(self) -> None:
         self.land(rows(11, 1), NOW - timedelta(days=3))

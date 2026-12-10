@@ -30,8 +30,9 @@ a row removed, renumbered or reworded there) never count and never date anything
      - two or more new rows share one new id (two lesson PRs may have taken the same id);
      - line accounting fails. Walking staging's lines in order, each is FORK's next line
        (matched first, in order), else a counted new row line (once each), else a line
-       main gained since the fork (once each); anything else, or a FORK line never
-       reached, does not account. So anything other than new rows in existing tables (a
+       main gained since the fork (once each; that can be ANY line main gained, a blank
+       line, prose, a fence or a row's text, not only a table row); anything else, or a
+       FORK line never reached (a line removed), does not account. So anything other than new rows in existing tables (a
        new table, prose, a fence, a blank line inside a table, an indented, duplicated or
        moved row) is irregular at once, however many intact new rows wait beside it;
      - a row at FORK is missing or different on staging (named by id; this also catches
@@ -45,7 +46,8 @@ a row removed, renumbered or reworded there) never count and never date anything
    - due = irregular, or count >= DUE_COUNT (15), or the oldest new row has waited
      DUE_DAYS (14) whole days. due: action notify; else close_not_due.
    Known limits: an unsynced staging may add, once each, a line main gained since the
-   fork without being flagged. Ids with non-ASCII digits or other odd forms are counted as
+   fork without being flagged, whatever that line is (a fence line or a row's text
+   too). Ids with non-ASCII digits or other odd forms are counted as
    new ids, not flagged (the summary shows them).
 main not being an ancestor of staging (staging lacks main's latest commit) is a note in
 the body only.
@@ -236,7 +238,8 @@ def unaccounted(staging_text: str, fork_text: str, main_text: str, new_lines: li
     """Line accounting. Walking staging's lines in order, each line is, first, FORK's next
     line (FORK's lines are matched in order before anything else is spent); else a counted
     new row line, once each; else a line main gained since the fork, once each (multisets:
-    a second copy is not accounted for); else unaccounted. The lines account when nothing is
+    a second copy is not accounted for; any line main gained, a fence or a row's text as
+    much as prose, not only a table row); else unaccounted. The lines account when nothing is
     unaccounted and every FORK line was reached. Returns what differs, one entry per line
     ("staging line N: text" or "fork line N, missing on staging: text"); empty when the
     lines account."""

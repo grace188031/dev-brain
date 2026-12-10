@@ -193,6 +193,20 @@ following release.
   exit code and, when it names one, the file (dev-brain's `LESSONS.md` or the configured app
   file) and line number; it no longer copies the checker's message, which can quote table
   header cells, into the log, the summary or the issue comment.
+- **Docs: the lesson loop written down.** `docs/adr/0007-lessons-land-on-staging-and-release-in-reviewed-batches.md`
+  replaces ADR 0004 (now "Superseded by 0007", its body unchanged): the author's one yes stays,
+  lessons land on public `staging` after automatic checks with no maintainer action, and the
+  maintainer reviews a batch before anything reaches `main`. `docs/adr/0008-lesson-gate-and-batch-check.md`
+  records the gate, batch check and notice design, the repository settings it relies on, what
+  is contained rather than prevented, and the alternatives rejected. `CONTRIBUTING.md` gains
+  "Sending a lesson from an app" and "Releasing a lesson batch" (the section the notice issue
+  points at: the issue, an irregular comparison, the sync, the release PR, reading the summary,
+  dropping a row, the `lessons-maintainer-edit` label and its timing, the sync back, a red
+  run). `README.md` describes lesson PRs into `staging`, the session-start line and the sweep's
+  comparison with `staging`. `lesson_notice.py`'s docstring says a line `main` gained since the
+  fork can be any line, and three new tests pin that removing a line that existed at the fork,
+  beside one new row, is irregular, and one that a synced `staging` after `main` gained a blank
+  line and a paragraph is not.
 
 Upgrading from v0.1.9 (fragment, for the release notes):
 

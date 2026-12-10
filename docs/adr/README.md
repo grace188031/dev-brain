@@ -41,6 +41,8 @@ sentences.
 | [0001](0001-consumers-pin-a-release-commit.md) | Consumers pin a release commit; no auto-update | Accepted | 2026-12-03 |
 | [0002](0002-no-stored-credential-no-login.md) | No stored credential, no login by a script | Accepted | 2026-12-01 |
 | [0003](0003-plugin-plus-synced-template.md) | Loaded as a plugin, with a synced template only for what a plugin cannot supply | Accepted | 2026-11-30 |
-| [0004](0004-lesson-publishing-needs-confirmation.md) | A lesson is published only after its author's confirmation, and reaches consumers only through a reviewed release | Accepted | 2026-12-03 |
+| [0004](0004-lesson-publishing-needs-confirmation.md) | A lesson is published only after its author's confirmation, and reaches consumers only through a reviewed release | Superseded by 0007 | 2026-12-03 |
 | [0005](0005-one-planning-workflow.md) | One planning workflow: epics and stories with a linted index | Accepted | 2026-12-05 |
 | [0006](0006-one-supported-stack.md) | One supported kind of stack | Accepted | 2026-12-06 |
+| [0007](0007-lessons-land-on-staging-and-release-in-reviewed-batches.md) | Lessons land on public staging after automatic checks, and reach main only in a batch the maintainer reviews | Accepted | 2026-12-09 |
+| [0008](0008-lesson-gate-and-batch-check.md) | The Lesson gate, the batch check and the batch notice | Accepted | 2026-12-09 |
