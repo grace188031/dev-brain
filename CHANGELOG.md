@@ -178,13 +178,19 @@ following release.
   reads each dev-brain row's words once per run instead of once per project line (a 183-line
   file: about 1 s to 0.2 s).
 - **The weekly Lessons Sweep compares with dev-brain's `staging`.** `lessons-sweep.sh`'s
-  `DEV_BRAIN_BRANCH` default is now `staging` (was `main`). The fetch step still fetches `main`
-  for the pin's provenance check; the script fetches `staging` into the same clone (no token,
-  two tries). When `staging` cannot be fetched, the sweep compares with `main` and says so in a
-  `::warning::`, at the top of the run summary and in the issue: a lesson already on `staging`
-  may then be listed as missed, so nothing is hidden. With neither branch it could not run, as
-  before. A `DEV_BRAIN_BRANCH` that is not a branch name is "could not run". A run that finds
-  missed lessons now prints one `::warning::` with the count (no lesson text) and stays green.
+  `DEV_BRAIN_BRANCH` default is now `staging` (was `main`; the variable is for the self-test
+  only, see the upgrade note). The fetch step still fetches `main` for the pin's provenance
+  check; the script fetches `staging` afresh on every run into a throwaway repository of its
+  own (no token, two tries) and never writes into the fetched plugin clone. When `staging`
+  cannot be fetched, the sweep compares with `main` and says so in a `::warning::`, at the top
+  of the run summary and in the issue; a lesson already on `staging` may then be listed as
+  missed, and a clean result is not trusted: the issue is left as it is, with a warning saying
+  why. A `staging` that fetches but has no `skills/lessons/LESSONS.md` is "could not run", as is
+  having neither branch. A run that finds missed lessons now prints one `::warning::` with the
+  count (no lesson text) and stays green. When the checker fails, "could not run" gives its
+  exit code and, when it names one, the file (dev-brain's `LESSONS.md` or the configured app
+  file) and line number; it no longer copies the checker's message, which can quote table
+  header cells, into the log, the summary or the issue comment.
 
 Upgrading from v0.1.9 (fragment, for the release notes):
 
@@ -200,9 +206,9 @@ Upgrading from v0.1.9 (fragment, for the release notes):
 - After the pin bump, `sync-brain` rewrites `.github/scripts/lessons-sweep.sh`, its self-test
   `.github/scripts/tests/test-lessons-sweep.sh` and `.github/workflows/lessons-sweep.yml` (the
   `sweep-schedule` and `sweep-files` keep blocks are kept). Nothing to hand-edit: the new
-  default comes from the script. If your copy of the workflow sets `DEV_BRAIN_BRANCH`
-  anywhere, remove it, or set it on the Sweep step only (`plan-lint-ci.sh fetch` reads the same
-  name for its provenance check, which must stay on `main`). Until the sync, the old sweep
+  default comes from the script. Do not set `DEV_BRAIN_BRANCH` in that workflow (a keep block
+  included): `plan-lint-ci.sh fetch` reads the same name for its provenance check, which must
+  stay on `main`, and the synced self-test fails when the workflow sets it. Until the sync, the old sweep
   reads `main` and lists lessons already on `staging` as missing; `/dev-brain:promote-lesson
   --sweep` and `--all` read `staging` and are right.
 - The session-start line needs nothing in the app; it appears once the new plugin version is

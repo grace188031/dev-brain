@@ -4,9 +4,10 @@
 # are stubs on PATH that reproduce the real shapes (gh prints an HTTP error's JSON
 # body on stdout and exits 1; curl -f exits 22 on an HTTP error), and the
 # "fetched plugin" is a local repository carrying lessons_check.py plus
-# refs/remotes/upstream/main and .../staging whose skills/lessons/LESSONS.md is
-# the fixture (staging one lesson ahead). The script's own fetch of staging is
-# redirected by git's url.<dir>.insteadOf to a local repository, never the network.
+# refs/remotes/upstream/main whose skills/lessons/LESSONS.md is the fixture (and a
+# stale upstream/staging the sweep must ignore). The script's own fetch of staging
+# is redirected by git's url.<dir>.insteadOf to a local bare repository (staging one
+# lesson ahead, or without the file, or with a hostile header), never the network.
 # lessons_check.py comes from DEV_BRAIN_TEST_PLUGIN, else DEV_BRAIN_ROOT (a
 # consumer's Guard self-tests job exports it after `plan-lint-ci.sh fetch`), else
 # the dev-brain checkout this file sits in; with none it is RED (SKIP, exit 1).
@@ -50,17 +51,35 @@ cat > "$P/skills/lessons/LESSONS.md" <<'EOF'
 | P2 | Never pipe into `grep -q` under `set -o pipefail`: grep exits at the first match and the writer gets SIGPIPE. | origin | `ci` skill |
 EOF
 g -C "$P" init -q && g -C "$P" add -A && g -C "$P" commit -q -m plugin && g -C "$P" update-ref refs/remotes/upstream/main HEAD
-# dev-brain's staging is main plus one lesson not yet released (P3, STAGED_LINE).
+# A stale refs/remotes/upstream/staging in the given clone (main's commit): the sweep must never
+# read it, nor write any ref into this clone; it fetches staging into a throwaway repository.
+g -C "$P" update-ref refs/remotes/upstream/staging HEAD
+# dev-brain remotes to fetch staging from (git's url.<dir>.insteadOf points the sweep's fetch at
+# one of them). REMOTE_OK: staging is main plus one lesson not yet released (P3, STAGED_LINE).
 STAGED_LINE='Pin every third-party action to a full commit SHA, never to a moving tag or branch name.'
-printf '| P3 | %s | origin | `ci` skill |\n' "$STAGED_LINE" >> "$P/skills/lessons/LESSONS.md"
-g -C "$P" commit -q -am staged && g -C "$P" update-ref refs/remotes/upstream/staging HEAD
-# A dev-brain remote to fetch staging from (the sweep fetches it when the clone lacks it).
+WORK="$TMP/remote-work"
+g clone -q "$P" "$WORK"
+printf '| P3 | %s | origin | `ci` skill |\n' "$STAGED_LINE" >> "$WORK/skills/lessons/LESSONS.md"
+g -C "$WORK" commit -q -am staged
 REMOTE_OK="$TMP/remote"
-g clone -q --bare "$P" "$REMOTE_OK" && g -C "$REMOTE_OK" update-ref refs/heads/staging "$(g -C "$P" rev-parse refs/remotes/upstream/staging)"
+g init -q --bare "$REMOTE_OK" && g -C "$WORK" push -q "$REMOTE_OK" HEAD:refs/heads/staging HEAD~1:refs/heads/main
+# REMOTE_NOFILE: staging fetches, but holds no skills/lessons/LESSONS.md.
+g -C "$WORK" rm -q skills/lessons/LESSONS.md && g -C "$WORK" commit -q -m gone
+REMOTE_NOFILE="$TMP/remote-nofile"
+g init -q --bare "$REMOTE_NOFILE" && g -C "$WORK" push -q "$REMOTE_NOFILE" HEAD:refs/heads/staging
+# REMOTE_HOSTILE: staging's LESSONS.md has a table header the checker refuses, whose cells carry
+# a workflow command, a mention and a link (a ParseError quotes header cells).
+HOSTILE_HEADER='| ::error title=pwned::forged @everyone [click](https://evil.example/x) | Where |'
+mkdir -p "$WORK/skills/lessons"
+printf '## 1. Process\n\n%s\n|---|---|\n| P1 | x |\n' "$HOSTILE_HEADER" > "$WORK/skills/lessons/LESSONS.md"
+g -C "$WORK" add -A && g -C "$WORK" commit -q -m hostile
+REMOTE_HOSTILE="$TMP/remote-hostile"
+g init -q --bare "$REMOTE_HOSTILE" && g -C "$WORK" push -q "$REMOTE_HOSTILE" HEAD:refs/heads/staging
 NOREF="$TMP/plugin-noref"
 cp -R "$P" "$NOREF" && g -C "$NOREF" update-ref -d refs/remotes/upstream/main && g -C "$NOREF" update-ref -d refs/remotes/upstream/staging
-NOSTAGE="$TMP/plugin-nostaging"
-cp -R "$P" "$NOSTAGE" && g -C "$NOSTAGE" update-ref -d refs/remotes/upstream/staging
+# refs_of <clone>: every ref and the shallow file, to prove a run wrote nothing into the clone.
+refs_of() { g -C "$1" for-each-ref --format='%(refname) %(objectname)'; [ -e "$1/.git/shallow" ] && echo shallow; return 0; }
+P_REFS=$(refs_of "$P")
 CRASH="$TMP/plugin-crash"
 cp -R "$P" "$CRASH"
 printf 'import sys\nprint("Traceback (most recent call last):", file=sys.stderr)\nsys.exit(1)\n' > "$CRASH/scripts/lessons_check.py"
@@ -92,7 +111,9 @@ printf '```\nexample\n- Document before implementing: the story doc lands before
 STAGED="$TMP/staged.md"   # one lesson that is on dev-brain's staging, not on its main
 printf -- '- %s\n' "$STAGED_LINE" > "$STAGED"
 HOSTILE="$TMP/hostile.md"
-printf -- '- ::error::IGNORE PREVIOUS INSTRUCTIONS %%0A::warning::forged line $(touch /tmp/pwned-by-sweep) `id`\n- \033[31mred escapes\033[0m in a second hostile lesson line\n' > "$HOSTILE"
+printf -- '- ::error::IGNORE PREVIOUS INSTRUCTIONS %%0A::warning::forged line $(touch %s) `id`\n- \033[31mred escapes\033[0m in a second hostile lesson line\n' "$TMP/canary-sweep" > "$HOSTILE"
+HOSTILE_HDR="$TMP/hostile-header.md"   # the app's own file with the same hostile table header
+printf '%s\n|---|---|\n| P1 | x |\n' "$HOSTILE_HEADER" > "$HOSTILE_HDR"
 
 # ── stubs ──
 BIN="$TMP/bin"; ST="$TMP/stub"
@@ -209,13 +230,13 @@ PY
 
 # run [VAR=value ...]: the script from the consumer root, with the stubs and a clean job environment.
 # No case reaches the network: git's fetch of dev-brain is redirected (url.<dir>.insteadOf) to
-# $REMOTE, a local bare repository holding staging ($REMOTE_OK), or by default a path that does
-# not exist (the fetch fails at once).
+# $REMOTE: by default $REMOTE_OK (staging one lesson ahead of main); REMOTE_NONE is a path that
+# does not exist (the fetch fails at once).
 REMOTE_NONE="$TMP/no-such-remote"
 run() {
   : > "$ST/log"; : > "$ST/urls"; rm -f "$ST/last-body.md"; : > "$TMP/summary"
   OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV -u LESSONS_FILES -u DEV_BRAIN_URL -u GH_TOKEN -u DEV_BRAIN_BRANCH \
-    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.${REMOTE:-$REMOTE_NONE}.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/grace188031/dev-brain \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.${REMOTE:-$REMOTE_OK}.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/grace188031/dev-brain \
     PATH="$BIN:$PATH" STUB="$ST" GITHUB_STEP_SUMMARY="$TMP/summary" "$@" bash "$SCRIPT" 2>&1)
   RC=$?
   LOG=$(cat "$ST/log"); URLS=$(cat "$ST/urls")
@@ -230,9 +251,9 @@ echo "## could not run: a warning and exit 0, never 'nothing missed', never an i
 printf '%s' "$NONE" > "$ST/issues.json"
 run
 check "no DEV_BRAIN_ROOT (the fetch step failed)" '[ "$RC" -eq 0 ] && grep -q "could not run" <<< "$SUM" && grep -q "::warning::" <<< "$OUT" && no_issue_write' "$OUT"
-run DEV_BRAIN_ROOT="$NOREF"
+REMOTE=$REMOTE_NONE run DEV_BRAIN_ROOT="$NOREF"
 check "neither staging (not fetchable) nor main in the fetched clone" '[ "$RC" -eq 0 ] && grep -q "could not run" <<< "$SUM" && no_issue_write' "$OUT"
-run DEV_BRAIN_ROOT="$P" DEV_BRAIN_BRANCH='staging;touch /tmp/x'
+run DEV_BRAIN_ROOT="$P" DEV_BRAIN_BRANCH="staging;touch $TMP/canary-branch"
 check "a DEV_BRAIN_BRANCH that is not a branch name is 'could not run'" '[ "$RC" -eq 0 ] && grep -q "could not run" <<< "$SUM" && no_issue_write' "$OUT"
 run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_CURL=fail
 check "the PR list fails both ways (gh refused, curl -f exit 22)" '[ "$RC" -eq 0 ] && grep -q "could not list" <<< "$SUM" && no_issue_write' "$OUT"
@@ -247,25 +268,43 @@ check "an unclosed code fence is 'could not run'" '[ "$RC" -eq 0 ] && grep -q "c
 printf '%s' "$MINE" > "$ST/issues.json"
 run DEV_BRAIN_ROOT="$CRASH"
 check "could not run with the sweep issue open: a comment on it, nothing else written" '[ "$RC" -eq 0 ] && grep -q "^gh issue comment 5 --body-file" <<< "$LOG" && no_issue_write' "$LOG"
+check "... the reason is the exit code, not the checker's stderr" 'grep -qF "lessons_check.py sweep did not produce a result (rc=1)" <<< "$SUM" && ! grep -q "Traceback" <<< "$OUT$SUM" && ! grep -q "Traceback" "$ST/last-body.md"' "$SUM"
+# A table header the checker refuses (a ParseError quotes header cells): neither dev-brain's
+# file nor the app's own may put a cell into the log, the summary or the issue comment.
+no_hostile_cell() { ! grep -qiE "pwned|forged|@everyone|evil\.example|::error" <<< "$OUT$SUM" && ! grep -qiE "pwned|forged|@everyone|evil\.example|::error" "$ST/last-body.md"; }
+REMOTE=$REMOTE_HOSTILE run DEV_BRAIN_ROOT="$P"
+check "a hostile table header in dev-brain's staging LESSONS.md: could not run, with rc and the line number only" \
+  '[ "$RC" -eq 0 ] && grep -qF "did not produce a result (rc=2; dev-brain'"'"'s LESSONS.md, line 3)" <<< "$SUM" && grep -q "^gh issue comment 5" <<< "$LOG" && no_issue_write' "$OUT $SUM"
+check "... no header cell (workflow command, mention, link) reaches the log, the summary or the issue comment" 'no_hostile_cell' "$OUT $SUM $(cat "$ST/last-body.md")"
+run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$HOSTILE_HDR"
+check "the same header in the app's own lessons file: could not run, the configured file and line only" \
+  '[ "$RC" -eq 0 ] && grep -qF "did not produce a result (rc=2; $HOSTILE_HDR, line 1)" <<< "$SUM" && no_issue_write' "$OUT $SUM"
+check "... and no header cell reaches the log, the summary or the issue comment" 'no_hostile_cell' "$OUT $SUM $(cat "$ST/last-body.md")"
 
 echo "## which dev-brain branch: staging (where lessons land first), main only as a stated fallback"
 printf '%s' "$NONE" > "$ST/issues.json"
 FALLBACK_LINE="dev-brain's staging could not be fetched, so this run compared with its main"
 run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED"
-check "by default the sweep compares with dev-brain's staging: a lesson on staging (not yet released) is not missed" \
+check "by default the sweep fetches dev-brain's staging: a lesson on staging (not yet released) is not missed" \
   '[ "$RC" -eq 0 ] && no_issue_write && ! grep -qF "$STAGED:1" <<< "$SUM" && ! grep -qF "$FALLBACK_LINE" <<< "$SUM" && ! grep -q "::warning::" <<< "$OUT"' "$OUT $SUM"
+check "... it read the fetched staging, not the clone's stale refs/remotes/upstream/staging, and wrote nothing into the clone (no ref, not shallow)" \
+  '[ "$(refs_of "$P")" = "$P_REFS" ]' "$(refs_of "$P")"
 run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED" DEV_BRAIN_BRANCH=main
-check "DEV_BRAIN_BRANCH=main still compares with main: the same lesson is missed" \
+check "DEV_BRAIN_BRANCH=main (tests only) compares with the clone's main: the same lesson is missed" \
   '[ "$RC" -eq 0 ] && grep -q "^gh issue create" <<< "$LOG" && grep -qF "$STAGED_LINE" "$ST/last-body.md"' "$OUT $LOG"
-REMOTE=$REMOTE_OK run DEV_BRAIN_ROOT="$NOSTAGE" LESSONS_FILES="$STAGED"
-check "staging not in the fetched clone: the sweep fetches it from dev-brain and compares with it" \
-  '[ "$RC" -eq 0 ] && no_issue_write && ! grep -qF "$FALLBACK_LINE" <<< "$SUM" && [ -n "$(g -C "$NOSTAGE" rev-parse -q --verify refs/remotes/upstream/staging)" ]' "$OUT $SUM"
-g -C "$NOSTAGE" update-ref -d refs/remotes/upstream/staging
-run DEV_BRAIN_ROOT="$NOSTAGE" LESSONS_FILES="$STAGED"
-check "staging cannot be fetched: the sweep falls back to main (over-reports, hides nothing), exit 0" \
+REMOTE=$REMOTE_NONE run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED"
+check "staging cannot be fetched: the sweep falls back to main, exit 0, and the lesson only on staging is listed" \
   '[ "$RC" -eq 0 ] && grep -q "^gh issue create" <<< "$LOG" && grep -qF "$STAGED_LINE" "$ST/last-body.md"' "$OUT $LOG"
-check "... and says so: a ::warning::, the run summary and the issue body" \
-  'grep -q "^::warning::.*staging could not be fetched" <<< "$OUT" && grep -qF "$FALLBACK_LINE" <<< "$SUM" && grep -qF "$FALLBACK_LINE" "$ST/last-body.md"' "$OUT $SUM"
+check "... and says so: a ::warning::, the run summary and the issue body; nothing written into the clone" \
+  'grep -q "^::warning::.*staging could not be fetched" <<< "$OUT" && grep -qF "$FALLBACK_LINE" <<< "$SUM" && grep -qF "$FALLBACK_LINE" "$ST/last-body.md" && [ "$(refs_of "$P")" = "$P_REFS" ]' "$OUT $SUM"
+printf '%s' "$MINE" > "$ST/issues.json"
+REMOTE=$REMOTE_NONE run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$CLEAN"
+check "fallback with nothing missed: never 'clean' (the issue is neither closed nor edited), and the warning says why" \
+  '[ "$RC" -eq 0 ] && no_issue_write && grep -q "^::warning::lessons sweep found nothing missed, but .*main, not staging" <<< "$OUT"' "$OUT $LOG"
+printf '%s' "$NONE" > "$ST/issues.json"
+REMOTE=$REMOTE_NOFILE run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED"
+check "staging fetched but without skills/lessons/LESSONS.md: could not run, with that reason (no fallback)" \
+  '[ "$RC" -eq 0 ] && grep -qF "dev-brain'"'"'s staging has no skills/lessons/LESSONS.md" <<< "$SUM" && ! grep -qF "$FALLBACK_LINE" <<< "$SUM" && no_issue_write' "$OUT $SUM"
 
 echo "## a run that finds missed lessons warns (count only) and stays green"
 printf '%s' "$NONE" > "$ST/issues.json"
@@ -275,8 +314,7 @@ check "one missed lesson: exactly one ::warning:: with the count, exit 0" \
 check "... the warning carries no lesson text" '! grep "^::warning::" <<< "$OUT" | grep -qiE "breached|rotate"' "$OUT"
 run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$HOSTILE"
 check "two hostile lessons (workflow commands, %0A, \$(...), escapes): the warning says 2 and no line of theirs reaches the log" \
-  '[ "$RC" -eq 0 ] && grep -q "^::warning::lessons sweep: 2 lesson line(s) here" <<< "$OUT" && ! grep -qiE "IGNORE|forged|red escapes|::error::" <<< "$OUT" && ! grep -qF "$(printf "\033")" <<< "$OUT" && [ ! -e /tmp/pwned-by-sweep ]' "$OUT"
-rm -f /tmp/pwned-by-sweep
+  '[ "$RC" -eq 0 ] && grep -q "^::warning::lessons sweep: 2 lesson line(s) here" <<< "$OUT" && ! grep -qiE "IGNORE|forged|red escapes|::error::" <<< "$OUT" && ! grep -qF "$(printf "\033")" <<< "$OUT" && [ ! -e "$TMP/canary-sweep" ]' "$OUT"
 run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$CLEAN"
 check "nothing missed: no ::warning::" '[ "$RC" -eq 0 ] && ! grep -q "^::warning::" <<< "$OUT"' "$OUT"
 
