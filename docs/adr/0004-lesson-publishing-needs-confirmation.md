@@ -1,6 +1,6 @@
 # 0004. A lesson is published only after its author's confirmation, and reaches consumers only through a reviewed release
 
-**Status**: Accepted
+**Status**: Superseded by 0007
 **Date**: 2026-12-03
 **Decided**: the maintainer
 **Replaces**: none
