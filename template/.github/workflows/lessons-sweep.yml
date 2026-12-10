@@ -12,7 +12,7 @@ name: Lessons Sweep
 # sweep is clean. A run that finds some stays green with a `::warning::` that
 # gives the count. /dev-brain:save
 # Step 11a sends each lesson after its PR merges; this catches what it missed
-# (no network, more than three lines in one PR, a merge outside save).
+# (no network, more than ten lines in one PR, a merge outside save).
 # All the logic is in .github/scripts/lessons-sweep.sh (self-test:
 # .github/scripts/tests/test-lessons-sweep.sh).
 #
