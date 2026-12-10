@@ -126,9 +126,26 @@ for k in fail:crashes chatty:prints-a-number-then-text words:prints-a-word huge:
   check "a python3 that ${what//-/ }: output and stderr exactly as without python" \
     '[ "$RC" -eq 0 ] && [ "$OUT" = "$BASE" ] && [ "$ERR" = "$BASE_ERR" ]' "$(diff <(printf '%s\n' "$BASE") <(printf '%s\n' "$OUT") | head -5)"
 done
-ss "$R" PATH="$TMPROOT/py-hang:$PATH"
+TD="$TMPROOT/hook-tmpdir"; mkdir -p "$TD"
+ss "$R" TMPDIR="$TD" PATH="$TMPROOT/py-hang:$PATH"
 check "a python3 that hangs (and ignores TERM): the hook returns within the time bound, output unchanged" \
   '[ "$RC" -eq 0 ] && [ "$SECS" -le 8 ] && [ "$OUT" = "$BASE" ]' "secs=$SECS $(diff <(printf '%s\n' "$BASE") <(printf '%s\n' "$OUT") | head -5)"
+check "... and leaves no temp file behind (timed-out run)" '[ -z "$(ls -A "$TD")" ]' "$(ls -A "$TD")"
+ss "$R" TMPDIR="$TD" PATH="$TMPROOT/py-fail:$PATH"
+check "no temp file left after a failed run" '[ "$RC" -eq 0 ] && [ -z "$(ls -A "$TD")" ]' "$(ls -A "$TD")"
+ss "$R" TMPDIR="$TD"
+check "no temp file left after a normal run (which printed the line)" \
+  'printf "%s\n" "$OUT" | grep -qxF "$(line_for 2)" && [ -z "$(ls -A "$TD")" ]' "$(ls -A "$TD")"
+
+echo "## python runs isolated (-I): a module planted by the app never runs"
+I=$(lessons_repo "$KNOWN" "$NEW1" "$NEW2")
+for d in "$I" "$I/plan_sync"; do
+  printf 'open(%s, "w").close()\n' "'$CANARY-json'" > "$d/json.py"
+  printf 'open(%s, "w").close()\n' "'$CANARY-re'" > "$d/re.py"
+done
+ss "$I" PYTHONPATH="$I/plan_sync" PYTHONSTARTUP="$I/re.py"
+check "json.py and re.py beside the lessons file (on PYTHONPATH) and in the cwd: not imported, and the count is still right" \
+  '[ ! -e "$CANARY-json" ] && [ ! -e "$CANARY-re" ] && printf "%s\n" "$OUT" | grep -qxF "$(line_for 2)"' "$(cd "$TMPROOT" && echo canary*) $(printf '%s' "$OUT" | grep 'not in')"
 
 # A copy of the plugin, to break its files one at a time.
 CP="$TMPROOT/plugin-copy"
@@ -199,7 +216,13 @@ ln -s ../docs/real.md "$L/plan_sync/LESSONS.md"
 mkdir -p "$L/docs"; printf -- '- %s\n- %s\n' "$NEW1" "$NEW2" > "$L/docs/real.md"
 g -C "$L" add -A && g -C "$L" commit -q -m symlink
 ss "$L"
-check "a symlinked plan_sync/LESSONS.md is not followed: no line" '[ "$RC" -eq 0 ] && [ "$(mentions)" -eq 0 ]' "$(printf '%s' "$OUT" | grep 'not in')"
+check "a symlinked plan_sync/LESSONS.md (its target holds 2 new lessons) is not followed: no line" '[ "$RC" -eq 0 ] && [ "$(mentions)" -eq 0 ]' "$(printf '%s' "$OUT" | grep 'not in')"
+SD=$(mkrepo feat/root/story-99-1-lessons)
+mkdir -p "$SD/docs"; printf -- '- %s\n- %s\n' "$NEW1" "$NEW2" > "$SD/docs/LESSONS.md"
+ln -s docs "$SD/plan_sync"
+g -C "$SD" add -A && g -C "$SD" commit -q -m dirlink
+ss "$SD"
+check "a symlinked plan_sync/ directory (its LESSONS.md holds 2 new lessons) is not followed: no line" '[ "$RC" -eq 0 ] && [ "$(mentions)" -eq 0 ]' "$(printf '%s' "$OUT" | grep 'not in')"
 F=$(lessons_repo "$KNOWN")
 rm "$F/plan_sync/LESSONS.md"; mkfifo "$F/plan_sync/LESSONS.md"
 ss "$F"

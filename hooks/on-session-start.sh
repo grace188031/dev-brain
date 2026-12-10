@@ -141,8 +141,9 @@ lesson_count() {
     return 0
   fi
   f="$top/plan_sync/LESSONS.md"
-  [ ! -L "$top/plan_sync" ] && [ ! -L "$f" ] && [ -f "$f" ] || return 0
-  # find's -size reads the size from stat, never the file; -type f does not follow a link.
+  [ ! -L "$top/plan_sync" ] || return 0
+  # A regular file, not a symlink: find's -type f does not follow a link, and a FIFO,
+  # a directory or a missing path prints nothing. -size reads stat, never the file.
   [ -n "$(find "$f" -prune -type f 2>/dev/null)" ] || return 0
   [ -z "$(find "$f" -prune -size +"${LESSON_COUNT_MAX_KIB}"k 2>/dev/null)" ] || return 0
   out=$(mktemp "${TMPDIR:-/tmp}/dev-brain-lessons.XXXXXX") || return 0

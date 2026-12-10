@@ -297,6 +297,24 @@ check "staging cannot be fetched: the sweep falls back to main, exit 0, and the 
   '[ "$RC" -eq 0 ] && grep -q "^gh issue create" <<< "$LOG" && grep -qF "$STAGED_LINE" "$ST/last-body.md"' "$OUT $LOG"
 check "... and says so: a ::warning::, the run summary and the issue body; nothing written into the clone" \
   'grep -q "^::warning::.*staging could not be fetched" <<< "$OUT" && grep -qF "$FALLBACK_LINE" <<< "$SUM" && grep -qF "$FALLBACK_LINE" "$ST/last-body.md" && [ "$(refs_of "$P")" = "$P_REFS" ]' "$OUT $SUM"
+check "... and the count warning names the branch actually compared (main), not staging" \
+  'grep -qF "::warning::lessons sweep: 1 lesson line(s) here are not in dev-brain'"'"'s main nor" <<< "$OUT" && ! grep -qF "not in dev-brain'"'"'s staging nor" <<< "$OUT"' "$OUT"
+# A fetch that fails once and then works: the second try is used, no fallback.
+REAL_GIT=$(command -v git)
+mkdir -p "$TMP/gitbin"
+cat > "$TMP/gitbin/git" <<'EOS'
+#!/usr/bin/env bash
+case " $* " in
+  *" fetch "*) if [ ! -e "$GIT_FLAKY" ]; then : > "$GIT_FLAKY"; echo "fatal: unable to access (flaky)" >&2; exit 128; fi ;;
+esac
+exec "$REAL_GIT" "$@"
+EOS
+chmod +x "$TMP/gitbin/git"
+printf '%s' "$NONE" > "$ST/issues.json"
+rm -f "$TMP/flaky"
+run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED" PATH="$TMP/gitbin:$BIN:$PATH" REAL_GIT="$REAL_GIT" GIT_FLAKY="$TMP/flaky"
+check "the staging fetch fails once, then works: the retry is used (staging compared, no fallback)" \
+  '[ -e "$TMP/flaky" ] && [ "$RC" -eq 0 ] && no_issue_write && ! grep -qF "$FALLBACK_LINE" <<< "$SUM" && ! grep -q "::warning::" <<< "$OUT"' "$OUT $SUM"
 printf '%s' "$MINE" > "$ST/issues.json"
 REMOTE=$REMOTE_NONE run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$CLEAN"
 check "fallback with nothing missed: never 'clean' (the issue is neither closed nor edited), and the warning says why" \
