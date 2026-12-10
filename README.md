@@ -698,7 +698,7 @@ above on every PR with no secret, except `claude plugin validate .`: its `Plugin
 checks that the JSON files parse, that `hooks.json` points at existing scripts and that every
 skill has frontmatter instead.
 
-Every change goes through a PR into `main`, except lessons: a lesson PR goes into `staging`, and the maintainer releases a batch of them into `main` with a PR from `staging` (`CONTRIBUTING.md`, "Releasing a lesson batch"). `main` is protected with the five CI jobs as required
+Every change goes through a PR into `main`, except lessons: a lesson PR goes into `staging`, and the maintainer releases a batch of them into `main` with a PR from `staging` (`CONTRIBUTING.md`, "Releasing a lesson batch"). `main` is protected with the six CI jobs as required
 checks (see "Protecting main" below). A release is a `v<version>` tag on a `main` commit whose
 `plugin.json` `version` is that version; consumers pin that commit's full SHA, never the tag name.
 
@@ -708,9 +708,12 @@ Design decisions and the rules for recording new ones: [`docs/adr/README.md`](do
 
 Required status checks (the job names in `.github/workflows/ci.yml`): `Hook self-tests`,
 `Python tools`, `sync-brain, template scripts, command pins, contract`, `shellcheck`,
-`Plugin manifest`. Strict (branches must be up to date), no force pushes, no deletions, enforced
-for administrators, a PR required before merging. Read back with
-`gh api repos/<owner>/dev-brain/branches/main/protection`.
-The `zizmor (workflow security)` job (zizmor, offline, over `.github/workflows/` and
-`template/.github/workflows/`, plus its known-bad fixture) runs on every PR too; it is required
-only once the user adds that name to the protection.
+`Plugin manifest` and `zizmor (workflow security)` (zizmor, offline, over `.github/workflows/`
+and `template/.github/workflows/`, plus its known-bad fixture). Strict (branches must be up to
+date), no force pushes, no deletions, enforced for administrators. No pull request review is
+required as a setting: changes reach `main` by PR because the checks are required. Read back
+with `gh api repos/<owner>/dev-brain/branches/main/protection`.
+
+`staging`, where lesson PRs land, is protected too: a PR required, the required check
+`Lesson gate`, no force pushes, no deletions, enforced for administrators
+(`gh api repos/<owner>/dev-brain/branches/staging/protection`).

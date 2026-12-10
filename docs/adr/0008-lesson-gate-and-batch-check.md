@@ -53,7 +53,8 @@ gitleaks over every text the verdict covered. Any other path
 in the commit is refused; a draft check under `checks/drafts/` is refused as code that needs the
 maintainer's review.
 
-`lesson-gate.yml` is the only workflow in this repository allowed to use `pull_request_target`.
+`lesson-gate.yml` is meant to be the only workflow in this repository that uses
+`pull_request_target`.
 That trigger runs with the base repository's context on a PR's input, so each extra workflow
 using it would be one more place where that input meets a token. The whole file is pinned by its
 sha256 in `scripts/ci/tests/test-literals.sh` section 11, and section 11b fails if any other
@@ -75,9 +76,13 @@ passes a change that only inserts rows (released rows and prose unchanged, the g
 on each new row, ids above `main`'s, no duplicate, a clean shape check and gitleaks scan, at
 most 100 rows), and writes a summary with the risky rows first. An edit of released rows or
 prose passes only with the `lessons-maintainer-edit` label added after the CI run was created
-(CONTRIBUTING.md, "Releasing a lesson batch"). The check runs the PR's own copy of the script,
-so it guards against mistakes and stale verdicts; the maintainer's reading of the summary is the
-control.
+in a normal PR into `main`, never in a release PR from `staging` (CONTRIBUTING.md, "Editing
+released rows or prose"). Anyone with write or triage access can add a label, so the label
+records the maintainer's read by convention, not by enforcement. The check runs the PR's own
+copy of the script, so it guards against mistakes and stale verdicts; the maintainer's reading
+of the summary is the control. By rule only the maintainer opens and merges a release PR; no
+GitHub setting enforces it (`main` requires status checks, not a review), so anyone with write
+access could, and write access is given only to people trusted with that.
 
 **The batch notice.** `.github/workflows/lesson-batch-notice.yml` runs once a day, and by hand
 from `main` only. It has no pull request trigger, so no PR can start it. Its token can read
@@ -92,13 +97,21 @@ closes that issue. A red run opens no issue: GitHub's failed-run email is the si
 batch check's 100-row cap, and keep a contributor's wait for a release bounded. The dates come
 from the merge commit GitHub wrote, never from a date the contributor wrote.
 
-**Repository settings this design relies on**, set by the maintainer and read back:
+**Repository settings this design relies on**, set by the maintainer and read back through
+the API except where noted:
 
 - `staging` is protected: a PR is required, "Lesson gate" is a required check, and the rules
   apply to administrators too.
 - `main` is protected with six required checks, branches must be up to date, and the rules
-  apply to administrators too.
+  apply to administrators too. No pull request review is required.
+- Force pushes and deletions are off on both branches.
 - The Actions policy allows `pull_request_target` only for `.github/workflows/lesson-gate.yml`.
+  The maintainer set this in GitHub's web settings, and it could NOT be read back through the
+  API. What backs it in the repository: the required check "zizmor (workflow security)" runs
+  zizmor over `.github/workflows/` on every PR, and zizmor's `dangerous-triggers` audit reports
+  a workflow that uses `pull_request_target`. `lesson-gate.yml` carries the only inline
+  `zizmor: ignore[dangerous-triggers]` comment. That is a guard against mistakes: a PR could
+  add the same comment to its own workflow, which the PR's review must catch.
 - Auto-merge is allowed on the repository.
 - A tag ruleset protects `refs/tags/v*`.
 - No token, bot account or stored credential is used anywhere: contributors use their own `gh`

@@ -27,8 +27,9 @@ Options considered:
 ## Decision
 
 The author's one yes stays. `/dev-brain:promote-lesson` (`commands/promote-lesson.md`) checks
-each lesson first (the shape and secret scan, the Lesson gate's own text rules and the duplicate
-check, all in `scripts/lessons_check.py`), then asks once for everything that will leave, before
+each lesson first (the shape and secret scan, the Lesson gate's own text rules from
+`scripts/lesson_gate.py`, and the duplicate check, all run through `scripts/lessons_check.py`),
+then asks once for everything that will leave, before
 anything is committed or pushed. One run carries 1 to 10 lessons and opens one pull request,
 with one commit, into this repository's `staging` branch. `/dev-brain:save` Step 11a
 (`commands/save.md`) sends a merged PR's lessons through the same command with the same single
@@ -43,7 +44,10 @@ The PR merges when that check passes and auto-merge is on for it; the user turns
 with the one line the command prints. A draft check, which is code, never goes to `staging`: it
 goes in a separate PR into `main` for the maintainer's review and is never auto-merged.
 
-Nothing moves from `staging` to `main` without the maintainer. A daily workflow
+By rule, only the maintainer opens and merges a release PR from `staging` into `main`. No
+GitHub setting enforces that: `main` requires its status checks but no pull request review, so
+anyone with write access could open and merge one, and write access is given only to people
+trusted with that. A daily workflow
 (`.github/workflows/lesson-batch-notice.yml`, `scripts/lesson_notice.py`) opens one issue when a
 batch is due. The maintainer then opens a release PR from `staging` into `main`, reads the batch
 summary that `scripts/lesson_batch.py` writes in CI, drops what should not ship, and merges. The
@@ -53,7 +57,8 @@ merge, a version release of dev-brain, and the app's own pin bump (ADR 0001).
 ## Consequences
 
 - The two promises of ADR 0004 still hold: nothing leaves a project without its author's yes,
-  and nothing reaches an app without the maintainer's review. What moved is the review: it now
+  and nothing reaches an app without the maintainer's review. The second holds by rule and by
+  who has write access, not by a GitHub setting (see above). What moved is the review: it now
   happens once per batch, before `main`, not once per lesson, before `staging`.
 - A lesson is public as soon as its PR is pushed, as before. Landing on `staging` adds no new
   exposure; removing a row later (the gate's rule RETRACT) does not unpublish git history.

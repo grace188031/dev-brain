@@ -150,15 +150,19 @@ dev-brain's own.
    reopened for the same `staging` commit; the next lesson that lands opens a new one. You may
    also release a batch before the issue asks.
 2. **If the issue says the comparison is irregular** ("Staging changes the lessons file in a
-   way that is not only new rows ... This needs a person now"), do not release yet. The issue
-   lists the lines that are not counted new rows. Find the commits that brought them:
-   `git fetch origin && git log --first-parent -p origin/staging -- skills/lessons/LESSONS.md`.
+   way that is not only new rows ... This needs a person now"), do not release yet. The notice
+   compares `staging` with the commit where it forked from `main`, not with `main` itself. The
+   issue lists the lines that are not counted new rows. Find the commits that brought them
+   first: `git fetch origin && git log --first-parent -p origin/staging -- skills/lessons/LESSONS.md`.
    - Two new rows with one id, or a candidate row that should not ship: remove the candidate
      rows with a retract PR (step 5).
-   - A released row the issue names as missing or different on `staging`: compare it with
-     `main`. When `main` changed it, sync `main` into `staging` (step 3).
-   - Anything you cannot explain: stop and find out how it reached `staging`. It is already
-     public; do not carry it into `main`.
+   - A row `staging` started from that the issue names as missing or different: `staging`
+     itself changed a row it started from, which no PR the gate passed can do. Only when the
+     commit you found is `main`'s own edit copied onto `staging` by hand is a sync (step 3) the
+     answer. Otherwise treat it as the next case.
+   - Anything that reached `staging` outside the gate, or that you cannot explain: stop and find
+     out how it got there. It is already public; do not carry it into `main`, and do not use the
+     maintainer-edit label to let it through ("Editing released rows or prose" below).
 3. **Sync `main` into `staging` first** when `git log --oneline origin/staging..origin/main`
    prints anything (the issue also says "staging does not contain main's latest commit"). `main`
    requires branches to be up to date, so a release PR from a `staging` that lacks `main`'s
@@ -166,54 +170,67 @@ dev-brain's own.
    `gh pr create --repo <owner>/dev-brain --base staging --head main --title "Sync main into staging" --body "Sync."`.
    The Lesson gate passes it (rule SYNC). Merge it with a merge commit, never squash or rebase,
    and never by a local merge pushed by hand: GitHub's merge commit keeps `staging` as its first
-   parent, and the notice dates each row from that first-parent history. Never use GitHub's
-   "Update branch" button on the release PR: it merges `main` into `staging` without a PR.
+   parent, and the notice dates each row from that first-parent history. When the sync
+   conflicts because `main` gave a candidate's id to another row, retract the candidate
+   (step 5), sync, and ask its author to send the lesson again: it gets the next id. Never use
+   GitHub's "Update branch" button on the release PR: it tries to push a merge of `main`
+   straight onto `staging`, outside any PR.
 4. **Open the release PR** from `staging` into `main`:
    `gh pr create --repo <owner>/dev-brain --base main --head staging --title "Release lesson batch <YYYY-MM-DD>" --body "Lesson batch."`.
    CI runs on it like any PR into `main`. Its "Python tools" job runs the batch check
    (`scripts/lesson_batch.py --check`) and writes the batch summary to that job's summary page.
-5. **Read the summary** on the job's summary page. It names the base and head commits first,
-   then gives the totals by section, then "Needs your eyes" (each row a risk rule flagged, with
-   its reasons: a security section, a "what prevents it now" cell that starts with `doctrine`,
-   risky wording, a near match to another row, or an origin never seen before), then the rows
-   with no automatic flag, collapsed, the counts per origin, and every row in full beside its
-   nearest released row. Read every row in the first list, and open the collapsed list too.
+   Never enable auto-merge on a release PR.
+5. **Read the summary, and note which `staging` commit it is for.** The release PR's head is
+   the live `staging` branch: any lesson PR that merges into `staging` while the release PR is
+   open joins the batch, and CI runs again and writes a new summary. So before reading, note the
+   `staging` commit the run judged:
+   `gh run view <run id> --repo <owner>/dev-brain --json headSha --jq .headSha` (the run id is in
+   the run's URL), and check that it equals `gh pr view <n> --repo <owner>/dev-brain --json headRefOid --jq .headRefOid`
+   (when it does not, `staging` has moved and a newer run holds the summary to read).
+   The summary's own "head" line names GitHub's test merge of that commit with `main`, not the
+   `staging` commit, so use the run's head commit. Then read the summary on the job's summary
+   page. It names the base and head commits first, then gives the totals by section, then
+   "Needs your eyes" (each row a risk rule flagged, with its reasons: a security section, a
+   "what prevents it now" cell that starts with `doctrine`, risky wording, a near match to
+   another row, or an origin never seen before), then the rows with no automatic flag,
+   collapsed, the counts per origin, and every row in full beside its nearest released row.
+   Read every row in the first list, and open the collapsed list too.
    - **To accept a row**, do nothing: it ships with the batch.
    - **To drop a row**, remove it from `staging` with a retract PR: a branch off
      `origin/staging` with one commit that removes 1 to 10 whole candidate rows from
-     `skills/lessons/LESSONS.md` and changes nothing else, then a PR into `staging`. The gate
-     passes it (rule RETRACT) and it merges like a lesson PR. The release PR's head is
-     `staging`, so it picks up the change and CI runs again. The removed id stays unused: the
-     batch check passes the gap with a note. The row stays in git history.
+     `skills/lessons/LESSONS.md` and changes nothing else, then a PR into `staging`. The commit
+     message and the PR title must pass the gate's MESSAGE rule (not empty, printable ASCII and
+     `§` only, no email address except Claude Code's `Co-Authored-By` trailer, nothing the
+     shape check finds). The gate passes it (rule RETRACT) and it merges like a lesson PR. The release PR's head is
+     `staging`, so it picks up the change and CI writes a new summary: note its `staging` commit
+     and read it again. When the removed row held the highest id of its prefix, the next lesson
+     PR takes that id again (the gate counts the ids on `staging` and `main`); otherwise the id
+     stays a gap, which the batch check passes with a note. The row stays in git history.
    - **To reword a row**, drop it and ask its author to send it again, or release it and change
-     it later on `main` in a normal PR with the maintainer-edit label (step 7).
+     it later on `main` ("Editing released rows or prose" below).
 6. **What the batch check requires.** It passes a change that only inserts rows: every
    released row stays byte for byte and in order, no prose line changes, each new row passes the
    gate's row rules, no two rows share an id, new ids rise above `main`'s, no new row duplicates
    another, the shape check and the pinned gitleaks find nothing, and the batch holds at most
    100 rows. CI also fails on a summary over 900 KiB, which GitHub would drop: split the batch
-   with retract PRs. A change that leaves the lessons file alone passes.
-7. **The `lessons-maintainer-edit` label**, only for a deliberate change to released rows or
-   to the file's prose. Without it the check refuses such a change (rule RELEASED or PROSE).
-   With it, every changed, removed, moved or added line is listed old and new at the top of the
-   summary and in the check's output, and every other rule still holds. The label counts only
-   when it was added after the CI run was created:
-   1. Read the change in full first.
-   2. Add the label to the PR.
-   3. Re-run the failed "Python tools" job (a re-run keeps the run's creation time, so the
-      label is now later than it).
-   4. Any later push, or an edit of the PR's title, body or base, starts a new run, created
-      after the label, which refuses it. Remove the label, read the new change, add the label
-      again, and re-run.
-8. **Merge the release PR** once every required check is green, with a merge commit, so each
-   lesson's own commit stays in `main`'s history. The release PR is one merge into `main` for
-   the every-10-merges count below.
-9. **Sync `main` back into `staging`** as in step 3, so `staging` holds the release's merge
-   commit. The next notice run closes the issue with "Batch released."
-10. **Ship to the apps** with the next version release ("Cutting a release" above). Until the
-    apps bump their pins, the session-start line in an app counts the released lessons as not
-    in the loaded release, and `/dev-brain:promote-lesson --sweep` lists none of them as still
-    to send.
+   with retract PRs. A change that leaves the lessons file alone passes. A refusal under rule
+   RELEASED or PROSE on a release PR means something reached `staging` outside the gate: that is
+   the irregular case of step 2. Stop; never add the maintainer-edit label to a release PR.
+7. **Merge only the `staging` commit you read**, once every required check is green, with a
+   merge commit so each lesson's own commit stays in `main`'s history:
+   `gh pr merge <n> --repo <owner>/dev-brain --merge --match-head-commit <the staging commit from step 5>`.
+   If it refuses because the head moved, `staging` moved after you read: go back to step 5 and
+   read the new summary first. If `main` moved since step 3, the up-to-date rule blocks the
+   merge: repeat step 3, which moves `staging` and so gives a new summary to read (step 5). The
+   release PR is one merge into `main` for the every-10-merges count below.
+8. **Sync `main` back into `staging`** as in step 3, so `staging` holds the release's merge
+   commit and the next release PR starts up to date. The notice closes the issue with "Batch
+   released." on its next run after the release merge, sync or not, once `staging` holds no
+   lesson change of its own.
+9. **Ship to the apps** with the next version release ("Cutting a release" above). Until the
+   apps bump their pins, the session-start line in an app counts the released lessons as not in
+   the loaded release, and `/dev-brain:promote-lesson --sweep` lists none of them as still to
+   send.
 
 **When a scheduled run is red.** A red run opens no issue; GitHub's failed-run email is the
 only signal, and an open notice issue keeps its last content. Read the run's log. The script
@@ -223,6 +240,33 @@ request": step 3). Fix the cause, then run the workflow by hand from `main`
 (`gh workflow run lesson-batch-notice.yml --repo <owner>/dev-brain --ref main`). GitHub also
 turns a scheduled workflow off after 60 days without activity in the repository; turn it on
 again from the Actions tab.
+
+## Editing released rows or prose (a normal PR into main, never a release PR from staging)
+
+A released row or the lessons file's prose is changed only in a normal PR from a branch into
+`main`, never through `staging`. Without help the batch check refuses such a change (rule
+RELEASED or PROSE). The label `lessons-maintainer-edit` lets it pass: every changed, removed,
+moved or added line is then listed old and new, in the check's output and in a maintainer-edit
+section at the top of the summary, and every other rule still holds.
+
+The label does not exist yet. Create it once:
+`gh label create lessons-maintainer-edit --repo <owner>/dev-brain --description "A deliberate edit of released lesson rows or prose"`.
+
+Anyone with write or triage access to the repository can add a label. The label records the
+maintainer's read by convention; nothing enforces who adds it. The check counts it only when it
+was added after the CI run was created:
+
+1. Read the change in full first, in the PR's "Files changed" diff.
+2. Add the label to the PR.
+3. Re-run the failed "Python tools" job. A re-run keeps the run's creation time, so the label
+   is now later than it.
+4. Read the maintainer-edit section of the new summary: it lists every line the edit changes.
+5. Any later push, or an edit of the PR's title, body or base, starts a new run, created after
+   the label, which refuses it. Remove the label, read the new change, add the label again, and
+   re-run.
+
+A RELEASED or PROSE refusal on a release PR from `staging` is not a case for the label: see
+step 6 of "Releasing a lesson batch".
 
 ## The every-10-merges batch review
 

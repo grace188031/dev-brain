@@ -21,7 +21,7 @@ following release.
   step against a stub `gh`. Sync `main` into `staging` by pull request only: a local merge with
   `main` as the first parent resets the waiting dates. GitHub turns a scheduled workflow off
   after 60 days without repository activity.
-- **Lesson gate (first step of the staging lesson loop; not yet live).**
+- **Lesson gate (first step of the staging lesson loop).**
   `.github/workflows/lesson-gate.yml` judges PRs into `staging` with `scripts/lesson_gate.py`
   (rules in its docstring), from git objects bound to the PR's head SHA: a PR whose head is on
   `main` (a sync) passes; otherwise the PR must be exactly one commit on the staging tip that
@@ -30,8 +30,8 @@ following release.
   no duplicate) or removes candidate rows that never reached `main`. It runs on
   `pull_request_target` from `main`'s code, checks out no PR code, and has a read-only token;
   `test-literals.sh` section 11 pins the workflow by its sha256. The workflow's header states
-  what it does not protect against. Nothing changes for consumers: lesson PRs still target
-  `main` until `/dev-brain:promote-lesson` moves to `staging`.
+  what it does not protect against. From this release `/dev-brain:promote-lesson` opens lesson
+  PRs into `staging`; apps on an older pin still open them into `main`.
 - **Lesson gate: the round-2 review gaps closed.** A lesson PR must keep every row of `main`'s
   `LESSONS.md` in the head byte for byte (rule RELEASED), and the next id counts `main`'s ids
   too, so a released id is never reused. A retraction removes whole candidate rows only, never
@@ -200,10 +200,12 @@ following release.
   records the gate, batch check and notice design, the repository settings it relies on, what
   is contained rather than prevented, and the alternatives rejected. `CONTRIBUTING.md` gains
   "Sending a lesson from an app" and "Releasing a lesson batch" (the section the notice issue
-  points at: the issue, an irregular comparison, the sync, the release PR, reading the summary,
-  dropping a row, the `lessons-maintainer-edit` label and its timing, the sync back, a red
-  run). `README.md` describes lesson PRs into `staging`, the session-start line and the sweep's
-  comparison with `staging`. `lesson_notice.py`'s docstring says a line `main` gained since the
+  points at: the issue, an irregular comparison, the sync, the release PR, noting the `staging`
+  commit the summary was read for and merging only that commit, dropping a row, the sync back,
+  a red run) and "Editing released rows or prose" (the `lessons-maintainer-edit` label, in a
+  normal PR into `main` only, and its timing). `README.md` describes lesson PRs into `staging`,
+  the session-start line, the sweep's comparison with `staging`, the six required checks on
+  `main` and the protection of `staging`. `lesson_notice.py`'s docstring says a line `main` gained since the
   fork can be any line, and three new tests pin that removing a line that existed at the fork,
   beside one new row, is irregular, and one that a synced `staging` after `main` gained a blank
   line and a paragraph is not.

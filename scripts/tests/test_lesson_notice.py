@@ -452,11 +452,13 @@ class Accounting(Shapes):
         self.both(lambda t: t.replace("## How a lesson gets here", "Twenty lines of new doctrine.\n\n## How a lesson gets here"))
 
     def test_a_fork_prose_line_removed_beside_one_new_row_is_irregular(self) -> None:
-        # A line that existed at the fork and is not a row: its removal is never reached
-        # in the walk, so the lines do not account.
+        # A prose line that existed at the fork removed: the next staging line is not
+        # FORK's next line, a counted new row or a line main gained, so it is unaccounted
+        # (the ordinary path; the closing-lines test below pins "a FORK line never reached").
         self.both(lambda t: t.replace("Intro prose naming L10 and B14 to B18 as unused ids.\n", ""))
 
     def test_a_fork_blank_line_removed_beside_one_new_row_is_irregular(self) -> None:
+        # Caught like the prose line above: "Prose." arrives where FORK expects the blank line.
         self.both(lambda t: t.replace("## How a lesson gets here\n\nProse.", "## How a lesson gets here\nProse."))
 
     def test_the_forks_closing_lines_removed_beside_one_new_row_are_irregular(self) -> None:
