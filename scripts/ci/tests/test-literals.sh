@@ -751,5 +751,102 @@ else
   report "$H" "lesson-batch-notice.yml: every section-12 check fails on a broken copy (digests, set line, triggers, keys, guard, runner, permissions, checkout, expressions, token, run text, staging, body, filter, state, concurrency)" "lesson-batch-notice.yml: a section-12 check passed a broken copy"
 fi
 
+# 13. /dev-brain:promote-lesson: the lesson PR goes to dev-brain's staging, and the agent never
+# merges or enables auto-merge (review of #46: an exception in the guard hook could not be bound
+# to dev-brain). The only auto-merge text is one line printed for the USER to type, outside every
+# fenced block, beside the sentence that the agent never runs it. Each publishing call verifies the
+# manifest of what the user confirmed first. Exemptions match whole lines, never substrings.
+PL=commands/promote-lesson.md
+H=""
+# shellcheck disable=SC2016  # literal command text
+HINT='    ! gh pr merge <pr> --repo <owner>/<repo> --auto --merge --match-head-commit <head sha>'
+# fenced_lines <file>: "file:text" for every line inside a fenced code block (any info string).
+fenced_lines() { awk -v f="$1" '/^[[:space:]]*```/ { fence = !fence; next } fence { print f ":" $0 }' "$1"; }
+h=""
+for f in commands/*.md agents/*.md skills/*/*.md; do
+  h="$h$(fenced_lines "$f" | grep -E 'gh[[:space:]]+(.*[[:space:]])?pr[[:space:]]+merge.*--auto|--auto.*gh[[:space:]]+pr[[:space:]]+merge|enablePullRequestAutoMerge' || true)"
+done
+[ -z "$h" ] || H="${H}a fenced block enables auto-merge:"$'\n'"$h"$'\n'
+n=$(grep -cxF -- "$HINT" "$PL")
+[ "$n" = 1 ] || H="${H}$PL holds the user's auto-merge hint line $n times (want exactly 1)"$'\n'
+fenced_lines "$PL" | grep -qF -- 'gh pr merge <pr>' && H="${H}the user's hint line sits inside a fenced block"$'\n'
+# shellcheck disable=SC2016  # literal command text
+h=$(grep -HE -- '--auto([^-[:alnum:]]|$)|enablePullRequestAutoMerge|auto_merge|automerge|pulls/[^[:space:]/]+/merge([^a-z-]|$)' commands/*.md agents/*.md skills/*/*.md \
+  | grep -vxF -- "$PL:$HINT" \
+  | grep -vxF -- 'skills/lessons/LESSONS.md:| C1 | Without protected branches GitHub never blocks a merge, so the merge guard reads every check row itself: classify `fail` and `cancel` as RED, never `gh pr merge --auto`. Protected branches with required checks are the boundary once they are on; the guard stays in front of them. | IELTS bug-535 (PR #1624 merged with a failed Quality Gate), memory project_ci_gates_nonblocking | `wait-green.sh`; `/dev-brain:save` Step 8b/9; `.claude/rules/merge-gates.md` |' || true)
+[ -z "$h" ] || H="${H}other text enables auto-merge (or names a merge endpoint):"$'\n'"$h"$'\n'
+# shellcheck disable=SC2016  # literal command text
+h=$(grep -nE 'gh pr merge' "$PL" | grep -vE '^[0-9]+:'"$(printf '%s' "$HINT" | sed 's/[][\.*^$+?(){}|/]/\\&/g')"'$|`gh pr merge`' || true)
+[ -z "$h" ] || H="${H}$PL names gh pr merge outside the hint line:"$'\n'"$h"$'\n'
+for s in 'The agent never runs a merge or auto-merge command, for' \
+         'the user to type at the prompt themselves (the agent never runs it, never puts it in a Bash'; do
+  grep -qF -- "$s" "$PL" || H="${H}missing: $s"$'\n'
+done
+# shellcheck disable=SC2016  # literal command text
+h=$(grep -nE -- '--admin|gh pr edit|[[:space:]]add[[:space:]]+(-A|--all|\.)([[:space:]]|$)' "$PL" || true)
+[ -z "$h" ] || H="${H}$PL names --admin, gh pr edit or a whole-tree add:"$'\n'"$h"$'\n'
+grep -qxF '   gh repo clone <owner>/<repo> <D> -- --depth 1 --branch staging' "$PL" || H="${H}the clone is not of staging"$'\n'
+grep -qF '?ref=staging' "$PL" || H="${H}the sweep does not read staging"$'\n'
+grep -qxF '   <CHECK> && git -C <D> add skills/lessons/LESSONS.md' "$PL" || H="${H}the lesson commit does not stage skills/lessons/LESSONS.md alone"$'\n'
+# shellcheck disable=SC2016  # literal command text
+LPR='   [ "$(git rev-parse --show-toplevel)" = "<D>" ] && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json && <CHECK> && gh pr create --repo <owner>/<repo> --head <branch> --base staging --title "$(cat <S>/title.txt)" --body-file <S>/body.md'
+# shellcheck disable=SC2016  # literal command text
+DPR='   [ "$(git rev-parse --show-toplevel)" = "<D>" ] && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json && <CHECKD> && gh pr create --repo <owner>/<repo> --head lesson-check/<source slug>-<date>-<slug> --base main --title "$(cat <S>/check-title.txt)" --body-file <S>/check-body.md'
+# shellcheck disable=SC2016  # literal command text
+h=$(grep -nF 'gh pr create' "$PL" | grep -vxF -- "$(grep -nxF -- "$LPR" "$PL" | cut -d: -f1):$LPR" | grep -vxF -- "$(grep -nxF -- "$DPR" "$PL" | cut -d: -f1):$DPR" | grep -vF '`gh pr create`' || true)
+[ -z "$h" ] || H="${H}a gh pr create other than the lesson PR (staging) and the draft-check PR (main), exact:"$'\n'"$h"$'\n'
+[ "$(grep -cxF -- "$LPR" "$PL")" = 1 ] || H="${H}the lesson PR line (base staging, manifest verified) is not there exactly once"$'\n'
+[ "$(grep -cxF -- "$DPR" "$PL")" = 1 ] || H="${H}the draft PR line (base main, manifest verified) is not there exactly once"$'\n'
+# Every call that commits, pushes, opens a PR or copies a draft runs manifest --verify first, on the same line.
+VER='lessons_check.py manifest --verify <S>/manifest.json'
+while IFS= read -r line; do
+  act=""
+  for a in 'git -C <D> commit ' 'git -C <D> push ' 'gh pr create ' 'cp <S>/drafts/'; do
+    case $line in *"$a"*) act=$a ;; esac
+  done
+  [ -n "$act" ] || continue
+  pre=${line%%"$act"*}
+  case $pre in *"$VER"*) ;; *) H="${H}not preceded by manifest --verify: $line"$'\n' ;; esac
+done < <(fenced_lines "$PL" | cut -d: -f2-)
+# The publishing calls that touch the clone each prove the clone first (<CHECK> or <CHECKD>
+# before the git action), the push proves the branch is the one the user saw, the draft commit
+# compares the copies with the confirmed drafts and refuses any other staged path, the staged
+# rows are compared with the lessons, and the final scan holds the message and title to the gate.
+# shellcheck disable=SC2016  # literal command text
+DCOMMIT='   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same-dir <S>/drafts <D>/checks/drafts && <CHECKD> && git -C <D> add -- <confirmed draft paths> && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --verify <S>/manifest.json --same-dir <S>/drafts <D>/checks/drafts --staged <D> && git -C <D> commit -q -F <S>/check-commit.txt'
+grep -qxF -- "$DCOMMIT" "$PL" || H="${H}the draft commit line (only the confirmed names staged, --staged checks them exactly) is not there exactly"$'\n'
+h=$(grep -nE 'git -C <D> add (--[[:space:]]+)?checks/drafts/?([[:space:]]|$)' "$PL" || true)
+[ -z "$h" ] || H="${H}the whole drafts directory is staged:"$'\n'"$h"$'\n'
+while IFS= read -r line; do
+  for a in 'git -C <D> commit ' 'git -C <D> push '; do
+    case $line in *"$a"*)
+      pre=${line%%"$a"*}
+      case $pre in *'<CHECK> && '*|*'<CHECKD> && '*) ;; *) H="${H}no <CHECK> before: $line"$'\n' ;; esac ;;
+    esac
+  done
+done < <(fenced_lines "$PL" | cut -d: -f2-)
+# shellcheck disable=SC2016  # literal command text
+grep -qF '<CHECK> && [ "$(git -C <D> branch --show-current)" = "$(cat <S>/branch.txt)" ] && [ "$(git -C <D> rev-parse HEAD)" = "<head sha>" ]' "$PL" \
+  || H="${H}the push does not prove the branch is <S>/branch.txt"$'\n'
+# shellcheck disable=SC2016  # literal command text
+grep -qxF '   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py same-text --pair <S>/kept/lesson-<k>.txt <S>/rows/row-<id k>.txt' "$PL" \
+  || H="${H}the staged rows are not compared with the lessons (same-text)"$'\n'
+grep -qF -- '--gate-row <S>/rows/* --gate-message <S>/commit.txt --gate-title <S>/title.txt' "$PL" \
+  || H="${H}the final scan does not hold the rows, message and title to the gate"$'\n'
+# The final scan and the manifest cover the draft PR's body too.
+grep -qF '<S>/check-title.txt <S>/check-body.md --gate-row <S>/rows/*' "$PL" || H="${H}the final scan does not read <S>/check-body.md"$'\n'
+grep -qF 'manifest --write <S>/manifest.json <S>/rows/* <S>/kept/*.txt <S>/commit.txt <S>/body.md <S>/branch.txt <S>/title.txt <S>/row.diff <S>/drafts/* <S>/check-commit.txt <S>/check-title.txt <S>/check-body.md' "$PL" \
+  || H="${H}the manifest does not cover every file the scan read"$'\n'
+# shellcheck disable=SC2016  # literal command text
+grep -qF 'A non-zero `rc` stops the run before the push: print the gate' "$PL" || H="${H}a local gate refusal no longer stops the run before the push"$'\n'
+c=$(grep -nF 'git -C <D> commit -q -F <S>/commit.txt' "$PL" | head -1 | cut -d: -f1)
+gt=$(grep -nF 'scripts/lesson_gate.py --repo <D> --head <head sha>' "$PL" | head -1 | cut -d: -f1)
+pu=$(grep -nF -- '--same <S>/row.diff <S>/commit.diff && git -C <D> push -u origin HEAD' "$PL" | head -1 | cut -d: -f1)
+pr=$(grep -nxF -- "$LPR" "$PL" | head -1 | cut -d: -f1)
+hi=$(grep -nxF -- "$HINT" "$PL" | head -1 | cut -d: -f1)
+{ [ -n "$c" ] && [ -n "$gt" ] && [ -n "$pu" ] && [ -n "$pr" ] && [ -n "$hi" ] && [ "$c" -lt "$gt" ] && [ "$gt" -lt "$pu" ] && [ "$pu" -lt "$pr" ] && [ "$pr" -lt "$hi" ]; } \
+  || H="${H}the order is not commit, local gate, push (after the diff check), PR, the user's hint (lines ${c:-?}, ${gt:-?}, ${pu:-?}, ${pr:-?}, ${hi:-?})"$'\n'
+report "$H" "promote-lesson: staging target, manifest before every publishing call, local gate before the push, no agent auto-merge (one user-typed hint)" "promote-lesson: the lesson PR flow"
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

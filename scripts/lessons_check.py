@@ -44,11 +44,23 @@ could get wrong, so none of them depends on the model noticing:
           version` probe per run); 1 when shape refuses, gitleaks finds a leak,
           or a gitleaks that answered the probe fails on a file (a crash, a
           timeout, no usable report: never clean); 2 usage.
-  dedupe  --lessons LESSONS.md [--also F ...] [--open-prs-json F] --text T | --text-file F
+          --gate-row F ..., --gate-message F ..., --gate-title F ... also hold
+          those files to the Lesson gate's own rules (scripts/lesson_gate.py,
+          its functions called, never copied): a row cell (one line; R1
+          length and characters, R2 comment markers, R10 text that renders as
+          something else, judged on the text as append writes it), a commit
+          message and a PR title (rule MESSAGE: not empty, the cap, the
+          characters). A finding's class is `gate <rule>`.
+  dedupe  --lessons LESSONS.md [--also F ...] [--open-prs-json F] [--project-short S] --text T | --text-file F
           Compare one lesson with every row of the files given (table rows of
           every section, and bullet lines) and with the open lesson PRs
-          (`gh pr list --json number,title,body` output, read from a file: this
-          script never calls the network). Prints JSON {verdict, nearest[3]}.
+          (`gh pr list --json number,title,headRefName,isCrossRepository,body`
+          output, read from a file: this script never calls the network).
+          A second reading, the Lesson gate's R8 one (lesson_gate.plain: text in
+          parentheses or links included), also counts as a duplicate.
+          Prints JSON {verdict, nearest[3], own_pr}; own_pr is true when the
+          open PR holding the lesson has a title ending in ` from <S>` (this
+          project's own earlier lesson PR; the title is compared, never printed).
           Exit 0 new, 1 duplicate, 3 near (a person or the model reads the
           nearest rows and decides), 2 usage or parse error. A file that cannot
           be read or holds no lesson is exit 2, never "new".
@@ -67,7 +79,10 @@ could get wrong, so none of them depends on the model noticing:
           carries; no path, line or PR number. Without it: source is owner/name,
           short the repository name, and origin
           `owner/name, date[, path:line][, PR #n]`, with a one-line note on how
-          to set a nickname. Exit 2 on a malformed nickname, repo or date.
+          to set a nickname. Exit 2 on a malformed nickname, repo or date, and
+          on a nickname that names the repository (equal, after the slug's
+          normalisation, to the bare name or to owner/name, or containing the
+          bare name).
   append  --lessons LESSONS.md --prefix P --lesson T|--lesson-file F --origin O --prevents R|--prevents-file F
           Append one row to the section whose ids carry prefix P, with the next
           id never used in the file (an id named anywhere in it, prose
@@ -79,7 +94,30 @@ could get wrong, so none of them depends on the model noticing:
           The lesson lines (table rows, bullets) a unified diff adds, as JSON
           [{path, line, id, text}] with line numbers in the new file; used by
           /dev-brain:save Step 11a on the merged PR's diff. Exit 2 when F is
-          not a diff.
+          not a diff. --expect N: exit 2 unless exactly N lines are added.
+          --write-rows DIR (with --file): each row's lesson cell, as the row
+          holds it, to DIR/row-<id>.txt (DIR new, or holding only row files,
+          which are replaced), after the Lesson gate's R1, R2 and R10 on each
+          whole row (exit 1, `REFUSED <id>: ...`, no file written).
+  lesson-text --file F --line N --out OUT
+          The lesson that starts on line N of F, as parse_file reads it (a
+          Lesson cell, or a bullet with its continuation lines joined by one
+          space), to OUT. Exit 2 when no lesson starts there.
+  same-text --pair LESSON ROW [--pair ...]
+          Each lesson file, escaped as append writes it (every `|` as `\\|`),
+          equals its row file. Exit 0 all equal, 1 a difference.
+  manifest --write M FILE... | --verify M [--same A B]... [--same-dir A B]...
+          The sha256 of every file that leaves, written after the final scan;
+          --verify proves none changed since (the user's yes covers exactly
+          those bytes), that A and B are identical, and that every file of
+          directory A is a confirmed file and identical in directory B.
+          --write refuses a symlink. Exit 0, 1 changed, 2 usage.
+  cleanup PATH... | --stale TOP
+          Remove promote-lesson's own scratch paths (absolute mktemp names,
+          promote-lesson.XXXXXX or .dev-brain-promote.XXXXXX, a regular file or
+          a directory that is empty or holds `kept/` or `.git/`, never a
+          symlink; any other path is exit 2 and nothing is removed), or such
+          TOP/.dev-brain-promote.XXXXXX clones older than a day (each printed).
 
 A table whose header row carries the marker below, or whose header follows a
 line holding only that marker, is not a table of lessons. A line carrying
@@ -99,6 +137,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -408,8 +447,9 @@ def classify(text: str, entries: list[Entry]) -> tuple[str, list[dict]]:
 
 
 def load_prs(path: Path | None) -> list[dict]:
-    """Open PRs as `gh pr list --json number,headRefName,isCrossRepository,body` prints them.
-    A record without the branch fields is refused (exit 2), never counted."""
+    """Open PRs as `gh pr list --json number,title,headRefName,isCrossRepository,body` prints
+    them (the title is optional). A record without the branch fields is refused (exit 2),
+    never counted."""
     if path is None:
         return []
     try:
@@ -418,7 +458,8 @@ def load_prs(path: Path | None) -> list[dict]:
         raise ParseError(f"{path}: not JSON ({exc})") from exc
     ok = isinstance(data, list) and all(
         isinstance(p, dict) and isinstance(p.get("number"), int) and isinstance(p.get("headRefName"), str)
-        and isinstance(p.get("isCrossRepository"), bool) and isinstance(p.get("body") or "", str) for p in data)
+        and isinstance(p.get("isCrossRepository"), bool) and isinstance(p.get("body") or "", str)
+        and isinstance(p.get("title") or "", str) for p in data)
     if not ok:
         raise ParseError(f"{path}: not a `gh pr list --json number,headRefName,isCrossRepository,body` array "
                          "(an error body, or a record without its branch fields)")
@@ -426,9 +467,17 @@ def load_prs(path: Path | None) -> list[dict]:
 
 
 def lesson_section(body: str) -> str:
-    """The text under a PR body's `## Lesson` heading, up to the next heading."""
+    """The text under a PR body's `## Lesson` heading, up to the next heading (CRLF and
+    CR line ends read as LF)."""
+    body = body.replace("\r\n", "\n").replace("\r", "\n")
     m = re.search(r"^##[ \t]+Lesson[ \t]*$(.*?)(?=^#{1,6}[ \t]|\Z)", body, re.M | re.S)
     return m.group(1) if m else ""
+
+
+# promote-lesson writes a near lesson's added rule after it: `(Adds to <id>: ...)`. It is the
+# PR's note, not the lesson, so it is not scored.
+ADDS_TO = re.compile(r"\s*\(Adds to [A-Z]{1,3}\d+[a-z]?:.*\)\s*$")
+PR_SECTION_LINES = 10      # lesson_gate.MAX_ROWS: a lesson PR carries at most this many lessons
 
 
 def pr_holding(text: str, prs: list[dict]) -> int | None:
@@ -438,17 +487,28 @@ def pr_holding(text: str, prs: list[dict]) -> int | None:
     `lesson/...`): anyone can open a fork PR whose title says docs(lessons), and a
     body stuffed with every word of the corpus would otherwise "hold" any lesson
     (2026-12-03 security review P1-1). The lesson must match the body's `## Lesson`
-    section by the same DUPLICATE rule as a row, not merely be contained in it."""
+    section by the same DUPLICATE rule as a row, not merely be contained in it: the whole
+    section, or one line of it (a PR that appends several rows lists one lesson per line).
+    Only the section's first PR_SECTION_LINES non-blank lines are read, each without an
+    `(Adds to <id>: ...)` note, and one line holds a lesson only when it also shares at
+    least NEAR_MIN_SHARED tokens with it (a short line such as "See the PR below." holds
+    nothing)."""
     a = tokens(candidate_text(text))
     if not a:
         return None
     for p in prs:
         if p["isCrossRepository"] or not p["headRefName"].startswith("lesson/"):
             continue
-        b = tokens(lesson_section(p.get("body") or ""))
-        j, c, _ = scores(a, b)
-        if j >= DUP_J or (j >= DUP_J_WITH_C and c >= DUP_C):
-            return p["number"]
+        lines = [ADDS_TO.sub("", ln) for ln in lesson_section(p.get("body") or "").split("\n") if ln.strip()]
+        lines = lines[:PR_SECTION_LINES]
+        # The whole section (one lesson), then each of its lines (a PR carrying several
+        # lessons lists one per line): each is judged by the same DUPLICATE rule.
+        for n, part in enumerate(["\n".join(lines)] + lines):
+            j, c, inter = scores(a, tokens(part))
+            if n and inter < NEAR_MIN_SHARED:
+                continue
+            if j >= DUP_J or (j >= DUP_J_WITH_C and c >= DUP_C):
+                return p["number"]
     return None
 
 
@@ -467,7 +527,7 @@ def corpus(lessons: Path, also: list[Path]) -> list[Entry]:
 # refuses too much rather than too little: a refusal costs one manual promotion,
 # a miss publishes private data (security review P1-2).
 # It is a best-effort pattern filter, NOT a guarantee. Known passes, left to the
-# model's own read in promote-lesson step 2 and to the user, who confirms every
+# model's own read in promote-lesson step 3 and to the user, who confirms every
 # lesson before it is published (the full list is in the module docstring): another
 # organisation's repository named inside a public
 # URL (`https://github.com/<org>/<private repo>/issues/12`), a phone or card
@@ -1046,15 +1106,102 @@ def gitleaks_scan(path: str, text: str, timeout: float) -> tuple[str, list[str],
     return "unavailable", [], f"exited {rc} without a usable report"
 
 
+# ── the Lesson gate's text rules, before the user's yes ──────────────────────
+# lesson_gate.py judges a lesson PR; promote-lesson runs its row and message rules here, by
+# calling the gate's own functions (never a copy), so a line the gate would refuse is dropped
+# before anything is asked. lesson_gate imports this module, so it is imported lazily.
+class GateUnavailable(ParseError):
+    pass
+
+
+def _gate():
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import lesson_gate
+    except ImportError as exc:
+        raise GateUnavailable("lesson_gate.py is not beside lessons_check.py: the gate's rules cannot run") from exc
+    return lesson_gate
+
+
+def row_cell(text: str) -> str:
+    """A lesson as append_row writes it into its cell: stripped, every `|` escaped."""
+    return text.strip().replace("\\|", "|").replace("|", "\\|")
+
+
+def gate_row_findings(text: str) -> list[tuple[str, str]]:
+    """The gate's rules for one cell (a lesson line, an origin, a preventing rule) as
+    (`gate <rule>`, reason): one non-empty line (append_row's own rule), then R1 (length,
+    characters), R2 (comment markers) and R10 (text that renders as something else)."""
+    lg = _gate()
+    s = text.rstrip("\n")
+    if "\n" in s or "\r" in s or not s.strip():
+        return [("gate row", "not one non-empty line: a row holds one line (join a bullet's continuation "
+                             "lines into one line in the project file)")]
+    cell = row_cell(s)
+    out = []
+    if len(cell) > lg.ROW_CAP:
+        out.append(("gate R1", f"{len(cell)} characters: a whole row has at most {lg.ROW_CAP}"))
+    bad = lg.bad_characters(cell)
+    if bad:
+        out.append(("gate R1", "a character outside printable ASCII and the allow-list: " + ", ".join(bad[:8])))
+    if "<!--" in cell or "-->" in cell:
+        out.append(("gate R2", "an HTML comment marker (`<!--` or `-->`)"))
+    out += [("gate R10", m) for m in lg.hidden_findings(cell)]
+    return out
+
+
+def sweep_gate_findings(text: str) -> list[tuple[str, str]]:
+    """gate_row_findings for the sweep's advisory "not promotable as written" mark. A copy of
+    this script without lesson_gate.py beside it (an older plugin layout) marks by shape
+    alone; promote-lesson's scan, which decides, refuses to run without the gate (exit 2)."""
+    try:
+        return gate_row_findings(text)
+    except GateUnavailable:
+        return []
+
+
+def gate_message_findings(text: str, title: bool) -> list[tuple[str, str]]:
+    """The gate's rule MESSAGE for a commit message, or for a PR title as `gh pr create
+    --title "$(cat F)"` sends it (the final newlines dropped): not empty, the cap, the
+    characters (the shape part is the scan's own)."""
+    lg = _gate()
+    what = "PR title" if title else "commit message"
+    if title:
+        text = text.rstrip("\n")
+    if not text.strip():
+        return [("gate MESSAGE", f"the {what} is empty")]
+    out = []
+    if len(text) > lg.MESSAGE_CAP:
+        out.append(("gate MESSAGE", f"the {what} has {len(text)} characters: at most {lg.MESSAGE_CAP}"))
+    bad = lg.bad_characters(text, also="" if title else "\n")
+    if bad:
+        out.append(("gate MESSAGE", f"the {what} holds a character outside printable ASCII and the allow-list: "
+                    + ", ".join(bad[:8])))
+    return out
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
-    texts = [(f, read_text(Path(f))) for f in args.text_file]
+    names = list(dict.fromkeys(list(args.text_file or []) + list(args.gate_row or []) + list(args.gate_message or [])
+                               + list(args.gate_title or [])))
+    if not names:
+        raise ParseError("give --text-file (or a --gate-* file)")
+    texts = [(f, read_text(Path(f))) for f in names]
+    gate = {f: [] for f in names}
+    for f in args.gate_row or []:
+        gate[f] += gate_row_findings(dict(texts)[f])
+    for f in args.gate_message or []:
+        gate[f] += gate_message_findings(dict(texts)[f], title=False)
+    for f in args.gate_title or []:
+        gate[f] += gate_message_findings(dict(texts)[f], title=True)
     forbid = [f for f in (args.forbid or []) if f.strip()]
     # One probe per run: not installed or too old is "unavailable" (shape alone, exit 0);
     # a gitleaks that answered the probe and then fails on a file is "failed" (exit 1).
     path, why = gitleaks_probe(args.gitleaks, args.gitleaks_timeout)
     refused, failed = [], []
     for name, text in texts:
-        findings = shape_findings(text)
+        findings = shape_findings(text) + gate[name]
         low = text.lower()
         findings += [("forbidden text", f"a value given with --forbid (#{n})")
                      for n, f in enumerate(forbid, 1) if f.lower() in low]
@@ -1089,13 +1236,23 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     entries = corpus(Path(args.lessons), [Path(f) for f in args.also])
     prs = load_prs(Path(args.open_prs_json) if args.open_prs_json else None)
     verdict, nearest = classify(text, entries)
+    # The Lesson gate's second reading (rule R8): every character but letters, digits,
+    # whitespace and `-` turned into a space, so text in parentheses or a link is compared too.
+    lg = _gate()
+    p_verdict, p_nearest = classify(lg.plain(text), lg.plain_entries(entries))
+    if p_verdict == "duplicate" and verdict != "duplicate":
+        verdict, nearest = p_verdict, p_nearest
     held = pr_holding(text, prs)
+    own = False
     if held is not None:
         verdict = "duplicate"
         # Only the number: a PR's title and body are outsiders' text (security review P1-1).
         nearest = [{"id": f"PR #{held}", "score": 1.0, "containment": 1.0, "text": "",
                     "source": "open dev-brain lesson PR"}] + nearest[:2]
-    print(json.dumps({"verdict": verdict, "nearest": nearest}, indent=2))
+        # This project's own earlier PR: its title ends with " from <short>" (compared, never printed).
+        title = next((p.get("title") or "" for p in prs if p["number"] == held), "")
+        own = bool(args.project_short) and title.endswith(f" from {args.project_short}")
+    print(json.dumps({"verdict": verdict, "nearest": nearest, "own_pr": own}, indent=2))
     return {"new": 0, "duplicate": 1, "near": 3}[verdict]
 
 
@@ -1127,7 +1284,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 continue
             item["verdict"] = verdict
             item["nearest"] = [{"id": n["id"], "score": n["score"]} for n in nearest]
-            item["refused"] = sorted({c for c, _ in shape_findings(e.text)})
+            item["refused"] = sorted({c for c, _ in shape_findings(e.text) + sweep_gate_findings(e.text)})
             result["missed"].append(item)
     if args.json:
         Path(args.json).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -1141,7 +1298,8 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         out.append(f"  - `{u['path']}:{u['line']}` looks like a lesson but could not be read; fix the line or its table")
     if result["missed"]:
         out += ["", "### Not yet in dev-brain", "",
-                "Promote each with the command shown (one lesson per run), or mark a project-only line with "
+                "Promote one with the command shown, or all of them in one PR with `/dev-brain:promote-lesson --all` "
+                "(one confirmation for the list), or mark a project-only line with "
                 "`<!-- dev-brain:skip project-only -->` in a PR here.", ""]
         for m in result["missed"]:
             near = ""
@@ -1206,6 +1364,15 @@ def lesson_origin(repo: str, date: str, nickname: str, path: str | None, pr: int
         if not NICKNAME_RE.fullmatch(nickname):
             raise ParseError("GUARD_PROJECT_NICKNAME must be a short plain name: letters, digits, space, - _ . "
                              "(no / # @), starting with a letter or digit, at most 40 characters")
+        name = repo.split("/", 1)[1]
+        if _slug(nickname) in (_slug(name), _slug(repo)):
+            raise ParseError("GUARD_PROJECT_NICKNAME names the repository itself, so it hides nothing: choose a "
+                             "nickname that does not name the repository (a normal PR to .claude/guard.conf)")
+        if _slug(name) and _slug(name) in _slug(nickname):
+            raise ParseError("GUARD_PROJECT_NICKNAME contains the repository's name, so it would name the "
+                             "repository in public (and the final scan's --forbid would refuse every file "
+                             "carrying it): choose a nickname that does not name the repository (a normal PR "
+                             "to .claude/guard.conf)")
         item = ITEM_ID_RE.search(lesson)
         origin = f"{nickname}, {date}" + (f", {item.group(0)}" if item else "")
         return {"nickname": nickname, "source": nickname, "short": nickname, "slug": _slug(nickname),
@@ -1311,7 +1478,259 @@ def cmd_added(args: argparse.Namespace) -> int:
         path = args.path or (got[0]["path"] if got else args.file)
         got = [{"path": path, "line": e.line, "id": None if ":" in e.id else e.id, "text": e.text}
                for e in parse_lessons(Path(args.file)) if e.line in new_lines]
+    if args.expect is not None and len(got) != args.expect:
+        raise ParseError(f"{len(got)} lesson line(s) added, expected {args.expect}")
+    if args.write_rows:
+        ids = [g["id"] for g in got]
+        if any(i is None or not ID_RE.match(i) for i in ids) or len(set(ids)) != len(ids):
+            raise ParseError("--write-rows needs one row id per added line, each once")
+        out = Path(args.write_rows)
+        if out.exists() and (not out.is_dir() or any(not re.fullmatch(r"row-.+\.txt", p.name) for p in out.iterdir())):
+            raise ParseError(f"{out}: exists and holds something other than row files")
+        # The Lesson gate's R1, R2 and R10 on each WHOLE row as the file holds it (the row
+        # cap counts every cell), before the question: a refusal names the row's id.
+        if args.file:
+            file_lines = read_text(Path(args.file)).split("\n")
+            content_findings = _gate().content_findings
+            refused = [f"REFUSED {g['id']}: gate R1/R2/R10: {why}" for g in got
+                       for why in content_findings(file_lines[g["line"] - 1])]
+            if refused:
+                for line in refused:
+                    print(line)
+                return 1
+        out.mkdir(parents=True, exist_ok=True)
+        for p in out.iterdir():      # a second attempt replaces the first one's rows
+            p.unlink()
+        for g in got:      # the lesson cell exactly as the row holds it (`|` escaped), no newline
+            (out / f"row-{g['id']}.txt").write_text(g["text"], encoding="utf-8")
     print(json.dumps(got, indent=2))
+    return 0
+
+
+def lesson_at(path: Path, n: int) -> str:
+    """The lesson that starts on line n, read as _parse reads it (a table row's Lesson or Rule
+    cell; a top-level bullet with its continuation lines joined by one space), looking only
+    at that line, its own table's header and its continuation lines, so another table of the
+    file without a Lesson column does not matter. ParseError when no lesson starts there."""
+    lines = [raw.rstrip() for raw in read_text(path).splitlines()]
+    nope = ParseError(f"{path}:{n}: no lesson starts on that line")
+    if not 1 <= n <= len(lines):
+        raise nope
+    fence = False
+    for raw in lines[:n - 1]:
+        if raw.lstrip().startswith("```"):
+            fence = not fence
+    line = lines[n - 1]
+    if fence or line.lstrip().startswith("```") or SKIP_MARK.search(line):
+        raise nope
+    if line.startswith("|"):
+        i = n - 1
+        while i > 0 and lines[i - 1].startswith("|"):
+            i -= 1
+        if n - 1 <= i + 1 or not is_separator(split_cells(lines[i + 1])):
+            raise nope                                  # the header, the separator, or no table
+        prev = next((x for x in reversed(lines[:i]) if x.strip()), "")
+        if SKIP_MARK.search(lines[i]) or SKIP_MARK.fullmatch(prev.strip()):
+            raise nope
+        les = header_columns(split_cells(lines[i]))[1]
+        cells = split_cells(line)
+        if les is None or les >= len(cells) or not cells[les].strip():
+            raise nope
+        return cells[les].strip()
+    m = re.match(r"^[-*] +(.*)$", line)
+    if not m:
+        raise nope
+    text = m.group(1)
+    for nxt in lines[n:]:
+        if not (nxt.startswith((" ", "\t")) and nxt.strip() and not LOOKS_LIKE_ROW.search(nxt)):
+            break
+        text += " " + nxt.strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text or SKIP_MARK.search(text):
+        raise nope
+    return text
+
+
+def cmd_lesson_text(args: argparse.Namespace) -> int:
+    """lesson-text --file F --line N --out OUT: the lesson that starts on line N of F, as
+    parse_file reads it (a table row's Lesson cell; a bullet with its continuation lines
+    joined by one space: the same reading as the sweep and added-lines), written to OUT
+    with one final newline. Exit 2 when no lesson starts on that line."""
+    text = lesson_at(Path(args.file), args.line)
+    out = Path(args.out)
+    if out.is_symlink():
+        raise ParseError(f"{out}: a symlink")
+    try:
+        out.write_text(text + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise ParseError(f"{out}: cannot write ({exc.__class__.__name__})") from exc
+    print(f"lesson-text: {args.file}:{args.line}")
+    return 0
+
+
+def cmd_same_text(args: argparse.Namespace) -> int:
+    """Each --pair LESSON ROW: the lesson line, escaped as append_row writes it, equals the
+    row's lesson cell (added-lines --write-rows)."""
+    bad = []
+    for lesson, row in args.pair:
+        want = row_cell(_one_of(None, lesson, "lesson"))
+        got = read_text(Path(row))
+        if got != want:
+            bad.append(f"DIFFERENT {lesson} {row}: the staged row is not the lesson line")
+    for line in bad:
+        print(line)
+    if not bad:
+        print(f"same-text: OK ({len(args.pair)} pair(s))")
+    return 1 if bad else 0
+
+
+# ── manifest: the files the user's yes covers ────────────────────────────────
+def _sha256(path: Path) -> str:
+    import hashlib
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def cmd_manifest(args: argparse.Namespace) -> int:
+    """--write M FILE...: the sha256 of every file that leaves, written after the final scan.
+    --verify M [--same A B]... [--same-dir A B]...: each listed file still has its hash (the
+    yes is void otherwise); A and B are byte-identical; directory A is not empty, every
+    entry of it is a regular file listed in the manifest, and each is byte-identical in
+    directory B. --staged REPO: the paths staged in REPO are exactly those files at B's place
+    (nothing else, nothing missing). --write refuses a symlink. Exit 0 all hold, 1 a difference (the path named, never
+    the content), 2 usage or an unreadable manifest."""
+    m = Path(args.manifest_write or args.manifest_verify)
+    if args.manifest_write:
+        if not args.files:
+            raise ParseError("--write needs the files")
+        links = [f for f in args.files if Path(f).is_symlink()]
+        if links:
+            raise ParseError(f"{links[0]}: a symlink (its target could be changed after the yes)")
+        try:
+            data = {str(Path(f).resolve()): _sha256(Path(f)) for f in args.files}
+        except OSError as exc:
+            raise ParseError(f"cannot read a file for the manifest ({exc.__class__.__name__})") from exc
+        m.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"manifest: {len(data)} file(s)")
+        return 0
+    if args.files:
+        raise ParseError("--verify takes no file list")
+    try:
+        data = json.loads(read_text(m))
+    except ValueError as exc:
+        raise ParseError(f"{m}: not a manifest") from exc
+    if not isinstance(data, dict) or not data or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
+        raise ParseError(f"{m}: not a manifest")
+    bad = []
+    for f, h in sorted(data.items()):
+        try:
+            if _sha256(Path(f)) != h:
+                bad.append(f"CHANGED {f}")
+        except OSError:
+            bad.append(f"MISSING {f}")
+    for a, b in args.same or []:
+        try:
+            if Path(a).read_bytes() != Path(b).read_bytes():
+                bad.append(f"DIFFERENT {a} {b}")
+        except OSError:
+            bad.append(f"MISSING {a} or {b}")
+    for a, b in args.same_dir or []:
+        files = sorted(Path(a).iterdir()) if Path(a).is_dir() else []
+        if not files:
+            bad.append(f"EMPTY {a}")
+        for p in files:
+            if p.is_symlink() or not p.is_file() or str(p.resolve()) not in data:
+                bad.append(f"NOT CONFIRMED {p}: not a file the user confirmed")
+                continue
+            q = Path(b) / p.name
+            if not q.is_file() or q.read_bytes() != p.read_bytes():
+                bad.append(f"DIFFERENT {p} {q}")
+    if args.staged:
+        # Exactly the confirmed drafts are staged in REPO: one path per file of each --same-dir
+        # A, at B's place in REPO; any other staged path (an unconfirmed file, an edited README)
+        # or a missing one fails. NUL-separated: any file name.
+        want = sorted(os.path.relpath(Path(b).resolve() / q.name, Path(args.staged).resolve())
+                      for a, b in args.same_dir or [] for q in (Path(a).iterdir() if Path(a).is_dir() else []))
+        r = subprocess.run(["git", "-C", args.staged, "diff", "--cached", "--name-only", "--no-renames", "-z"],
+                           capture_output=True, check=False)
+        got = sorted(x.decode("utf-8", "replace") for x in r.stdout.split(b"\0") if x)
+        if r.returncode != 0 or not want or got != want:
+            bad.append(f"STAGED {len(got)} path(s) in {args.staged}, not exactly the {len(want)} confirmed draft(s)")
+    for line in bad:
+        print(line)
+    if bad:
+        print("manifest: the files the user confirmed changed: the yes is void (scan again and ask again)")
+        return 1
+    print(f"manifest: OK ({len(data)} file(s))")
+    return 0
+
+
+# ── cleanup: the command's own scratch paths, nothing else ───────────────────
+# Exactly what `mktemp ... .XXXXXX` makes: six letters or digits.
+SCRATCH_NAME = re.compile(r"(?:promote-lesson|\.dev-brain-promote)\.[A-Za-z0-9]{6}")
+
+
+def _scratch_root_ok(p: Path) -> bool:
+    """promote-lesson.XXXXXX sits directly in the temp directory mktemp used (${TMPDIR:-/tmp},
+    resolved); .dev-brain-promote.XXXXXX is a directory directly in a checkout's top (its
+    parent holds .git)."""
+    parent = p.parent.resolve()
+    if p.name.startswith("promote-lesson."):
+        return parent == Path(os.environ.get("TMPDIR") or "/tmp").resolve()
+    return not p.is_file() and (parent / ".git").exists()
+
+
+def _ours(p: Path) -> bool:
+    """A scratch path this command made: a regular file (/dev-brain:save Step 11a's
+    mktemp files), or a directory that is empty or holds our marker as a real directory
+    (promote-lesson.XXXXXX/kept, .dev-brain-promote.XXXXXX/.git). Never a symlink."""
+    if p.is_symlink():
+        return False
+    if p.is_file():
+        return p.name.startswith("promote-lesson.")
+    if not p.is_dir():
+        return False
+    marker = p / ("kept" if p.name.startswith("promote-lesson.") else ".git")
+    return (marker.is_dir() and not marker.is_symlink()) or not any(p.iterdir())
+
+
+def cmd_cleanup(args: argparse.Namespace) -> int:
+    """cleanup PATH...: remove each path whose name is promote-lesson.XXXXXX or
+    .dev-brain-promote.XXXXXX (mktemp's six letters and digits), given as an absolute path,
+    and which is ours (_ours: a regular file, or a directory that is empty or holds our
+    marker; never a symlink); a path that does not exist is fine; any other path is exit 2
+    and nothing is removed. cleanup --stale TOP: remove each TOP/.dev-brain-promote.XXXXXX
+    clone that is ours and older than a day, and print each one removed."""
+    if args.stale:
+        top = Path(args.stale)
+        if not top.is_absolute() or not top.is_dir() or not (top / ".git").exists():
+            raise ParseError("--stale needs the absolute top level of a checkout (it holds .git)")
+        old = [p for p in sorted(top.iterdir()) if SCRATCH_NAME.fullmatch(p.name) and p.name.startswith(".")
+               and p.is_dir() and _ours(p) and time.time() - p.stat().st_mtime > 86400]
+        gone = []
+        for p in old:
+            shutil.rmtree(p, ignore_errors=True)
+            if not p.exists():
+                gone.append(p)
+        for p in gone:
+            print(f"removed {p}")
+        print(f"removed stale clones: {len(gone)}")
+        return 0
+    if not args.paths:
+        raise ParseError("give the paths to remove, or --stale TOP")
+    for raw in args.paths:
+        p = Path(raw)
+        if not p.is_absolute() or not SCRATCH_NAME.fullmatch(p.name) or ".." in p.parts:
+            raise ParseError(f"{raw}: not one of this command's scratch paths (an absolute "
+                             "promote-lesson.XXXXXX or .dev-brain-promote.XXXXXX)")
+        if (p.exists() or p.is_symlink()) and not (_ours(p) and _scratch_root_ok(p)):
+            raise ParseError(f"{raw}: not made by this command (a symlink, or a directory without its marker)")
+    for raw in args.paths:
+        p = Path(raw)
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+        elif p.exists():
+            p.unlink()
+    print(f"cleanup: {len(args.paths)} path(s)")
     return 0
 
 
@@ -1329,7 +1748,11 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--text")
     s.add_argument("--text-file")
     c = sub.add_parser("scan")
-    c.add_argument("--text-file", nargs="+", required=True)
+    c.add_argument("--text-file", nargs="+")
+    c.add_argument("--gate-row", nargs="+", action="extend",
+                   help="also hold these files to the Lesson gate's row rules (a lesson, an origin, a rule)")
+    c.add_argument("--gate-message", nargs="+", action="extend", help="... to its commit-message rules")
+    c.add_argument("--gate-title", nargs="+", action="extend", help="... to its PR-title rules")
     c.add_argument("--gitleaks", help="the gitleaks binary (default: gitleaks on PATH)")
     c.add_argument("--gitleaks-timeout", type=float, default=GITLEAKS_TIMEOUT)
     c.add_argument("--forbid", action="append", help="text that must not appear (case-insensitive, repeatable)")
@@ -1339,6 +1762,8 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--open-prs-json")
     d.add_argument("--text")
     d.add_argument("--text-file")
+    d.add_argument("--project-short", help="this project's short name: own_pr is true when the holding "
+                                           "PR's title ends with ' from <short>'")
     w = sub.add_parser("sweep")
     w.add_argument("--project-lessons", nargs="+", required=True)
     w.add_argument("--lessons", required=True)
@@ -1364,10 +1789,30 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--path")
     x.add_argument("--file", help="the merged copy of the file: lesson text is read from it, header-aware")
     x.add_argument("--allow-empty", action="store_true")
+    x.add_argument("--expect", type=int, help="exit 2 unless exactly this many lesson lines are added")
+    x.add_argument("--write-rows", help="write each row lesson cell to DIR/row-<id>.txt (replacing row files there)")
+    lt = sub.add_parser("lesson-text")
+    lt.add_argument("--file", required=True)
+    lt.add_argument("--line", type=int, required=True)
+    lt.add_argument("--out", required=True)
+    t = sub.add_parser("same-text")
+    t.add_argument("--pair", nargs=2, action="append", required=True, metavar=("LESSON", "ROW"))
+    m = sub.add_parser("manifest")
+    g = m.add_mutually_exclusive_group(required=True)
+    g.add_argument("--write", dest="manifest_write", metavar="M")
+    g.add_argument("--verify", dest="manifest_verify", metavar="M")
+    m.add_argument("files", nargs="*")
+    m.add_argument("--same", nargs=2, action="append", metavar=("A", "B"))
+    m.add_argument("--same-dir", nargs=2, action="append", metavar=("A", "B"))
+    m.add_argument("--staged", metavar="REPO", help="the paths staged in REPO are exactly the --same-dir files")
+    k = sub.add_parser("cleanup")
+    k.add_argument("paths", nargs="*")
+    k.add_argument("--stale", metavar="TOP")
     args = ap.parse_args(argv)
     try:
         return {"shape": cmd_shape, "scan": cmd_scan, "origin": cmd_origin, "dedupe": cmd_dedupe, "sweep": cmd_sweep, "append": cmd_append,
-                "added-lines": cmd_added}[args.cmd](args)
+                "added-lines": cmd_added, "same-text": cmd_same_text, "lesson-text": cmd_lesson_text, "manifest": cmd_manifest,
+                "cleanup": cmd_cleanup}[args.cmd](args)
     except ParseError as exc:
         print(f"lessons_check.py: {exc}", file=sys.stderr)
         return 2

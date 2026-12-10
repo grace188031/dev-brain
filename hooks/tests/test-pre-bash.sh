@@ -516,5 +516,29 @@ expect_bash deny  "lesson clone: a push to main is still a protected target"    
 expect_bash allow "lesson clone: gh pr create --repo <slug> --head lesson/... --base main with the cwd inside the clone" "gh pr create --repo o/dev-brain --head lesson/app-2026-12-03-quote-globs --base main --title t --body-file b.md" "$LN"
 expect_bash deny  "lesson clone: the same gh pr create typed from the consumer checkout (cd in the command does not move the cwd)" "cd $LN && gh pr create --base main --title t --body-file b.md" "$R"
 expect_bash deny  "lesson clone: --repo does not lift the consumer's base rule (the cwd decides)" "gh pr create --repo o/dev-brain --head lesson/x --base main --title t --body-file b.md" "$R"
+expect_bash allow "lesson clone: gh pr create --base staging (lesson PRs go to dev-brain's staging) with the cwd inside the clone" "gh pr create --repo o/dev-brain --head lesson/app-2026-12-03-quote-globs --base staging --title t --body-file b.md" "$LN"
+
+echo "## /dev-brain:promote-lesson: no auto-merge exception in the throwaway clone"
+# The command never merges and never turns on auto-merge (review of #46: an exception for the
+# clone could not be bound to dev-brain). From a .dev-brain-promote.* clone on a lesson/...
+# branch with no guard.conf, gh pr merge --auto is an ordinary merge: denied without a GREEN
+# marker. Each deny has its allow twin that differs only in the denied property (the marker,
+# or the mutation name for GraphQL).
+LA0=$(mkrepo lesson/x none)
+LA="$R/.dev-brain-promote.auto1"
+mv "$LA0" "$LA"
+g -C "$LA" remote add origin https://github.com/o/r.git
+mkdir -p "$LA/.claude"
+rm -f "$LA/.claude/.green-5"
+expect_bash deny  "lesson clone: gh pr merge --auto --merge without a GREEN marker"  "gh pr merge 5 --repo o/r --auto --merge --match-head-commit $SHA" "$LA"
+expect_bash deny  "lesson clone: gh pr merge --auto --squash without a GREEN marker" "gh pr merge 5 --repo o/r --auto --squash --match-head-commit $SHA" "$LA"
+printf 'pr=5\nsha=%s\nts=%s\nscript_sha=%s\nverdict=GREEN\n' "$SHA" "$(date +%s)" "$WG_BLOB" > "$LA/.claude/.green-5"
+expect_bash allow "lesson clone: the same --auto --merge with a fresh GREEN marker (the marker is what decides)"  "gh pr merge 5 --repo o/r --auto --merge --match-head-commit $SHA" "$LA"
+expect_bash allow "lesson clone: the same --auto --squash with a fresh GREEN marker (the marker is what decides)" "gh pr merge 5 --repo o/r --auto --squash --match-head-commit $SHA" "$LA"
+rm -f "$LA/.claude/.green-5"
+expect_bash deny  "lesson clone: GraphQL enablePullRequestAutoMerge" \
+  "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {pullRequestId: \"x\"}) { clientMutationId } }'" "$LA"
+expect_bash allow "lesson clone: the same GraphQL call without a merge mutation (a read)" \
+  "gh api graphql -f query='query { viewer { login } }'" "$LA"
 
 summary

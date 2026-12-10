@@ -1,6 +1,7 @@
 # checks/drafts: draft checks proposed with a lesson
 
-`/dev-brain:promote-lesson` adds a file here, in the same PR as the lesson row, when the lesson's
+`/dev-brain:promote-lesson` proposes a file here, in its own PR into `main` (the Lesson gate refuses
+a lesson PR into `staging` that carries one: a draft is code), when the lesson's
 preventing rule is mechanically checkable (a pattern a grep, a lint rule or a short script over a
 bounded set of files can find; the command's step 7 gives the criteria). Each draft starts with a
 header naming its LESSONS id, what it flags, its known false positives and where it would be
@@ -8,7 +9,7 @@ wired (a shell-text pattern becomes a rule in `template/.github/scripts/lint-she
 
 A draft is:
 
-- **unreviewed**: the lesson PR's reviewer reads it as a proposal, not as a check;
+- **unreviewed**: the maintainer reads its PR as a proposal, not as a check;
 - **unwired**: nothing in this repository runs it. dev-brain's CI (`.github/workflows/ci.yml`), the
   hooks (`hooks/hooks.json`), the Python test discovery (`scripts/tests/`) and shellcheck (its file
   list names directories, and this is not one of them) never reach this directory;
