@@ -512,5 +512,244 @@ PERMS=$(awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+: / { sub(
 [ "$PERMS" = "$(printf '      contents: read\n      pull-requests: read')" ] || H="${H}the job's permissions are not exactly contents: read, pull-requests: read: $PERMS"$'\n'
 report "$H" "ci.yml: --maintainer-edit only under a live label added after this run was created, a failed read fails the step, only the label step holds the token" "ci.yml: the maintainer-edit label"
 
+# 12. The lesson batch notice (.github/workflows/lesson-batch-notice.yml): a daily run with a
+# write token (issues) that reads staging, a public branch anyone's lesson can reach. It must
+# stay a scheduled or manual run of main's code: no pull request trigger, only main's copy
+# acts, no checkout or plumbing that materialises staging (staging is fetched as git objects
+# and read by main's script), the token in one step only (the step that runs gh, never the
+# one that runs Python), expressions only on known lines, no step output or environment
+# file, the issue filter and the state checks in place, one run at a time. The three run
+# blocks (Fetch, Decide, Notify) are pinned by the sha256 of their text, as 11c pins the
+# batch steps: a semantic pin can be dodged (`|| true`, a dropped option), a digest cannot.
+# The semantic pins stay, so a digest change in review comes with the reason it is safe,
+# and each is shown to fail on a deliberately broken copy of the file (12b). The Notify
+# step's behaviour is tested by scripts/ci/tests/test-notice-notify.sh.
+NB=.github/workflows/lesson-batch-notice.yml
+NB_FETCH_SHA256=ec545a25288ae0fc8bc512c2ed349493cd973ea5580289f9b122bd934d871c99
+NB_DECIDE_SHA256=a14a9cec159467756faa124bac1189525720093d06a2bdacbdb6818a60e5c86f
+NB_NOTIFY_SHA256=9df0ec01394a1fd1d2775ea13e1f4721eaf54fdeaf5a180e69d29164f14bf666
+NB_CO_PIN=$(grep -m1 -oE 'actions/checkout@[0-9a-f]{40} # v[0-9.]+' .github/workflows/ci.yml || true)
+# Built from two pieces: the whole word would read to lint-shell as this file turning it on.
+NB_SET="set -euo pipe""fail"
+# nb_run_block <file> <step name>: that step's `run: |` lines as written, up to the first
+# less-indented line.
+nb_run_block() {
+  awk -v n="      - name: $2" '$0 == n { s = 1; next } s && /^      - name:/ { exit }
+    s && /^        run: \|$/ { r = 1; next }
+    r { if ($0 !~ /^          / && $0 !~ /^[[:space:]]*$/) exit; print }' "$1"
+}
+nb_sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
+# notice_findings <file>: one `[tag] reason` line per broken property, nothing when sound.
+notice_findings() {
+  local f=$1 trig perms runs code n v step want got
+  for step in "Fetch staging (objects only):$NB_FETCH_SHA256" "Decide:$NB_DECIDE_SHA256" "Notify:$NB_NOTIFY_SHA256"; do
+    want=${step##*:}; step=${step%:*}
+    got=$(nb_run_block "$f" "$step" | nb_sha)
+    [ "$got" = "$want" ] || echo "[digest] the run block of step '$step' has sha256 $got; the pin is $want. Any edit to it must change NB_*_SHA256 in scripts/ci/tests/test-literals.sh section 12 in the same PR, where a reviewer sees the diff and the new digest together."
+  done
+  n=$(awk -v want="          $NB_SET" '/^        run: \|$/ { getline nx; if (nx != want) print NR ": " nx; next }
+                                         /^[[:space:]]*(- )?run:/ { print NR ": an inline run:" }' "$f")
+  [ -z "$n" ] || echo "[set] a run block whose first line is not the strict-mode set line: $n"
+  [ "$(grep -cE '^        run: \|$' "$f")" -eq 3 ] || echo "[set] not exactly three run: | blocks (Fetch, Decide, Notify)"
+  trig=$(awk '/^on:/ { v = $0; sub(/^on:[[:space:]]*/, "", v); if (v != "") print "inline:" v; inb = 1; next }
+              inb && /^[^[:space:]#]/ { inb = 0 }
+              inb && /^  [A-Za-z_]+:/ { k = $1; sub(/:.*/, "", k); print k }' "$f" | sort | tr '\n' ' ')
+  [ "$trig" = "schedule workflow_dispatch " ] || echo "[triggers] the triggers are not exactly schedule and workflow_dispatch: $trig"
+  n=$(grep -nE 'pull_request|workflow_run|repository_dispatch|issue_comment' "$f" || true)
+  [ -z "$n" ] || echo "[triggers] an event other than schedule or workflow_dispatch is named: $n"
+  n=$(grep -nE '^[[:space:]]*(inputs|container|services|continue-on-error|defaults|shell|working-directory)[[:space:]]*:' "$f" || true)
+  [ -z "$n" ] || echo "[keys] a dispatch input, container, service, continue-on-error, default, shell or working-directory: $n"
+  { [ "$(grep -cE '^[[:space:]]*if:' "$f")" -eq 1 ] && grep -qxF "    if: github.ref == 'refs/heads/main'" "$f"; } \
+    || echo "[guard] the job's only if: is not exactly github.ref == 'refs/heads/main'"
+  { [ "$(grep -cE '^[[:space:]]*runs-on:' "$f")" -eq 1 ] && grep -qxF '    runs-on: ubuntu-latest' "$f"; } \
+    || echo "[runner] runs-on is not exactly ubuntu-latest"
+  grep -qxF '    timeout-minutes: 10' "$f" || echo "[runner] no timeout-minutes: 10 on the job"
+  grep -qxF 'permissions: {}' "$f" || echo "[permissions] workflow-level permissions is not {}"
+  [ "$(grep -cE '^[[:space:]]*permissions:' "$f")" -eq 2 ] || echo "[permissions] not exactly two permissions: keys (the workflow's {} and the job's)"
+  perms=$(awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+: / { print; next } p { p = 0 }' "$f")
+  [ "$perms" = "$(printf '      contents: read\n      issues: write')" ] || echo "[permissions] the job's permissions are not exactly contents: read, issues: write: $perms"
+  n=$(grep -nE 'write-all|read-all|secrets\.' "$f" || true)
+  [ -z "$n" ] || echo "[permissions] a blanket permission or a secret: $n"
+  if [ -z "$NB_CO_PIN" ]; then
+    echo "[checkout] ci.yml has no 'actions/checkout@<sha> # v<version>' line to compare with"
+  else
+    { [ "$(grep -cE 'uses:' "$f")" -eq 1 ] && grep -qxF "        uses: $NB_CO_PIN" "$f"; } \
+      || echo "[checkout] not exactly one uses:, ci.yml's checkout pin ($NB_CO_PIN)"
+  fi
+  grep -qxF '          persist-credentials: false' "$f" || echo "[checkout] the checkout does not set persist-credentials: false"
+  grep -qxF '          fetch-depth: 0' "$f" || echo "[checkout] the checkout does not fetch full history (fetch-depth: 0)"
+  n=$(grep -nE 'github\[|toJSON\(|^[[:space:]]*token:' "$f" || true)
+  [ -z "$n" ] || echo "[expr] github[...], toJSON( or a token: key: $n"
+  # shellcheck disable=SC2016  # the literal `${{` is the pattern
+  n=$(grep -nF '${{' "$f" | grep -vE '^[0-9]+:          (GH_TOKEN: \$\{\{ github\.token \}\}|REPO: \$\{\{ github\.repository \}\})$' || true)
+  [ -z "$n" ] || echo "[expr] an expression outside the two known env lines (GH_TOKEN, REPO): $n"
+  # shellcheck disable=SC2016  # literal workflow text
+  { [ "$(grep -c 'GH_TOKEN' "$f")" -eq 1 ] && [ "$(grep -c 'github\.token' "$f")" -eq 1 ] \
+    && grep -qxF '          GH_TOKEN: ${{ github.token }}' "$f"; } \
+    || echo "[token] GH_TOKEN / github.token is not on exactly one line, the env of one step"
+  # The token step: the one whose env holds GH_TOKEN, from its `- name:` to the next step.
+  n=$(awk '/^      - name:/ { if (hit) exit; buf = "" } { buf = buf $0 "\n" } /GH_TOKEN/ { hit = 1 } END { if (hit) printf "%s", buf }' "$f" \
+      | grep -nE 'python|scripts/' || true)
+  [ -z "$n" ] || echo "[token] the step with the token runs a script: $n"
+  runs=$(awk '
+    r && /^[[:space:]]*$/ { print; next }
+    r { match($0, /^ */); if (RLENGTH > ind) { print; next } r = 0 }
+    /^[[:space:]]*(- )?run:/ { v = $0; sub(/^[[:space:]]*(- )?run:[[:space:]]*/, "", v)
+      if (v ~ /^[|>]/) { match($0, /^ */); ind = RLENGTH; r = 1 } else print v }' "$f")
+  # The run text without its comment lines: every pin below reads code, never a comment.
+  code=$(grep -vE '^[[:space:]]*#' <<< "$runs" || true)
+  [ -n "$code" ] || echo "[run] no run: block found (the checks read nothing)"
+  n=$(grep -nE 'GITHUB_(OUTPUT|ENV|PATH)' "$f" || true)
+  [ -z "$n" ] || echo "[run] a step output or environment-file write: $n"
+  n=$(grep -nE '(^|[^[:alnum:]_-])(checkout|switch|worktree|archive|restore|reset|read-tree|checkout-index|cat-file|eval|source|merge|pull|rebase|cherry-pick|apply|am)([^[:alnum:]_-]|$)|git[[:space:]]+show|(^|[;&|[:space:](])(ba|da|k|z)?sh[[:space:]]+[^[:space:]]|\|[[:space:]]*(ba|da|k|z)?sh([[:space:]]|$)|python3?[[:space:]]+(-[A-Za-z]+[[:space:]]+)*-[A-Za-z]*c|(^|[;&|])[[:space:]]*\.[[:space:]]+[^[:space:]]' <<< "$code" || true)
+  [ -z "$n" ] || echo "[staging] a command that materialises, merges or runs a tree or text (checkout, reset, read-tree, show, cat-file, merge, pull, rebase, cherry-pick, apply, am, eval, source, sh, a pipe into a shell, python -c, ...): $n"
+  n=$(grep -nE '^[[:space:]]*(ref|repository):' "$f" || true)
+  [ -z "$n" ] || echo "[staging] a ref:/repository: key (the checkout must take the default branch, never staging): $n"
+  # shellcheck disable=SC2016  # literal workflow text
+  { grep -qxF '          "${G[@]}" fetch --no-tags --no-recurse-submodules --quiet origin +refs/heads/staging:refs/notice/staging' <<< "$code" \
+    && [ "$(grep -cE '(^|[^[:alnum:]_-])fetch([^[:alnum:]_-]|$)' <<< "$code")" -eq 1 ]; } \
+    || echo "[staging] staging is not fetched by the one exact fetch line (objects into refs/notice/staging, no other refspec)"
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qxF '          python3 -I scripts/lesson_notice.py --repo . --main "$MAIN" --staging "$STAGING" --now "$NOW" --out-dir "$D"' <<< "$code" \
+    || echo "[run] the decision is not the exact python3 -I scripts/lesson_notice.py line on the rev-parsed commits"
+  # The body reaches gh only as a file: the two gh lines that write it, exactly, and no --body.
+  # shellcheck disable=SC2016  # literal workflow text
+  { grep -qxF '                gh issue edit "$FIRST" --repo "$REPO" --body-file "$D/body.md"' <<< "$code" \
+    && grep -qxF '              gh issue create --repo "$REPO" --title "$TITLE" --body-file "$D/body.md"' <<< "$code" \
+    && [ "$(grep -c -- '--body-file' <<< "$code")" -eq 2 ]; } \
+    || echo "[body] the create and the edit are not the two exact --body-file lines"
+  n=$(grep -nE -- '--body([[:space:]=]|$)|-b[[:space:]]' <<< "$code" || true)
+  [ -z "$n" ] || echo "[body] a body given on the command line: $n"
+  # Only the bot's own issues, by exact title, from lists that are JSON arrays.
+  [ "$(grep -cF 'creator=github-actions%5Bbot%5D' <<< "$code")" -eq 2 ] || echo "[filter] the open and closed lists are not both filtered by creator=github-actions[bot]"
+  [ "$(grep -cE '(^|[^[:alnum:]_])FILTER=' "$f")" -eq 1 ] || echo "[filter] FILTER is assigned other than once"
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qxF "          FILTER='[.[][] | select((.html_url | contains(\"/issues/\")) and .title == \$t and .user.login == \"github-actions[bot]\" and .user.type == \"Bot\")]'" <<< "$code" \
+    || echo "[filter] the jq filter (issue, exact title, the bot's login and type) is not the pinned line"
+  # shellcheck disable=SC2016  # literal workflow text
+  [ "$(grep -cF -- '--arg t "$TITLE" "$FILTER"' <<< "$code")" -eq 3 ] || echo "[filter] the filter is not applied to the open list and the closed list"
+  # shellcheck disable=SC2016  # literal workflow text
+  [ "$(grep -cF "jq -e 'type == \"array\"' \"\$D/" <<< "$code")" -eq 2 ] || echo "[filter] the open and closed lists are not each required to be a JSON array"
+  # shellcheck disable=SC2016  # literal workflow text
+  grep -qF "[ -n \"\$CLOSER\" ] && [ \"\$CLOSER\" != \"github-actions[bot]\" ]" <<< "$code" \
+    || echo "[filter] a hand-closed notice is not told from the bot's own close by closed_by"
+  # state.txt re-checked, every value, before use.
+  # shellcheck disable=SC2016  # literal workflow text
+  for v in '[ "$(wc -l < "$D/state.txt")" -eq 7 ]' '[[ "$COUNT" =~ ^[0-9]{1,9}$ ]]' '[[ "$OLDEST" =~ ^[0-9]{1,9}$ ]]' \
+           '[[ "$DUE" =~ ^(true|false)$ ]]' '[[ "$IRREGULAR" =~ ^(true|false)$ ]]' '[[ "$STAGING" =~ ^[0-9a-f]{40}$ ]]' \
+           '[[ "$MAIN" =~ ^[0-9a-f]{40}$ ]]' '[[ "$ACTION" =~ ^(notify|close_released|close_not_due)$ ]]'; do
+    grep -qF -- "$v || { echo \"::error::" <<< "$code" || echo "[state] the check '$v' (failing the step) is missing"
+  done
+  { grep -qE '^concurrency:$' "$f" && grep -qxF '  group: lesson-batch-notice' "$f" && grep -qxF '  cancel-in-progress: false' "$f"; } \
+    || echo "[concurrency] no workflow-level concurrency group lesson-batch-notice with cancel-in-progress: false"
+}
+if [ ! -f "$NB" ]; then
+  bad "the lesson batch notice workflow exists" "missing: $NB"
+else
+  H=$(notice_findings "$NB")
+  report "$H" "lesson-batch-notice.yml: the Fetch, Decide and Notify run blocks match their sha256 pins; schedule + workflow_dispatch only, main's copy only, permissions {} then contents read + issues write, ci.yml's checkout pin, the token in one step that runs no script, staging never materialised, expressions only on known lines, the body as a file, the bot filter and state checks, one run at a time" "lesson-batch-notice.yml"
+  # 12b. Each check fails on a broken copy. break_copy <mode> <anchor line> <text>: the file
+  # with <text> inserted after (mode after) or put in place of (mode replace) the first line
+  # equal to <anchor>; nothing is written when the anchor is missing (the case then fails).
+  NT=$(mktemp -d "${TMPDIR:-/tmp}/notice-test.XXXXXX")
+  break_copy() {
+    awk -v mode="$1" -v anchor="$2" -v text="$3" '
+      !done && $0 == anchor { done = 1; if (mode == "after") print; print text; next } { print }
+      END { if (!done) exit 1 }' "$NB" > "$NT/broken.yml" || : > "$NT/broken.yml"
+  }
+  H=""
+  # bcase <tag> <mode> <anchor> <text>
+  bcase() {
+    local got
+    break_copy "$2" "$3" "$4"
+    if [ ! -s "$NT/broken.yml" ]; then H="${H}$1: the anchor '$3' is not in $NB"$'\n'; return; fi
+    got=$(notice_findings "$NT/broken.yml")
+    grep -qF "[$1]" <<< "$got" || H="${H}$1: no finding for: $2 '$3' -> '$4' (got: $got)"$'\n'
+  }
+  # shellcheck disable=SC2016  # literal workflow text
+  NOTICE_D='          D="$RUNNER_TEMP/notice"'
+  # shellcheck disable=SC2016  # literal workflow text
+  OPEN_LINE='          gh api --paginate --slurp "repos/$REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" > "$D/open.json"'
+  # shellcheck disable=SC2016  # literal workflow text
+  FETCH_LINE='          "${G[@]}" fetch --no-tags --no-recurse-submodules --quiet origin +refs/heads/staging:refs/notice/staging'
+  FILTER_LINE="          FILTER='[.[][] | select((.html_url | contains(\"/issues/\")) and .title == \$t and .user.login == \"github-actions[bot]\" and .user.type == \"Bot\")]'"
+  bcase digest replace "$OPEN_LINE" "$OPEN_LINE || true"
+  bcase digest after "$NOTICE_D" '          true'
+  bcase set replace "          $NB_SET" '          set -u'
+  bcase triggers after 'on:' '  pull_request:'
+  bcase triggers after '  workflow_dispatch:' '  push:'
+  bcase keys after '  workflow_dispatch:' '    inputs:'
+  bcase keys after '    timeout-minutes: 10' '    container: ubuntu:latest'
+  bcase keys after '      - name: Decide' '        continue-on-error: true'
+  bcase guard replace "    if: github.ref == 'refs/heads/main'" '    # no guard'
+  bcase guard replace "    if: github.ref == 'refs/heads/main'" '    if: always()'
+  bcase runner replace '    runs-on: ubuntu-latest' '    runs-on: self-hosted'
+  bcase runner replace '    timeout-minutes: 10' '    # no timeout'
+  bcase permissions replace 'permissions: {}' 'permissions: write-all'
+  bcase permissions after '      issues: write' '      pull-requests: write'
+  bcase permissions replace '      contents: read' '      contents: write'
+  bcase checkout replace "        uses: $NB_CO_PIN" '        uses: actions/checkout@0000000000000000000000000000000000000000 # v7.0.1'
+  bcase checkout replace '          persist-credentials: false' '          persist-credentials: true'
+  bcase checkout replace '          fetch-depth: 0' '          fetch-depth: 1'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase expr after '          REPO: ${{ github.repository }}' "          EV: \${{ github['event'] }}"
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase expr after '          REPO: ${{ github.repository }}' '          EV: ${{ toJSON(github.event) }}'
+  bcase expr after '          persist-credentials: false' '          token: x'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase expr after "$NOTICE_D" '          echo "${{ github.event.inputs.x }}"'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase expr after '          REPO: ${{ github.repository }}' '          SHA: ${{ github.sha }}'
+  bcase token after '      - name: Decide' '        env: { GH_TOKEN: x }'
+  bcase token after "          TITLE='Lesson batch ready for review'" '          python3 scripts/x.py'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase run after "$NOTICE_D" '          echo "x=1" >> "$GITHUB_OUTPUT"'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase run replace '          python3 -I scripts/lesson_notice.py --repo . --main "$MAIN" --staging "$STAGING" --now "$NOW" --out-dir "$D"' \
+    '          # python3 -I scripts/lesson_notice.py --repo . --main "$MAIN" --staging "$STAGING" --now "$NOW" --out-dir "$D"'
+  bcase staging after '          persist-credentials: false' '          ref: staging'
+  # shellcheck disable=SC2016  # literal workflow text
+  for w in 'git checkout refs/notice/staging' 'git switch --detach refs/notice/staging' 'git reset --hard refs/notice/staging' \
+           'git read-tree refs/notice/staging' 'git checkout-index -a' 'git show refs/notice/staging:x > y' 'git cat-file -p x' \
+           'git worktree add w refs/notice/staging' 'git archive refs/notice/staging' 'git restore --source x .' \
+           'git merge refs/notice/staging' 'git pull origin staging' 'git rebase refs/notice/staging' \
+           'git cherry-pick refs/notice/staging' 'git diff x y | git apply' 'git format-patch -1 x --stdout | git am' \
+           'eval "$X"' 'source x.sh' 'bash x.sh' 'sh x.sh' '. ./x.sh' 'true; . x.sh' 'bash -c "$X"' 'sh -ec "$X"' \
+           'curl -s x | bash' 'cat x | sh' 'python3 -c "print(1)"' 'python -I -c "print(1)"'; do
+    bcase staging after "$NOTICE_D" "          $w"
+  done
+  bcase staging replace "$FETCH_LINE" "          # ${FETCH_LINE#          }"
+  bcase staging replace "$FETCH_LINE" "$FETCH_LINE +refs/heads/main:refs/notice/x"
+  bcase staging after "$FETCH_LINE" '          git fetch origin refs/pull/1/head'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase body replace '                gh issue edit "$FIRST" --repo "$REPO" --body-file "$D/body.md"' \
+    '                gh issue edit "$FIRST" --repo "$REPO" --body "$(cat "$D/body.md")" # --body-file "$D/body.md"'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase body replace '              gh issue create --repo "$REPO" --title "$TITLE" --body-file "$D/body.md"' \
+    '              gh issue create --repo "$REPO" --title "$TITLE" -b "$(cat "$D/body.md")"'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase filter replace "$OPEN_LINE" '          gh api --paginate --slurp "repos/$REPO/issues?state=open&per_page=100" > "$D/open.json"'
+  bcase filter replace "$FILTER_LINE" "          FILTER='[.[][] | select(.title == \$t)]'"
+  bcase filter replace "$FILTER_LINE" "          FILTER='[.[][] | select((.html_url | contains(\"/issues/\")) and .title == \$t and .user.login == \"github-actions[bot]\")]'"
+  bcase filter after "$FILTER_LINE" "          FILTER='[.[][]]'"
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase filter replace '          jq -e '\''type == "array"'\'' "$D/open.json" > /dev/null || { echo "::error::The open-issue list is not a JSON array."; exit 1; }' '          :'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase filter replace '                if [ -n "$CLOSER" ] && [ "$CLOSER" != "github-actions[bot]" ]; then' '                if true; then'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase state replace '          [[ "$ACTION" =~ ^(notify|close_released|close_not_due)$ ]] || { echo "::error::action is not a known action."; exit 1; }' '          :'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase state replace '          [ "$(wc -l < "$D/state.txt")" -eq 7 ] || { echo "::error::state.txt is not seven lines."; exit 1; }' '          :'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase state replace '          [[ "$IRREGULAR" =~ ^(true|false)$ ]] || { echo "::error::irregular is not true or false."; exit 1; }' '          :'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase state replace '          [[ "$COUNT" =~ ^[0-9]{1,9}$ ]] || { echo "::error::count is not a number."; exit 1; }' '          [[ "$COUNT" =~ ^[0-9]{1,9}$ ]] || true'
+  bcase concurrency replace '  cancel-in-progress: false' '  cancel-in-progress: true'
+  # shellcheck disable=SC2016  # literal workflow text
+  bcase concurrency replace '  group: lesson-batch-notice' '  group: ${{ github.run_id }}'
+  rm -rf "$NT"
+  report "$H" "lesson-batch-notice.yml: every section-12 check fails on a broken copy (digests, set line, triggers, keys, guard, runner, permissions, checkout, expressions, token, run text, staging, body, filter, state, concurrency)" "lesson-batch-notice.yml: a section-12 check passed a broken copy"
+fi
+
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
