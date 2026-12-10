@@ -168,7 +168,9 @@ following release.
   which reads `staging` and the open PRs. It reads `plan_sync/LESSONS.md` only (the file
   `/dev-brain:promote-lesson` reads), and only when it is a regular file of at most 1 MiB, not
   a symlink and not under a symlinked `plan_sync/`; anything else is skipped before python
-  runs. The count comes from the sweep's own logic, through the
+  runs. The "is this dev-brain itself" check reads the app's `.claude-plugin/plugin.json` only
+  as a regular file of at most 64 KiB, not a symlink; anything else there keeps the hook
+  silent. The count comes from the sweep's own logic, through the
   new `lessons_check.py sweep --count` (one integer on stdout, nothing else; no report, no
   per-line marks). Only that integer, and the plugin version when it is `x.y.z`, reach the
   output: no lesson text. The hook says nothing at 0, without a lessons file, and in dev-brain

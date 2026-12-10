@@ -277,7 +277,8 @@ for p in data:
 json.dump(keep, open(sys.argv[2], "w", encoding="utf-8"))
 PY
 
-python3 -I "$PLUGIN/scripts/lessons_check.py" sweep --project-lessons "${FILES[@]}" --lessons "$T/LESSONS.md" \
+# -B: no scripts/__pycache__/ written into the given clone (it imports lesson_gate.py).
+python3 -I -B "$PLUGIN/scripts/lessons_check.py" sweep --project-lessons "${FILES[@]}" --lessons "$T/LESSONS.md" \
   --open-prs-json "$T/prs.json" --json "$T/out.json" > "$T/report.md" 2> "$T/sweep.err"
 RC=$?
 # The verdict comes from the JSON, never from the exit code alone: a crash also exits 1.

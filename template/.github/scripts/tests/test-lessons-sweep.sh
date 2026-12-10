@@ -42,6 +42,9 @@ g() { git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.email=t@ex
 P="$TMP/plugin"
 mkdir -p "$P/scripts" "$P/skills/lessons"
 cp "$SRC/scripts/lessons_check.py" "$P/scripts/"
+# lesson_gate.py too, when the plugin has it: the sweep imports it for a missed line (its
+# advisory gate marks), which is what would write scripts/__pycache__/ into the clone.
+[ -f "$SRC/scripts/lesson_gate.py" ] && cp "$SRC/scripts/lesson_gate.py" "$P/scripts/"
 cat > "$P/skills/lessons/LESSONS.md" <<'EOF'
 ## 1. Process
 
@@ -77,8 +80,13 @@ REMOTE_HOSTILE="$TMP/remote-hostile"
 g init -q --bare "$REMOTE_HOSTILE" && g -C "$WORK" push -q "$REMOTE_HOSTILE" HEAD:refs/heads/staging
 NOREF="$TMP/plugin-noref"
 cp -R "$P" "$NOREF" && g -C "$NOREF" update-ref -d refs/remotes/upstream/main && g -C "$NOREF" update-ref -d refs/remotes/upstream/staging
-# refs_of <clone>: every ref and the shallow file, to prove a run wrote nothing into the clone.
-refs_of() { g -C "$1" for-each-ref --format='%(refname) %(objectname)'; [ -e "$1/.git/shallow" ] && echo shallow; return 0; }
+# refs_of <clone>: every ref, the shallow file and every file outside .git, to prove a run wrote
+# nothing into the clone (no ref, no shallow boundary, no scripts/__pycache__/).
+refs_of() {
+  g -C "$1" for-each-ref --format='%(refname) %(objectname)'; [ -e "$1/.git/shallow" ] && echo shallow
+  find "$1" -path "$1/.git" -prune -o -print | LC_ALL=C sort
+  return 0
+}
 P_REFS=$(refs_of "$P")
 CRASH="$TMP/plugin-crash"
 cp -R "$P" "$CRASH"
@@ -280,6 +288,14 @@ run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$HOSTILE_HDR"
 check "the same header in the app's own lessons file: could not run, the configured file and line only" \
   '[ "$RC" -eq 0 ] && grep -qF "did not produce a result (rc=2; $HOSTILE_HDR, line 1)" <<< "$SUM" && no_issue_write' "$OUT $SUM"
 check "... and no header cell reaches the log, the summary or the issue comment" 'no_hostile_cell' "$OUT $SUM $(cat "$ST/last-body.md")"
+# A configured path that is itself hostile (a workflow command and a mention in the name), whose
+# file fails to parse: the path is named only as "a file of LESSONS_FILES".
+EVILPATH="$TMP/evil::error::pwned@everyone.md"
+cp "$HOSTILE_HDR" "$EVILPATH"
+run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$EVILPATH"
+check "a configured path carrying ::error:: and @everyone, with a parse failure: named 'a file of LESSONS_FILES', line 1" \
+  '[ "$RC" -eq 0 ] && grep -qF "did not produce a result (rc=2; a file of LESSONS_FILES, line 1)" <<< "$SUM" && grep -q "^gh issue comment 5" <<< "$LOG"' "$OUT $SUM"
+check "... and nothing of the path reaches the log, the summary or the issue comment" 'no_hostile_cell' "$OUT $SUM $(cat "$ST/last-body.md")"
 
 echo "## which dev-brain branch: staging (where lessons land first), main only as a stated fallback"
 printf '%s' "$NONE" > "$ST/issues.json"
@@ -313,12 +329,24 @@ chmod +x "$TMP/gitbin/git"
 printf '%s' "$NONE" > "$ST/issues.json"
 rm -f "$TMP/flaky"
 run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED" PATH="$TMP/gitbin:$BIN:$PATH" REAL_GIT="$REAL_GIT" GIT_FLAKY="$TMP/flaky"
+# init.templateDir with a reference-transaction hook (git runs it when a fetch updates a ref):
+# the throwaway repository is made with --template=, so no template hook runs.
+mkdir -p "$TMP/tmpl/hooks"
+printf '#!/bin/sh\ntouch "%s"\n' "$TMP/canary-template" > "$TMP/tmpl/hooks/reference-transaction"
+chmod +x "$TMP/tmpl/hooks/reference-transaction"
+printf '%s' "$NONE" > "$ST/issues.json"
+run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED" GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_1=init.templateDir GIT_CONFIG_VALUE_1="$TMP/tmpl"
+check "an init.templateDir with hooks: the throwaway repository takes no template, so no hook runs (staging still compared)" \
+  '[ ! -e "$TMP/canary-template" ] && [ "$RC" -eq 0 ] && no_issue_write' "$OUT"
 check "the staging fetch fails once, then works: the retry is used (staging compared, no fallback)" \
   '[ -e "$TMP/flaky" ] && [ "$RC" -eq 0 ] && no_issue_write && ! grep -qF "$FALLBACK_LINE" <<< "$SUM" && ! grep -q "::warning::" <<< "$OUT"' "$OUT $SUM"
 printf '%s' "$MINE" > "$ST/issues.json"
 REMOTE=$REMOTE_NONE run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$CLEAN"
 check "fallback with nothing missed: never 'clean' (the issue is neither closed nor edited), and the warning says why" \
   '[ "$RC" -eq 0 ] && no_issue_write && grep -q "^::warning::lessons sweep found nothing missed, but .*main, not staging" <<< "$OUT"' "$OUT $LOG"
+REMOTE=$REMOTE_NONE run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$CLEAN plan_sync/NOPE.md"
+check "fallback with an already incomplete clean result: the warning names both reasons (a missing file; main, not staging)" \
+  '[ "$RC" -eq 0 ] && no_issue_write && grep -q "^::warning::lessons sweep found nothing missed, but plan_sync/NOPE.md is missing; the comparison was with dev-brain.s main, not staging" <<< "$OUT"' "$OUT"
 printf '%s' "$NONE" > "$ST/issues.json"
 REMOTE=$REMOTE_NOFILE run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED"
 check "staging fetched but without skills/lessons/LESSONS.md: could not run, with that reason (no fallback)" \
@@ -485,8 +513,12 @@ else
   check "no event text is expanded in the workflow (\${{ github.event... }}, head_ref)" '! grep -qE "\\$\\{\\{[^}]*(github\\.event|head_ref|inputs\\.)" <<< "$W"'
   check "the plugin comes from plan-lint-ci.sh fetch, and the sweep runs this script" 'grep -qF "bash .github/scripts/plan-lint-ci.sh fetch" <<< "$W" && grep -qF "bash .github/scripts/lessons-sweep.sh" <<< "$W"'
   check "the checkout does not keep the token" 'grep -qE "persist-credentials: false" <<< "$W"'
+  # sets_branch <yaml text>: 0 when the text sets DEV_BRAIN_BRANCH as a YAML key, bare or quoted.
+  sets_branch() { grep -qE "^[[:space:]]*(-[[:space:]]+)?[\"']?DEV_BRAIN_BRANCH[\"']?[[:space:]]*:" <<< "$1"; }
   check "DEV_BRAIN_BRANCH is never set in the workflow (the fetch step's provenance check reads it and must stay on main; the sweep defaults to staging)" \
-    '! grep -qE "^[[:space:]]*DEV_BRAIN_BRANCH[[:space:]]*:" <<< "$W"'
+    '! sets_branch "$W"'
+  check "... the pin catches the key bare, double-quoted and single-quoted" \
+    'sets_branch "          DEV_BRAIN_BRANCH: main" && sets_branch "          \"DEV_BRAIN_BRANCH\": main" && sets_branch "          '"'"'DEV_BRAIN_BRANCH'"'"': main" && ! sets_branch "          # set DEV_BRAIN_BRANCH: never"'
   check "the script compares with staging by default" 'grep -qxF "BRANCH=\${DEV_BRAIN_BRANCH:-staging}" "$SCRIPT"'
 fi
 

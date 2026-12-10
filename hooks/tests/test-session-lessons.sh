@@ -32,13 +32,27 @@ lessons_repo() {
   g -C "$d" add -A && g -C "$d" commit -q -m lessons
   printf '%s' "$d"
 }
-# ss <repo> [VAR=value ...]: run the hook there; sets OUT, ERR, RC and SECS.
-ss() {
-  local d=$1 t0; shift
+# Every hook run is under a watchdog: a hook that does not return within HOOK_CEIL seconds
+# is killed with its whole process tree and the case fails (RC 124), so broken code fails
+# in seconds instead of hanging the suite.
+HOOK_CEIL=15
+killtree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do killtree "$c"; done; kill -9 "$1" 2>/dev/null; return 0; }
+# run_bounded <repo> <hook> [VAR=value ...]: sets OUT, ERR, RC and SECS.
+run_bounded() {
+  local d=$1 hook=$2 t0 pid i=0; shift 2
   t0=$(date +%s)
-  OUT=$(cd "$d" && printf '{"session_id":"sl","cwd":"%s"}' "$d" | env "$@" bash "$HOOKS/on-session-start.sh" 2>"$TMPROOT/ss.err"); RC=$?
-  ERR=$(cat "$TMPROOT/ss.err"); SECS=$(( $(date +%s) - t0 ))
+  ( cd "$d" && printf '{"session_id":"sl","cwd":"%s"}' "$d" | env "$@" bash "$hook" ) > "$TMPROOT/ss.out" 2> "$TMPROOT/ss.err" &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$i" -ge $((HOOK_CEIL * 10)) ]; then killtree "$pid"; break; fi
+    sleep 0.1; i=$((i + 1))
+  done
+  wait "$pid" 2>/dev/null; RC=$?
+  [ "$i" -ge $((HOOK_CEIL * 10)) ] && RC=124
+  OUT=$(cat "$TMPROOT/ss.out"); ERR=$(cat "$TMPROOT/ss.err"); SECS=$(( $(date +%s) - t0 ))
 }
+# ss <repo> [VAR=value ...]: run the hook there (bounded); sets OUT, ERR, RC and SECS.
+ss() { local d=$1; shift; run_bounded "$d" "$HOOKS/on-session-start.sh" "$@"; }
 line_for() { # <n> [release]: the exact line the hook prints for n lessons (default: this plugin's version)
   local rel=" ${2-$PV}"
   [ -n "${2-$PV}" ] || rel=''
@@ -103,6 +117,29 @@ cp "$PLUGIN/skills/lessons/LESSONS.md" "$D/skills/lessons/LESSONS.md"
 g -C "$D" add -A && g -C "$D" commit -q -m plugin
 ss "$D"
 check "dev-brain itself (its own plugin.json): no line, even with new lessons in plan_sync/" '[ "$RC" -eq 0 ] && [ "$(mentions)" -eq 0 ]' "$OUT"
+# The app's .claude-plugin/plugin.json is read only as a small regular file; anything else
+# there is "cannot tell" (silent). Left untracked: git status lists it without reading it.
+PJ=$(lessons_repo "$KNOWN" "$NEW1" "$NEW2")
+mkdir -p "$PJ/.claude-plugin"
+printf '{\n  "name": "some-app-plugin",\n  "version": "1.0.0"\n}\n' > "$PJ/.claude-plugin/plugin.json"
+ss "$PJ"
+check "an app plugin.json that is not dev-brain's: the line is printed" 'printf "%s\n" "$OUT" | grep -qxF "$(line_for 2)"' "$(printf '%s' "$OUT" | grep 'not in')"
+# 300 MB sparse: far past the 64 KiB cap, and past any time ceiling for a grep without it.
+# These cases run with a 5 s watchdog, so a missing guard fails in seconds, never hangs.
+SPARSE="$TMPROOT/sparse-300m.json"
+dd if=/dev/null of="$SPARSE" bs=1 count=0 seek=314572800 2>/dev/null
+HOOK_CEIL=5
+rm -f "$PJ/.claude-plugin/plugin.json"; dd if=/dev/null of="$PJ/.claude-plugin/plugin.json" bs=1 count=0 seek=314572800 2>/dev/null
+ss "$PJ"
+check "a 300 MB (sparse) plugin.json: never read, silent, within 3 s" '[ "$RC" -eq 0 ] && [ "$(mentions)" -eq 0 ] && [ "$SECS" -le 3 ]' "rc=$RC secs=$SECS $(printf '%s' "$OUT" | grep 'not in')"
+rm -f "$PJ/.claude-plugin/plugin.json"; ln -s "$SPARSE" "$PJ/.claude-plugin/plugin.json"
+ss "$PJ"
+check "a plugin.json symlinked to a 300 MB file: not followed, silent, within 3 s" '[ "$RC" -eq 0 ] && [ "$(mentions)" -eq 0 ] && [ "$SECS" -le 3 ]' "rc=$RC secs=$SECS $(printf '%s' "$OUT" | grep 'not in')"
+rm -rf "$PJ/.claude-plugin"; mkdir -p "$TMPROOT/pjdir"; ln -s "$SPARSE" "$TMPROOT/pjdir/plugin.json"; ln -s "$TMPROOT/pjdir" "$PJ/.claude-plugin"
+ss "$PJ"
+check "a symlinked .claude-plugin/ directory: not followed, silent, within 3 s" '[ "$RC" -eq 0 ] && [ "$(mentions)" -eq 0 ] && [ "$SECS" -le 3 ]' "rc=$RC secs=$SECS"
+rm -f "$PJ/.claude-plugin"
+HOOK_CEIL=15
 
 echo "## hostile lesson text changes nothing but the integer"
 ESC=$(printf '\033')
@@ -154,11 +191,7 @@ cp -R "$PLUGIN/hooks" "$PLUGIN/.claude-plugin" "$CP/"
 cp "$PLUGIN/scripts/lessons_check.py" "$CP/scripts/"
 cp "$PLUGIN/skills/lessons/LESSONS.md" "$CP/skills/lessons/"
 CPHOOK="$CP/hooks/on-session-start.sh"
-ssc() { # like ss, with the copy as the loaded plugin
-  local d=$1; shift
-  OUT=$(cd "$d" && printf '{"session_id":"sl","cwd":"%s"}' "$d" | env CLAUDE_PLUGIN_ROOT="$CP" "$@" bash "$CPHOOK" 2>"$TMPROOT/ss.err"); RC=$?
-  ERR=$(cat "$TMPROOT/ss.err")
-}
+ssc() { local d=$1; shift; run_bounded "$d" "$CPHOOK" CLAUDE_PLUGIN_ROOT="$CP" "$@"; }   # like ss, with the copy as the loaded plugin
 ssc "$R" PATH="$TMPROOT/nopy"; CBASE=$OUT; CBASE_ERR=$ERR
 ssc "$R"
 check "the copy counts like the plugin (the fixture works)" 'printf "%s\n" "$OUT" | grep -qxF "$(line_for 2)"' "$OUT"

@@ -123,22 +123,31 @@ fi
 # `/dev-brain:promote-lesson --sweep`, which reads staging and the open PRs.
 # One file, the one promote-lesson reads: plan_sync/LESSONS.md, only when it is
 # a regular file (not a symlink, nor under a symlinked plan_sync/) of at most
-# LESSON_COUNT_MAX_KIB; anything else is skipped before python runs. Every
-# step on the app's files is inside that size bound and the time bound below.
+# LESSON_COUNT_MAX_KIB; anything else is skipped before python runs. The only
+# other app file read is .claude-plugin/plugin.json (is this dev-brain itself?),
+# under the same kind of guard and LESSON_COUNT_PLUGIN_JSON_KIB. Every read of an
+# app file is size-bounded (stat first), and python is also time-bounded.
 # Prints a bare integer or nothing. Lesson files are untrusted text: only a
 # validated integer leaves here. Any failure (no python, a crash, a missing
 # plugin file, more than LESSON_COUNT_SECONDS) prints nothing, so the rest of
 # the context is unchanged. Silent in dev-brain itself.
 LESSON_COUNT_SECONDS=5
 LESSON_COUNT_MAX_KIB=1024
+LESSON_COUNT_PLUGIN_JSON_KIB=64
 lesson_count() {
   local top=$1 lessons="$GUARD_PLUGIN_ROOT/skills/lessons/LESSONS.md" f out pid i rc
   command -v python3 >/dev/null 2>&1 || return 0
   [ -f "$GUARD_PLUGIN_ROOT/scripts/lessons_check.py" ] && [ -f "$lessons" ] || return 0
   [ "$top" = "$GUARD_PLUGIN_ROOT" ] && return 0
-  if [ -f "$top/.claude-plugin/plugin.json" ] \
-     && grep -qE '^[[:space:]]*"name"[[:space:]]*:[[:space:]]*"dev-brain"' "$top/.claude-plugin/plugin.json" 2>/dev/null; then
-    return 0
+  # dev-brain itself: its .claude-plugin/plugin.json names it. That file is the app's too, so it
+  # is read only as a regular file (not a symlink, not under a symlinked .claude-plugin/) of at
+  # most LESSON_COUNT_PLUGIN_JSON_KIB; anything else there means "cannot tell": stay silent.
+  local pj="$top/.claude-plugin/plugin.json"
+  if [ -L "$top/.claude-plugin" ] || [ -L "$pj" ] || [ -e "$pj" ]; then
+    [ ! -L "$top/.claude-plugin" ] || return 0
+    [ -n "$(find "$pj" -prune -type f 2>/dev/null)" ] || return 0
+    [ -z "$(find "$pj" -prune -size +"${LESSON_COUNT_PLUGIN_JSON_KIB}"k 2>/dev/null)" ] || return 0
+    grep -qE '^[[:space:]]*"name"[[:space:]]*:[[:space:]]*"dev-brain"' "$pj" 2>/dev/null && return 0
   fi
   f="$top/plan_sync/LESSONS.md"
   [ ! -L "$top/plan_sync" ] || return 0
