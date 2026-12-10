@@ -3,4 +3,4 @@
 # (pip install -r). Exact pins only. Owned by dev-brain: this file arrives by
 # sync-brain and dev-brain's own Dependabot keeps it fresh, so a consumer never
 # bumps it by hand; it bumps the dev-brain pin and re-syncs.
-semgrep==1.186.0
+semgrep==1.188.0
