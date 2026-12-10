@@ -275,9 +275,10 @@ a release.
 - The bump: from a dev-brain clone checked out at `v0.1.10`, run
   `bash <clone>/scripts/update-plugin.sh --prepare` in this checkout. The sync rewrites the
   weekly lessons sweep (`lessons-sweep.sh`, its self-test and `lessons-sweep.yml`, your keep
-  blocks kept); nothing to hand-edit. Never set `DEV_BRAIN_BRANCH` in `lessons-sweep.yml`: the
-  fetch step's provenance check reads that name and must stay on `main` (the synced self-test
-  fails on it).
+  blocks kept); nothing to hand-edit. Never set `DEV_BRAIN_BRANCH` in `lessons-sweep.yml`: it
+  is the fetch step's branch for the pin's provenance check, which must stay on `main` (the
+  synced self-test fails on it); the sweep reads its own name, `LESSONS_SWEEP_BRANCH`, for the
+  self-test only.
 - If `.claude/guard.conf` sets `GUARD_PROJECT_NICKNAME`, it must not name the repository
   (equal to or containing its name, or `owner/name`): `/dev-brain:promote-lesson` now stops on
   it, and CI does not check it.

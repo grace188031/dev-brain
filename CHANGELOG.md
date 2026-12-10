@@ -192,9 +192,11 @@ In the apps (the plugin and the synced files a pin bump brings):
   the line. Self-test: `hooks/tests/test-session-lessons.sh`. The sweep's duplicate check now
   reads each dev-brain row's words once per run instead of once per project line (a 183-line
   file: about 1 s to 0.2 s).
-- **The weekly Lessons Sweep compares with dev-brain's `staging`.** `lessons-sweep.sh`'s
-  `DEV_BRAIN_BRANCH` default is now `staging` (was `main`; the variable is for the self-test
-  only, see the upgrade note). The fetch step still fetches `main` for the pin's provenance
+- **The weekly Lessons Sweep compares with dev-brain's `staging`.** `lessons-sweep.sh`
+  compares with `staging` (was `main`). The branch is `LESSONS_SWEEP_BRANCH`, a name of its own
+  for the self-test only; the script no longer reads `DEV_BRAIN_BRANCH`, which is
+  `plan-lint-ci.sh`'s branch for the pin's provenance check, so neither setting can move the
+  other. The fetch step still fetches `main` for the pin's provenance
   check; the script fetches `staging` afresh on every run into a throwaway repository of its
   own (no token, two tries) and never writes into the fetched plugin clone. When `staging`
   cannot be fetched, the sweep compares with `main` and says so in a `::warning::`, at the top
@@ -226,10 +228,59 @@ Docs:
   beside one new row, is irregular, and one that a synced `staging` after `main` gained a blank
   line and a paragraph is not.
 
+- **The batch review of this release** (`/code-review high`, a security review and a verifier
+  over everything since the v0.1.7 record), fixed here:
+  - **The user's yes binds every cell of a lesson row.** `same-text` compared only the lesson
+    cell, so a row could leave with an origin or a "what prevents it now" cell other than the
+    one the confirmation showed. `added-lines --write-rows` now writes every cell of each staged
+    row (`row-<id>.txt`, `row-<id>.origin.txt`, `row-<id>.prevents.txt`, all in the manifest),
+    refuses a row without exactly the 4 cells `append` writes, and `same-text --row LESSON
+    ORIGIN PREVENTS ROW` compares all three with the files shown (`--pair` is gone).
+    `/dev-brain:promote-lesson` step 9 and its pins follow.
+  - **The final scan reads the commit message and the PR title as the Lesson gate does.** It
+    refused the `Co-Authored-By: <name> <noreply@anthropic.com>` trailer the gate allows, which
+    stopped the whole run at step 9. A `--gate-message` or `--gate-title` file is now shape- and
+    gitleaks-scanned on the gate's own `scanned_text`; a test feeds the same messages to both and
+    gets the same verdict. The gate does not read the PR body, so the body stays scanned as
+    before and the command now says it is exactly the template, with no attribution line or link.
+  - **`lesson-text` stops a bullet at an indented code fence**, as the sweep, `added-lines` and
+    the session count read it (it joined the fenced lines into the lesson).
+  - **The sweep and the session count read each line twice, as `dedupe` does** (the Lesson
+    gate's rule R8 reading, text in parentheses included), so a line whose provenance note holds
+    a released lesson is no longer offered and then dropped at step 5. Without `lesson_gate.py`
+    beside the script it reads once.
+  - `added-lines --write-rows` without `--file` is an error (it skipped the gate's row rules).
+    The sweep issue's text and `/dev-brain:save` Step 11a say the lesson PR merges into `staging`
+    once the Lesson gate passes, if auto-merge is on (not "the dev-brain owner's"). A repository
+    named like a hostname (`app.io`) needs `GUARD_PROJECT_NICKNAME`: the scan refuses its
+    `owner/name` origin as a hostname (said in `guard.conf.example` and the command).
 - **Two stale comments.** `ci.yml`'s header no longer says zizmor is not yet a required
   check (it is one on `main`, with the other five jobs). The template's `lessons-sweep.yml`
   header says `/dev-brain:save` Step 11a misses lessons when a PR adds more than ten lines (the
   limit is 10 since this release, was 3). Comments only.
+
+Known limits, planned for v0.1.11 (found by this release's batch review or earlier, recorded
+not fixed):
+
+- The plugin helpers' output paths (`lesson-text --out`, `manifest --write`, `sweep --json`)
+  can name any path, and the Bash guard passes them.
+- The lesson commit's author name and email are not shown in the publish confirmation or
+  scanned (the gate does not judge them either).
+- `dedupe` prints the nearest `staging` rows' text, which no maintainer has reviewed yet, into
+  the agent session.
+- `ci.yml`'s comment on the lesson batch label step says it "runs no code of the PR's tree",
+  which claims more than the step guarantees.
+- `classify` tests only the top-ranked row for "duplicate" (reported, not reproduced).
+- The shell and Python readers of `LOCKED_RE` differ on an empty first assignment.
+- `test-literals.sh` section 13 does not read `template/` or `README.md`.
+- The Bash guard: the edit-mode fallback, case-insensitive markers, gaps in push refspec
+  parsing, and subdirectories of approval directories.
+- A test-only PR item (review classes) left open.
+- `manifest --staged` compares names only, not contents (the `--same-dir` check before it
+  compares the bytes).
+- A hostile `python3` can leave a child process after the session-start count is killed.
+- CRLF line endings in the session-start path are not handled.
+- Dependabot PR #50 (template workflow actions) is not in this release.
 
 Upgrading from v0.1.9, in the pin-bump PR:
 
@@ -241,9 +292,11 @@ Upgrading from v0.1.9, in the pin-bump PR:
    keep blocks. No other synced file changes in this release, so the drift that
    `sync-brain --check` reports before the sync is these three files. The new sweep script
    compares with dev-brain's `staging` by itself (its default); nothing to hand-edit.
-2. Do not set `DEV_BRAIN_BRANCH` anywhere in `lessons-sweep.yml`, a keep block included:
-   `plan-lint-ci.sh fetch` reads the same name for its provenance check, which must stay on
-   `main`. The synced self-test fails when the workflow sets it. `--prepare` does not run that
+2. Do not set `DEV_BRAIN_BRANCH` anywhere in `lessons-sweep.yml`, a keep block included: it
+   is `plan-lint-ci.sh fetch`'s branch for the pin's provenance check, which must stay on
+   `main`. The sweep itself no longer reads that name (its own, `LESSONS_SWEEP_BRANCH`, is for
+   the self-test only; leave it unset too). The synced self-test fails when the workflow sets
+   `DEV_BRAIN_BRANCH`. `--prepare` does not run that
    self-test (CI's Guard self-tests job does, on the bump PR); to run it before you push:
    `DEV_BRAIN_ROOT=<plugin root> bash .github/scripts/tests/test-lessons-sweep.sh`.
 3. If `.claude/guard.conf` sets `GUARD_PROJECT_NICKNAME`, check that it does not name the
