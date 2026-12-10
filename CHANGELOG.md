@@ -157,6 +157,31 @@ following release.
   clone gets no auto-merge exception. `test-literals.sh` section 13 pins the staging target,
   the order commit, local gate, push, PR, the manifest check before each publishing call,
   and that no fenced command anywhere enables auto-merge.
+- **A session-start line for lessons not in dev-brain.** In a consumer app, the SessionStart
+  hook prints one line when the app's lessons files hold lessons that the loaded plugin's
+  `skills/lessons/LESSONS.md` does not, for example `3 lessons here are not in dev-brain
+  0.1.10: /dev-brain:promote-lesson --all lists the unsent ones.` (`1 lesson here is ...` for
+  one). It is offline: it cannot see `staging` or open lesson PRs, so a lesson already sent but
+  not yet released still counts, and the line says only that the lesson is not in that version.
+  The files are `LESSONS_FILES` of the app's `.github/workflows/lessons-sweep.yml`, else
+  `plan_sync/LESSONS.md`; a path that is absolute, leaves the repository or has a character
+  outside `[A-Za-z0-9._/-]` is skipped. The count comes from the sweep's own logic, through the
+  new `lessons_check.py sweep --count` (one integer on stdout, nothing else; no report, no
+  per-line marks). Only that integer, and the plugin version when it is `x.y.z`, reach the
+  output: no lesson text. The hook says nothing at 0, without a lessons file, and in dev-brain
+  itself, and when anything fails (no `python3`, a crash, odd output, a missing plugin file, or
+  more than 5 seconds, after which the count is killed) its output is exactly what it is without
+  the line. Self-test: `hooks/tests/test-session-lessons.sh`. The sweep's duplicate check now
+  reads each dev-brain row's words once per run instead of once per project line (a 183-line
+  file: about 1 s to 0.2 s).
+- **The weekly Lessons Sweep compares with dev-brain's `staging`.** `lessons-sweep.sh`'s
+  `DEV_BRAIN_BRANCH` default is now `staging` (was `main`). The fetch step still fetches `main`
+  for the pin's provenance check; the script fetches `staging` into the same clone (no token,
+  two tries). When `staging` cannot be fetched, the sweep compares with `main` and says so in a
+  `::warning::`, at the top of the run summary and in the issue: a lesson already on `staging`
+  may then be listed as missed, so nothing is hidden. With neither branch it could not run, as
+  before. A `DEV_BRAIN_BRANCH` that is not a branch name is "could not run". A run that finds
+  missed lessons now prints one `::warning::` with the count (no lesson text) and stays green.
 
 Upgrading from v0.1.9 (fragment, for the release notes):
 
@@ -169,9 +194,20 @@ Upgrading from v0.1.9 (fragment, for the release notes):
   another one in `.claude/guard.conf` (a normal PR) before sending lessons.
 - Apps still on an older pin keep opening lesson PRs into `main`; those get the maintainer's
   normal review.
-- Until the template's weekly `Lessons Sweep` is updated (a later release), it still reads
-  dev-brain's `main` and lists lessons already on `staging` as missing; `/dev-brain:promote-lesson
+- After the pin bump, `sync-brain` rewrites `.github/scripts/lessons-sweep.sh`, its self-test
+  `.github/scripts/tests/test-lessons-sweep.sh` and `.github/workflows/lessons-sweep.yml` (the
+  `sweep-schedule` and `sweep-files` keep blocks are kept). Nothing to hand-edit: the new
+  default comes from the script. If your copy of the workflow sets `DEV_BRAIN_BRANCH`
+  anywhere, remove it, or set it on the Sweep step only (`plan-lint-ci.sh fetch` reads the same
+  name for its provenance check, which must stay on `main`). Until the sync, the old sweep
+  reads `main` and lists lessons already on `staging` as missing; `/dev-brain:promote-lesson
   --sweep` and `--all` read `staging` and are right.
+- The session-start line needs nothing in the app; it appears once the new plugin version is
+  installed (`claude plugin update dev-brain@dev-brain --scope project`, then a restart). It
+  counts against the installed version's lessons, so it also counts lessons already sent to
+  `staging` and not yet released; `--all` lists only those not yet sent. `--all` reads
+  `plan_sync/LESSONS.md` only: an app whose `LESSONS_FILES` names other files sees them
+  counted, but `--all` does not list them.
 
 ## v0.1.9
 

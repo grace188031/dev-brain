@@ -2,9 +2,11 @@
 # lessons-sweep.sh: the weekly Lessons Sweep (.github/workflows/lessons-sweep.yml).
 # Lists this repository's template-grade lessons (LESSONS_FILES, by default
 # plan_sync/LESSONS.md) that are neither in dev-brain's skills/lessons/LESSONS.md
-# on its CURRENT main nor in an open dev-brain lesson PR (a same-repository
-# lesson/... branch: a fork PR never counts), writes the report to the job
-# summary, and keeps ONE issue in this repository up to date:
+# on its CURRENT staging (where lesson PRs land before a release takes them to
+# main) nor in an open dev-brain lesson PR (a same-repository lesson/... branch:
+# a fork PR never counts), writes the report to the job summary, warns with the
+# count (`::warning::`, never lesson text; the run stays green) when lessons are
+# missed, and keeps ONE issue in this repository up to date:
 #   - lessons missed: the open issue opened by GitHub Actions (author
 #     app/github-actions), with the dev-brain-lessons label, the exact title
 #     "Lessons not yet in dev-brain" and the marker comment below, gets the new
@@ -18,9 +20,13 @@
 # Inputs, with no credential beyond this repository's own GITHUB_TOKEN:
 #   - DEV_BRAIN_ROOT: the pinned plugin, fetched by `plan-lint-ci.sh fetch` in an
 #     earlier step of the same job. That fetch also fetched dev-brain's main to
-#     check the pin's provenance (refs/remotes/upstream/<branch>), so dev-brain's
-#     current LESSONS.md is read from there with no further network call. The
-#     file is data only: lessons_check.py (from the PINNED commit) reads it;
+#     check the pin's provenance (refs/remotes/upstream/main). This script fetches
+#     dev-brain's staging into the same clone (refs/remotes/upstream/staging, no
+#     token, two tries) and reads the current LESSONS.md from it. When staging
+#     cannot be fetched it reads main's instead and says so (a ::warning::, a note
+#     in the summary and the issue): a lesson already on staging may then be listed
+#     as missed, so nothing is hidden. The file is data only: lessons_check.py
+#     (from the PINNED commit) reads it;
 #   - dev-brain's open PRs: first `gh pr list --repo` with GH_TOKEN, this job's own
 #     GITHUB_TOKEN (sent only to GitHub's API, like the issue calls). GitHub's docs
 #     limit that token's permissions to the repository that contains the workflow
@@ -37,7 +43,9 @@
 # Untrusted text (lesson lines; PR text from a public repository) reaches gh only
 # through --body-file, and no PR title or body is ever written to the issue.
 # Environment: DEV_BRAIN_ROOT; DEV_BRAIN_URL (default the public repository, the
-# same default as plan-lint-ci.sh); DEV_BRAIN_BRANCH (main); DEV_BRAIN_API
+# same default as plan-lint-ci.sh); DEV_BRAIN_BRANCH (staging; set it on the
+# Sweep step only: plan-lint-ci.sh reads the same name for its provenance check,
+# which must stay on main); DEV_BRAIN_API
 # (https://api.github.com); LESSONS_FILES (space-separated paths);
 # GITHUB_STEP_SUMMARY (stdout without it); GH_TOKEN for gh.
 # Self-test: .github/scripts/tests/test-lessons-sweep.sh (stub gh and curl, no network).
@@ -50,7 +58,7 @@ MARKER='<!-- dev-brain:lessons-sweep -->'
 LABEL=dev-brain-lessons
 AUTHOR=app/github-actions
 URL=${DEV_BRAIN_URL:-https://github.com/grace188031/dev-brain}
-BRANCH=${DEV_BRAIN_BRANCH:-main}
+BRANCH=${DEV_BRAIN_BRANCH:-staging}
 API=${DEV_BRAIN_API:-https://api.github.com}
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/stdout}
 read -r -a FILES <<< "${LESSONS_FILES:-plan_sync/LESSONS.md}"
@@ -96,8 +104,29 @@ SLUG=$(printf '%s' "$URL" | sed -nE 's#^https://github\.com/([^/[:space:]]+/[^/[
 PLUGIN=${DEV_BRAIN_ROOT:-}
 { [ -n "$PLUGIN" ] && [ -f "$PLUGIN/scripts/lessons_check.py" ]; } \
   || cannot "the pinned dev-brain plugin was not fetched (the fetch step failed, or the pin predates lessons_check.py)"
-git -C "$PLUGIN" show "refs/remotes/upstream/$BRANCH:skills/lessons/LESSONS.md" > "$T/LESSONS.md" 2>/dev/null \
-  || cannot "dev-brain's $BRANCH copy of skills/lessons/LESSONS.md is not in the fetched clone"
+[[ $BRANCH =~ ^[A-Za-z0-9._/-]+$ ]] || cannot "DEV_BRAIN_BRANCH is not a branch name"
+# dev-brain's LESSONS.md on BRANCH (staging by default: lesson PRs land there first and reach
+# main only with a release). The fetch step brought main (its provenance check); any other
+# branch is fetched here into the same clone, with no token (dev-brain is public), two tries.
+# When it cannot be fetched, the sweep compares with main instead and says so (a ::warning::,
+# the run summary, the issue): main's lessons reach it only through staging, so that lists a
+# lesson already on staging as missed rather than hiding one. With neither, the sweep could
+# not run.
+FALLBACK=''
+if ! git -C "$PLUGIN" rev-parse -q --verify "refs/remotes/upstream/$BRANCH" > /dev/null 2>&1; then
+  for try in 1 2; do
+    GIT_TERMINAL_PROMPT=0 git -C "$PLUGIN" fetch -q --no-tags --depth 1 "$URL" "+refs/heads/$BRANCH:refs/remotes/upstream/$BRANCH" 2> "$T/fetch.err" && break
+    [ "$try" -eq 1 ] && sleep 3
+  done
+fi
+if ! git -C "$PLUGIN" show "refs/remotes/upstream/$BRANCH:skills/lessons/LESSONS.md" > "$T/LESSONS.md" 2>/dev/null; then
+  [ "$BRANCH" != main ] || cannot "dev-brain's main copy of skills/lessons/LESSONS.md is not in the fetched clone"
+  git -C "$PLUGIN" show "refs/remotes/upstream/main:skills/lessons/LESSONS.md" > "$T/LESSONS.md" 2>/dev/null \
+    || cannot "neither dev-brain's $BRANCH (it could not be fetched) nor its main copy of skills/lessons/LESSONS.md is in the fetched clone"
+  FALLBACK="dev-brain's $BRANCH could not be fetched, so this run compared with its main: a lesson already on $BRANCH but not yet released may be listed as missed"
+  echo "::warning::lessons sweep: $FALLBACK"
+  BRANCH=main
+fi
 
 # dev-brain's open PRs: the job token through gh first (whether it may read another
 # public repository is not documented), the unauthenticated REST call when gh is refused;
@@ -261,7 +290,17 @@ if [ -n "$INCOMPLETE" ]; then
   { printf '**Note:** the open-PR list may be incomplete: some lessons below may already be proposed (%s).\n\n' "$INCOMPLETE"
     cat "$T/report.md"; } > "$T/report.tmp" && mv "$T/report.tmp" "$T/report.md"
 fi
+if [ -n "$FALLBACK" ]; then
+  { printf '**Note:** %s.\n\n' "$FALLBACK"; cat "$T/report.md"; } > "$T/report.tmp" && mv "$T/report.tmp" "$T/report.md"
+fi
 cat "$T/report.md" >> "$SUMMARY"
+# A run that finds missed lessons stays green but is not silent: one warning with the count
+# only (lesson lines are untrusted text and never reach the log; the list is in the summary).
+if [ "$STATE" = missed ]; then
+  MISSED=$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1], encoding="utf-8"))["missed"]))' "$T/out.json" 2>/dev/null)
+  [[ $MISSED =~ ^[0-9]{1,6}$ ]] || MISSED='some'
+  echo "::warning::lessons sweep: $MISSED lesson line(s) here are not in dev-brain's $BRANCH nor in an open dev-brain lesson PR; the list is in the run summary and the sweep issue"
+fi
 
 ISSUE=$(find_issue) || fail "gh issue list failed or did not return a JSON array of issues: $(head -c 300 "$T/issues.json" "$T/gh.err" | tr '\n' ' ')"
 

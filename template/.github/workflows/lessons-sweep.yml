@@ -6,9 +6,11 @@ name: Lessons Sweep
 # project's own and survives a refresh.
 #
 # Once a week, list this repository's template-grade lessons that have not
-# reached dev-brain (neither a row of its skills/lessons/LESSONS.md on main nor
-# an open dev-brain lesson PR) and keep ONE issue, "Lessons not yet in
-# dev-brain", up to date; close it when the sweep is clean. /dev-brain:save
+# reached dev-brain (neither a row of its skills/lessons/LESSONS.md on staging,
+# where lesson PRs land before a release, nor an open dev-brain lesson PR) and
+# keep ONE issue, "Lessons not yet in dev-brain", up to date; close it when the
+# sweep is clean. A run that finds some stays green with a `::warning::` that
+# gives the count. /dev-brain:save
 # Step 11a sends each lesson after its PR merges; this catches what it missed
 # (no network, more than three lines in one PR, a merge outside save).
 # All the logic is in .github/scripts/lessons-sweep.sh (self-test:
@@ -19,7 +21,8 @@ name: Lessons Sweep
 # file, so it starts once a release carries it to main.
 # No token beyond this repository's own GITHUB_TOKEN (issues: write, for the one
 # issue): dev-brain is public, so the pinned plugin and dev-brain's main come
-# from `plan-lint-ci.sh fetch` without one; its open PRs are read with
+# from `plan-lint-ci.sh fetch` without one, and the sweep script fetches
+# dev-brain's staging into that clone the same way; its open PRs are read with
 # `gh pr list --repo` and this GITHUB_TOKEN (sent only to GitHub's API, where the
 # issue calls already go), and with unauthenticated paged calls (at most 10
 # pages) when that is refused. Only dev-brain's own lesson/... branches count as holding a lesson;
@@ -53,8 +56,11 @@ jobs:
           persist-credentials: false
 
       # The same fetch every dev-brain job uses: the pinned commit, verified, plus
-      # dev-brain's main (for the provenance check), which the sweep reads
-      # LESSONS.md from. A failure here is "could not run" in the next step.
+      # dev-brain's main (for the provenance check). The Sweep step then fetches
+      # dev-brain's staging into the same clone and reads LESSONS.md from it
+      # (from main, said in the run summary, when staging cannot be fetched).
+      # Never set DEV_BRAIN_BRANCH for this step: its provenance check must stay
+      # on main. A failure here is "could not run" in the next step.
       - name: Fetch the pinned dev-brain plugin
         id: fetch
         continue-on-error: true
