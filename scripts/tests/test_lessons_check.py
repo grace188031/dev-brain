@@ -1524,10 +1524,16 @@ class HelperCommandTests(Tmp):
 
     def test_same_text_compares_after_append_escaping(self) -> None:
         lesson = self.write("lesson-1.txt", "Use `a|b` in the pattern.\n")
+        origin = self.write("origin-1.txt", "app, 2026-12-03\n")
+        prevents = self.write("prevents-1.txt", "doctrine\n")
         row = self.write("rows/row-C1.txt", "Use `a\\|b` in the pattern.")
         other = self.write("rows/row-C2.txt", "Use `a|b` in the patterns.")
-        self.assertEqual(run("same-text", "--pair", str(lesson), str(row)).returncode, 0)
-        r = run("same-text", "--pair", str(lesson), str(row), "--pair", str(lesson), str(other))
+        for r_id in ("C1", "C2"):
+            self.write(f"rows/row-{r_id}.origin.txt", "app, 2026-12-03")
+            self.write(f"rows/row-{r_id}.prevents.txt", "doctrine")
+        cells = (str(lesson), str(origin), str(prevents))
+        self.assertEqual(run("same-text", "--row", *cells, str(row)).returncode, 0)
+        r = run("same-text", "--row", *cells, str(row), "--row", *cells, str(other))
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("row-C2.txt", r.stdout)
 
@@ -1912,6 +1918,108 @@ class FinalCheckTests(Tmp):
             with self.subTest(line=e.line):
                 self.assertEqual(run("lesson-text", "--file", str(f), "--line", str(e.line), "--out", str(out)).returncode, 0)
                 self.assertEqual(out.read_text(encoding="utf-8"), e.text.strip() + "\n")
+
+
+class BatchReviewV0110Tests(Tmp):
+    """The v0.1.10 batch review (eff68f6..e7614ef): items A to D and F."""
+
+    ROW = "| P9 | Use `a\\|b` here. | app, 2026-12-10 | `wait-green.sh` |"
+
+    def staged(self, row: str) -> tuple[Path, Path]:
+        lines = CORPUS.split("\n")
+        at = next(i for i, ln in enumerate(lines) if ln.startswith("| P2 |"))
+        lines.insert(at, row)
+        f = self.write("L.md", "\n".join(lines))
+        d = self.write("d.diff", f"diff --git a/L.md b/L.md\n--- a/L.md\n+++ b/L.md\n@@ -{at},0 +{at + 1} @@\n+{row}\n")
+        return f, d
+
+    def write_rows(self, row: str, out: Path) -> subprocess.CompletedProcess:
+        f, d = self.staged(row)
+        return run("added-lines", "--diff-file", str(d), "--file", str(f), "--path", "L.md",
+                   "--write-rows", str(out), "--expect", "1")
+
+    # A. every cell of the row that leaves is what the confirmation showed
+    def test_write_rows_writes_every_cell(self) -> None:
+        out = self.dir / "rows"
+        r = self.write_rows(self.ROW, out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(p.name for p in out.iterdir()),
+                         ["row-P9.origin.txt", "row-P9.prevents.txt", "row-P9.txt"])
+        self.assertEqual((out / "row-P9.origin.txt").read_text(encoding="utf-8"), "app, 2026-12-10")
+        self.assertEqual((out / "row-P9.prevents.txt").read_text(encoding="utf-8"), "`wait-green.sh`")
+
+    def test_write_rows_refuses_a_row_with_an_extra_cell(self) -> None:
+        r = self.write_rows("| P9 | Use globs. | app | doctrine | hidden |", self.dir / "rows")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("4 cells", r.stderr)
+
+    def test_same_text_binds_the_origin_and_the_preventing_rule(self) -> None:
+        out = self.dir / "rows"
+        self.assertEqual(self.write_rows(self.ROW, out).returncode, 0)
+        lesson = self.write("kept/lesson-1.txt", "Use `a|b` here.\n")
+        origin = self.write("kept/origin-1.txt", "app, 2026-12-10\n")
+        prevents = self.write("kept/prevents-1.txt", "`wait-green.sh`\n")
+        row = str(out / "row-P9.txt")
+        r = run("same-text", "--row", str(lesson), str(origin), str(prevents), row)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for shown, what in ((self.write("kept/origin-2.txt", "orchid, 2026-12-10\n"), "origin"),
+                            (self.write("kept/prevents-2.txt", "doctrine\n"), "prevents")):
+            with self.subTest(what=what):
+                args = [str(lesson), str(shown if what == "origin" else origin),
+                        str(shown if what == "prevents" else prevents), row]
+                r = run("same-text", "--row", *args)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn(what, r.stdout)
+        # the lesson-only form is gone: a call can no longer leave two cells unchecked
+        self.assertEqual(run("same-text", "--pair", str(lesson), row).returncode, 2)
+
+    # B. the final scan reads the commit message and the title as the gate does
+    def test_scan_and_gate_agree_on_the_message(self) -> None:
+        sys.path.insert(0, str(SCRIPTS))
+        import lesson_gate as lg
+        env = {"PATH": str(self.dir / "empty")}        # no gitleaks: shape and the gate rules alone
+        cases = {
+            "trailer": "docs(lessons): promote P9 from app\n\nRows P9.\n\n"
+                       "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n",
+            "other address": "docs(lessons): promote P9 from app\n\nAsk me@example.org.\n",
+            "address mid-line": "docs(lessons): promote P9 from app\n\nsee noreply@anthropic.com here\n",
+            "plain": "docs(lessons): promote P9 from app\n\nRows P9.\n",
+        }
+        for name, msg in cases.items():
+            with self.subTest(case=name):
+                f = self.write("commit.txt", msg)
+                gate_refuses = bool(lg.text_findings("commit message", msg, newline=True))
+                r = run("scan", "--text-file", str(f), "--gate-message", str(f), env=env)
+                self.assertEqual(r.returncode == 1, gate_refuses, r.stdout + r.stderr)
+                self.assertIn(r.returncode, (0, 1), r.stderr)
+
+    # C. lesson-text reads a bullet as the sweep does: an indented fence ends it
+    def test_lesson_at_stops_at_an_indented_fence(self) -> None:
+        f = self.write("B.md", "- Quote every glob in zsh scripts and iterate with while read.\n"
+                               "  ```bash\n  for f in *.sh; do :; done\n  ```\n")
+        self.assertEqual(lc.lesson_at(f, 1), lc.parse_lessons(f)[0].text)
+
+    # D. the sweep reads a lesson twice, as dedupe and the gate's rule R8 do
+    def test_sweep_uses_the_second_reading(self) -> None:
+        self.write("devbrain/LESSONS.md", CORPUS)
+        line = ("- Write it down first (origin bug-12, 2026-12-01: Document before implementing: "
+                "the story doc lands before any code).\n")
+        proj = self.write("plan_sync/LESSONS.md", line)
+        args = ["--lessons", str(self.dir / "devbrain/LESSONS.md"), "--project-lessons", str(proj)]
+        d = run("dedupe", "--lessons", str(self.dir / "devbrain/LESSONS.md"), "--text", line[2:].strip())
+        self.assertEqual(d.returncode, 1, d.stdout)
+        r = run("sweep", *args, "--count")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "0"), r.stderr)
+        r = run("sweep", *args)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("already in dev-brain: 1", r.stdout)
+
+    # F. --write-rows without the merged file skipped the gate's row rules
+    def test_write_rows_needs_the_file(self) -> None:
+        _, d = self.staged(self.ROW)
+        r = run("added-lines", "--diff-file", str(d), "--path", "L.md", "--write-rows", str(self.dir / "rows"))
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertFalse((self.dir / "rows").exists())
 
 
 if __name__ == "__main__":

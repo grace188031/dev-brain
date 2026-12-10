@@ -60,9 +60,10 @@ jobs:
       # dev-brain's main (for the provenance check). The Sweep step then fetches
       # dev-brain's staging into a throwaway repository and reads LESSONS.md from
       # it (from main, said in the run summary, when staging cannot be fetched).
-      # Never set DEV_BRAIN_BRANCH in this workflow: plan-lint-ci.sh reads the
-      # same name, and its provenance check must stay on main (the self-test
-      # fails on it). A failure here is "could not run" in the next step.
+      # Never set DEV_BRAIN_BRANCH in this workflow: it is plan-lint-ci.sh's
+      # branch for the provenance check, which must stay on main (the self-test
+      # fails on it; the sweep does not read it). A failure here is "could not
+      # run" in the next step.
       - name: Fetch the pinned dev-brain plugin
         id: fetch
         continue-on-error: true
