@@ -50,14 +50,19 @@ could get wrong, so none of them depends on the model noticing:
           length and characters, R2 comment markers, R10 text that renders as
           something else, judged on the text as append writes it), a commit
           message and a PR title (rule MESSAGE: not empty, the cap, the
-          characters). A finding's class is `gate <rule>`.
+          characters). A finding's class is `gate <rule>`. A --gate-message or
+          --gate-title file is shape- and gitleaks-scanned on
+          lesson_gate.scanned_text, as the gate and its workflow scan it: the one
+          whole `Co-Authored-By: <name> <noreply@anthropic.com>` line the gate
+          allows is read without its address.
   dedupe  --lessons LESSONS.md [--also F ...] [--open-prs-json F] [--project-short S] --text T | --text-file F
           Compare one lesson with every row of the files given (table rows of
           every section, and bullet lines) and with the open lesson PRs
           (`gh pr list --json number,title,headRefName,isCrossRepository,body`
           output, read from a file: this script never calls the network).
           A second reading, the Lesson gate's R8 one (lesson_gate.plain: text in
-          parentheses or links included), also counts as a duplicate.
+          parentheses or links included), also counts as a duplicate (the sweep
+          reads every line the same two ways).
           Prints JSON {verdict, nearest[3], own_pr}; own_pr is true when the
           open PR holding the lesson has a title ending in ` from <S>` (this
           project's own earlier lesson PR; the title is compared, never printed).
@@ -100,17 +105,24 @@ could get wrong, so none of them depends on the model noticing:
           [{path, line, id, text}] with line numbers in the new file; used by
           /dev-brain:save Step 11a on the merged PR's diff. Exit 2 when F is
           not a diff. --expect N: exit 2 unless exactly N lines are added.
-          --write-rows DIR (with --file): each row's lesson cell, as the row
-          holds it, to DIR/row-<id>.txt (DIR new, or holding only row files,
-          which are replaced), after the Lesson gate's R1, R2 and R10 on each
-          whole row (exit 1, `REFUSED <id>: ...`, no file written).
+          --write-rows DIR (needs --file; exit 2 without it): each row's cells,
+          read from the diff's own + line (the staged text), to DIR/row-<id>.txt
+          (lesson), DIR/row-<id>.origin.txt and DIR/row-<id>.prevents.txt (DIR
+          new, or holding only row files, which are replaced), after the Lesson
+          gate's R1, R2 and R10 on each whole row (exit 1, `REFUSED <id>: ...`,
+          no file written). Exit 2, nothing written, when the file's line at
+          that number is not the diff's line (the working tree changed after
+          `git add`) or a row has other than the 4 cells append writes.
   lesson-text --file F --line N --out OUT
           The lesson that starts on line N of F, as parse_file reads it (a
           Lesson cell, or a bullet with its continuation lines joined by one
           space), to OUT. Exit 2 when no lesson starts there.
-  same-text --pair LESSON ROW [--pair ...]
-          Each lesson file, escaped as append writes it (every `|` as `\\|`),
-          equals its row file. Exit 0 all equal, 1 a difference.
+  same-text --rows-dir DIR --row LESSON ORIGIN PREVENTS ROW [--row ...]
+          Each shown file (the lesson line, the origin string, the preventing
+          rule), escaped as append writes it (every `|` as `\\|`), equals its
+          staged cell (ROW = DIR/row-<id>.txt of --write-rows, and its .origin
+          and .prevents files), and every row of DIR is given exactly once.
+          Exit 0 all equal, 1 a difference or a row not compared once.
   manifest --write M FILE... | --verify M [--same A B]... [--same-dir A B]...
           The sha256 of every file that leaves, written after the final scan;
           --verify proves none changed since (the user's yes covers exactly
@@ -1182,7 +1194,7 @@ def sweep_gate_findings(text: str) -> list[tuple[str, str]]:
 def gate_message_findings(text: str, title: bool) -> list[tuple[str, str]]:
     """The gate's rule MESSAGE for a commit message, or for a PR title as `gh pr create
     --title "$(cat F)"` sends it (the final newlines dropped): not empty, the cap, the
-    characters (the shape part is the scan's own)."""
+    characters. The shape part is the scan's own, run on lesson_gate.scanned_text (cmd_scan)."""
     lg = _gate()
     what = "PR title" if title else "commit message"
     if title:
@@ -1208,22 +1220,28 @@ def cmd_scan(args: argparse.Namespace) -> int:
     gate = {f: [] for f in names}
     for f in args.gate_row or []:
         gate[f] += gate_row_findings(dict(texts)[f])
+    # A commit message or a PR title is scanned as the Lesson gate scans it: shape and gitleaks
+    # read lesson_gate.scanned_text (the one allowed Co-Authored-By trailer line without its
+    # address; the gate's function, called, never copied), as the gate's workflow does.
+    seen = {}
     for f in args.gate_message or []:
         gate[f] += gate_message_findings(dict(texts)[f], title=False)
+        seen[f] = _gate().scanned_text(dict(texts)[f])
     for f in args.gate_title or []:
         gate[f] += gate_message_findings(dict(texts)[f], title=True)
+        seen[f] = _gate().scanned_text(dict(texts)[f])
     forbid = [f for f in (args.forbid or []) if f.strip()]
     # One probe per run: not installed or too old is "unavailable" (shape alone, exit 0);
     # a gitleaks that answered the probe and then fails on a file is "failed" (exit 1).
     path, why = gitleaks_probe(args.gitleaks, args.gitleaks_timeout)
     refused, failed = [], []
     for name, text in texts:
-        findings = shape_findings(text) + gate[name]
+        findings = shape_findings(seen.get(name, text)) + gate[name]
         low = text.lower()
         findings += [("forbidden text", f"a value given with --forbid (#{n})")
                      for n, f in enumerate(forbid, 1) if f.lower() in low]
         if path:
-            verdict, rules, reason = gitleaks_scan(path, text, args.gitleaks_timeout)
+            verdict, rules, reason = gitleaks_scan(path, seen.get(name, text), args.gitleaks_timeout)
             if verdict == "unavailable":
                 verdict = "failed"
                 failed.append(f"scan: gitleaks failed on {name}: {reason}")
@@ -1277,6 +1295,15 @@ def cmd_sweep(args: argparse.Namespace) -> int:
     if args.count and args.json:
         raise ParseError("sweep: --count takes no --json")
     entries = corpus(Path(args.lessons), [])
+    # dedupe's second reading (the Lesson gate's rule R8: lesson_gate.plain, so text in
+    # parentheses or links counts too), so the sweep and the session count never offer a line
+    # that promote-lesson's step 5 drops as already in dev-brain. A copy of this script without
+    # lesson_gate.py beside it reads once, as sweep_gate_findings falls back.
+    try:
+        lg = _gate()
+        plain = (lg.plain, lg.plain_entries(entries))
+    except GateUnavailable:
+        plain = None
     prs = load_prs(Path(args.open_prs_json) if args.open_prs_json else None)
     result: dict = {"files": [], "missing_files": [], "missed": [], "unparsed": [], "in_dev_brain": [], "in_open_pr": []}
     for f in args.project_lessons:
@@ -1294,6 +1321,10 @@ def cmd_sweep(args: argparse.Namespace) -> int:
                 result["unparsed"].append(item)
                 continue
             verdict, nearest = classify(e.text, entries)
+            if verdict != "duplicate" and plain is not None:
+                p_verdict, p_nearest = classify(plain[0](e.text), plain[1])
+                if p_verdict == "duplicate":
+                    verdict, nearest = p_verdict, p_nearest
             if verdict == "duplicate":
                 result["in_dev_brain"].append({**item, "id": nearest[0]["id"]})
                 continue
@@ -1473,7 +1504,8 @@ def added_lines(diff: str, only: str | None, merged: Path | None = None) -> list
                 flush()
                 got = row_lesson(line)
                 if got and got[1].strip() and not SKIP_MARK.search(line):
-                    out.append({"path": path, "line": no, "id": got[0], "text": got[1]})
+                    # "raw": the diff's own + line, for --write-rows (cmd_added drops it from the output)
+                    out.append({"path": path, "line": no, "id": got[0], "text": got[1], "raw": line})
                 continue
             bm = re.match(r"^[-*] +(.*)$", line)
             if bm:
@@ -1496,6 +1528,7 @@ def cmd_added(args: argparse.Namespace) -> int:
     if not diff.strip() and not args.allow_empty:
         raise ParseError(f"{args.diff_file}: empty diff (a failed git diff?); pass --allow-empty when empty is expected")
     got = added_lines(diff, args.path)
+    staged = {g["line"]: g.pop("raw") for g in got if "raw" in g}   # line number -> the diff's + line
     if args.file:
         # The lesson text comes from the merged file, read with its table headers;
         # the diff only says which lines are new.
@@ -1506,28 +1539,51 @@ def cmd_added(args: argparse.Namespace) -> int:
     if args.expect is not None and len(got) != args.expect:
         raise ParseError(f"{len(got)} lesson line(s) added, expected {args.expect}")
     if args.write_rows:
+        if not args.file:
+            # Without the merged file there is no whole row: neither the gate's row rules nor
+            # the origin and preventing-rule cells could be read (batch review v0.1.10, F).
+            raise ParseError("--write-rows needs --file (the merged copy of the lessons file)")
         ids = [g["id"] for g in got]
         if any(i is None or not ID_RE.match(i) for i in ids) or len(set(ids)) != len(ids):
             raise ParseError("--write-rows needs one row id per added line, each once")
         out = Path(args.write_rows)
         if out.exists() and (not out.is_dir() or any(not re.fullmatch(r"row-.+\.txt", p.name) for p in out.iterdir())):
             raise ParseError(f"{out}: exists and holds something other than row files")
+        file_lines = read_text(Path(args.file)).split("\n")
+        # Every cell of every row is read from the staged diff's own + line, the text the commit
+        # will carry; the file (read for its table headers) must hold that same line at that
+        # number, or the working tree changed after `git add` and the rows are refused (batch
+        # review v0.1.10, N1). As append_row writes it: id, lesson, origin, preventing rule; any
+        # other cell count is refused: a cell the user was not shown would leave.
+        cells, rows = {}, {}
+        for g in got:
+            raw = staged.get(g["line"])
+            if raw is None or g["line"] > len(file_lines) or file_lines[g["line"] - 1] != raw:
+                raise ParseError(f"{g['id']}: line {g['line']} of {args.file} is not the staged row (the working "
+                                 "tree changed after git add): stage the file again, or start over")
+            rows[g["id"]] = raw
+            c = split_cells(raw)
+            if len(c) != 4 or c[0] != g["id"]:
+                raise ParseError(f"{g['id']}: the staged row does not have the 4 cells append writes "
+                                 "(id, lesson, origin, preventing rule)")
+            cells[g["id"]] = c
         # The Lesson gate's R1, R2 and R10 on each WHOLE row as the file holds it (the row
         # cap counts every cell), before the question: a refusal names the row's id.
-        if args.file:
-            file_lines = read_text(Path(args.file)).split("\n")
-            content_findings = _gate().content_findings
-            refused = [f"REFUSED {g['id']}: gate R1/R2/R10: {why}" for g in got
-                       for why in content_findings(file_lines[g["line"] - 1])]
-            if refused:
-                for line in refused:
-                    print(line)
-                return 1
+        content_findings = _gate().content_findings
+        refused = [f"REFUSED {g['id']}: gate R1/R2/R10: {why}" for g in got
+                   for why in content_findings(rows[g["id"]])]
+        if refused:
+            for line in refused:
+                print(line)
+            return 1
         out.mkdir(parents=True, exist_ok=True)
         for p in out.iterdir():      # a second attempt replaces the first one's rows
             p.unlink()
-        for g in got:      # the lesson cell exactly as the row holds it (`|` escaped), no newline
-            (out / f"row-{g['id']}.txt").write_text(g["text"], encoding="utf-8")
+        for g in got:      # each cell exactly as the row holds it (`|` escaped), no newline
+            _, lesson_cell, origin_cell, prevents_cell = cells[g["id"]]
+            (out / f"row-{g['id']}.txt").write_text(lesson_cell, encoding="utf-8")
+            (out / f"row-{g['id']}.origin.txt").write_text(origin_cell, encoding="utf-8")
+            (out / f"row-{g['id']}.prevents.txt").write_text(prevents_cell, encoding="utf-8")
     print(json.dumps(got, indent=2))
     return 0
 
@@ -1567,6 +1623,9 @@ def lesson_at(path: Path, n: int) -> str:
         raise nope
     text = m.group(1)
     for nxt in lines[n:]:
+        # _parse's rule: a fence line (indented or not) ends the bullet before anything else.
+        if nxt.lstrip().startswith("```"):
+            break
         if not (nxt.startswith((" ", "\t")) and nxt.strip() and not LOOKS_LIKE_ROW.search(nxt)):
             break
         text += " " + nxt.strip()
@@ -1594,18 +1653,38 @@ def cmd_lesson_text(args: argparse.Namespace) -> int:
 
 
 def cmd_same_text(args: argparse.Namespace) -> int:
-    """Each --pair LESSON ROW: the lesson line, escaped as append_row writes it, equals the
-    row's lesson cell (added-lines --write-rows)."""
+    """Each --row LESSON ORIGIN PREVENTS ROW: every cell of the staged row that
+    added-lines --write-rows wrote (ROW = DIR/row-<id>.txt, with row-<id>.origin.txt and
+    row-<id>.prevents.txt beside it) equals the file the user was shown, escaped as
+    append_row writes it: the lesson line, the origin string and the preventing rule.
+    --rows-dir DIR (the --write-rows directory): every row of DIR is compared exactly once, so
+    a staged row with no --row, or one given twice, fails (batch review v0.1.10, N2)."""
     bad = []
-    for lesson, row in args.pair:
-        want = row_cell(_one_of(None, lesson, "lesson"))
-        got = read_text(Path(row))
-        if got != want:
-            bad.append(f"DIFFERENT {lesson} {row}: the staged row is not the lesson line")
+    rows_dir = Path(args.rows_dir).resolve()
+    want = sorted(p.name for p in rows_dir.iterdir()
+                  if re.fullmatch(r"row-.+\.txt", p.name) and not p.name.endswith((".origin.txt", ".prevents.txt"))) \
+        if rows_dir.is_dir() else []
+    given = [Path(r[3]).name for r in args.row]
+    if not want:
+        bad.append(f"EMPTY {args.rows_dir}: no staged row to compare")
+    for name in want:
+        if given.count(name) != 1:
+            bad.append(f"NOT COMPARED ONCE {rows_dir / name}: given {given.count(name)} time(s), want exactly 1")
+    for lesson, origin, prevents, row in args.row:
+        rp = Path(row)
+        if not re.fullmatch(r"row-.+\.txt", rp.name) or rp.name.endswith((".origin.txt", ".prevents.txt")):
+            raise ParseError(f"{row}: not a row-<id>.txt file of added-lines --write-rows")
+        if rp.resolve().parent != rows_dir:
+            raise ParseError(f"{row}: not in --rows-dir {args.rows_dir}")
+        stem = rp.name[:-len(".txt")]
+        for what, shown, staged in (("lesson", lesson, rp), ("origin", origin, rp.with_name(f"{stem}.origin.txt")),
+                                    ("prevents", prevents, rp.with_name(f"{stem}.prevents.txt"))):
+            if read_text(staged) != row_cell(_one_of(None, shown, what)):
+                bad.append(f"DIFFERENT {what} {shown} {staged}: the staged cell is not the text shown")
     for line in bad:
         print(line)
     if not bad:
-        print(f"same-text: OK ({len(args.pair)} pair(s))")
+        print(f"same-text: OK ({len(args.row)} row(s), 3 cells each)")
     return 1 if bad else 0
 
 
@@ -1816,13 +1895,15 @@ def main(argv: list[str] | None = None) -> int:
     x.add_argument("--file", help="the merged copy of the file: lesson text is read from it, header-aware")
     x.add_argument("--allow-empty", action="store_true")
     x.add_argument("--expect", type=int, help="exit 2 unless exactly this many lesson lines are added")
-    x.add_argument("--write-rows", help="write each row lesson cell to DIR/row-<id>.txt (replacing row files there)")
+    x.add_argument("--write-rows", help="with --file: write each row's lesson, origin and preventing-rule cells to "
+                                         "DIR/row-<id>.txt, .origin.txt, .prevents.txt (replacing row files there)")
     lt = sub.add_parser("lesson-text")
     lt.add_argument("--file", required=True)
     lt.add_argument("--line", type=int, required=True)
     lt.add_argument("--out", required=True)
     t = sub.add_parser("same-text")
-    t.add_argument("--pair", nargs=2, action="append", required=True, metavar=("LESSON", "ROW"))
+    t.add_argument("--rows-dir", required=True, help="the --write-rows directory: each of its rows compared exactly once")
+    t.add_argument("--row", nargs=4, action="append", required=True, metavar=("LESSON", "ORIGIN", "PREVENTS", "ROW"))
     m = sub.add_parser("manifest")
     g = m.add_mutually_exclusive_group(required=True)
     g.add_argument("--write", dest="manifest_write", metavar="M")

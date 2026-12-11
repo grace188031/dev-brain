@@ -829,8 +829,18 @@ done < <(fenced_lines "$PL" | cut -d: -f2-)
 grep -qF '<CHECK> && [ "$(git -C <D> branch --show-current)" = "$(cat <S>/branch.txt)" ] && [ "$(git -C <D> rev-parse HEAD)" = "<head sha>" ]' "$PL" \
   || H="${H}the push does not prove the branch is <S>/branch.txt"$'\n'
 # shellcheck disable=SC2016  # literal command text
-grep -qxF '   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py same-text --pair <S>/kept/lesson-<k>.txt <S>/rows/row-<id k>.txt' "$PL" \
-  || H="${H}the staged rows are not compared with the lessons (same-text)"$'\n'
+grep -qxF '   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py same-text --rows-dir <S>/rows --row <S>/kept/lesson-<k>.txt <S>/kept/origin-<k>.txt <S>/kept/prevents-<k>.txt <S>/rows/row-<id k>.txt' "$PL" \
+  || H="${H}the staged rows' lesson, origin and preventing-rule cells are not compared with the shown files (same-text --row)"$'\n'
+# shellcheck disable=SC2016  # literal command text
+grep -qF -- '--file <D>/skills/lessons/LESSONS.md --expect <number of kept lessons> --write-rows <S>/rows' "$PL" \
+  || H="${H}the staged rows are not read whole from the merged file (added-lines --file ... --write-rows)"$'\n'
+grep -qF 'rewrite that file exactly from its step 8 template and run this call once' "$PL" \
+  || H="${H}a refused body.md or commit.txt is not rewritten from the template and scanned once more"$'\n'
+grep -qF 'with no attribution line or link of any kind added' "$PL" \
+  || H="${H}the PR body is not held to the template (no attribution line: the scan refuses its URL)"$'\n'
+# /dev-brain:save Step 11a says the lesson PR merges only if auto-merge is on (batch review v0.1.10, F).
+grep -qF "it merges there once dev-brain's checks pass if auto-merge is on for it)" commands/save.md \
+  || H="${H}commands/save.md Step 11a does not say the lesson PR merges only if auto-merge is on"$'\n'
 grep -qF -- '--gate-row <S>/rows/* --gate-message <S>/commit.txt --gate-title <S>/title.txt' "$PL" \
   || H="${H}the final scan does not hold the rows, message and title to the gate"$'\n'
 # The final scan and the manifest cover the draft PR's body too.

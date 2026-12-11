@@ -243,7 +243,7 @@ PY
 REMOTE_NONE="$TMP/no-such-remote"
 run() {
   : > "$ST/log"; : > "$ST/urls"; rm -f "$ST/last-body.md"; : > "$TMP/summary"
-  OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV -u LESSONS_FILES -u DEV_BRAIN_URL -u GH_TOKEN -u DEV_BRAIN_BRANCH \
+  OUT=$(cd "$C" && env -u DEV_BRAIN_ROOT -u GITHUB_ENV -u LESSONS_FILES -u DEV_BRAIN_URL -u GH_TOKEN -u DEV_BRAIN_BRANCH -u LESSONS_SWEEP_BRANCH \
     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.${REMOTE:-$REMOTE_OK}.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/grace188031/dev-brain \
     PATH="$BIN:$PATH" STUB="$ST" GITHUB_STEP_SUMMARY="$TMP/summary" "$@" bash "$SCRIPT" 2>&1)
   RC=$?
@@ -261,8 +261,8 @@ run
 check "no DEV_BRAIN_ROOT (the fetch step failed)" '[ "$RC" -eq 0 ] && grep -q "could not run" <<< "$SUM" && grep -q "::warning::" <<< "$OUT" && no_issue_write' "$OUT"
 REMOTE=$REMOTE_NONE run DEV_BRAIN_ROOT="$NOREF"
 check "neither staging (not fetchable) nor main in the fetched clone" '[ "$RC" -eq 0 ] && grep -q "could not run" <<< "$SUM" && no_issue_write' "$OUT"
-run DEV_BRAIN_ROOT="$P" DEV_BRAIN_BRANCH="staging;touch $TMP/canary-branch"
-check "a DEV_BRAIN_BRANCH that is not a branch name is 'could not run'" '[ "$RC" -eq 0 ] && grep -q "could not run" <<< "$SUM" && no_issue_write' "$OUT"
+run DEV_BRAIN_ROOT="$P" LESSONS_SWEEP_BRANCH="staging;touch $TMP/canary-branch"
+check "a LESSONS_SWEEP_BRANCH that is not a branch name is 'could not run'" '[ "$RC" -eq 0 ] && grep -q "could not run" <<< "$SUM" && no_issue_write' "$OUT"
 run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_CURL=fail
 check "the PR list fails both ways (gh refused, curl -f exit 22)" '[ "$RC" -eq 0 ] && grep -q "could not list" <<< "$SUM" && no_issue_write' "$OUT"
 run DEV_BRAIN_ROOT="$P" STUB_GH_PR=fail STUB_CURL=garbage
@@ -305,9 +305,14 @@ check "by default the sweep fetches dev-brain's staging: a lesson on staging (no
   '[ "$RC" -eq 0 ] && no_issue_write && ! grep -qF "$STAGED:1" <<< "$SUM" && ! grep -qF "$FALLBACK_LINE" <<< "$SUM" && ! grep -q "::warning::" <<< "$OUT"' "$OUT $SUM"
 check "... it read the fetched staging, not the clone's stale refs/remotes/upstream/staging, and wrote nothing into the clone (no ref, not shallow)" \
   '[ "$(refs_of "$P")" = "$P_REFS" ]' "$(refs_of "$P")"
-run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED" DEV_BRAIN_BRANCH=main
-check "DEV_BRAIN_BRANCH=main (tests only) compares with the clone's main: the same lesson is missed" \
+run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED" DEV_BRAIN_BRANCH=some-other-branch
+check "DEV_BRAIN_BRANCH (plan-lint-ci.sh's provenance branch) does not move the sweep: it still compares with staging" \
+  '[ "$RC" -eq 0 ] && no_issue_write && ! grep -qF "$STAGED:1" <<< "$SUM" && ! grep -q "::warning::" <<< "$OUT"' "$OUT $SUM"
+run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED" LESSONS_SWEEP_BRANCH=main
+check "LESSONS_SWEEP_BRANCH=main (tests only) compares with the clone's main: the same lesson is missed" \
   '[ "$RC" -eq 0 ] && grep -q "^gh issue create" <<< "$LOG" && grep -qF "$STAGED_LINE" "$ST/last-body.md"' "$OUT $LOG"
+check "... the issue says the lesson PR merges into staging once the Lesson gate passes if auto-merge is on (not 'the dev-brain owner's')" \
+  'grep -qF "merges once its Lesson gate passes if auto-merge is on for it" "$ST/last-body.md" && ! grep -qF "owner'"'"'s" "$ST/last-body.md"' "$(cat "$ST/last-body.md")"
 REMOTE=$REMOTE_NONE run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED"
 check "staging cannot be fetched: the sweep falls back to main, exit 0, and the lesson only on staging is listed" \
   '[ "$RC" -eq 0 ] && grep -q "^gh issue create" <<< "$LOG" && grep -qF "$STAGED_LINE" "$ST/last-body.md"' "$OUT $LOG"
@@ -515,11 +520,11 @@ else
   check "the checkout does not keep the token" 'grep -qE "persist-credentials: false" <<< "$W"'
   # sets_branch <yaml text>: 0 when the text sets DEV_BRAIN_BRANCH as a YAML key, bare or quoted.
   sets_branch() { grep -qE "^[[:space:]]*(-[[:space:]]+)?[\"']?DEV_BRAIN_BRANCH[\"']?[[:space:]]*:" <<< "$1"; }
-  check "DEV_BRAIN_BRANCH is never set in the workflow (the fetch step's provenance check reads it and must stay on main; the sweep defaults to staging)" \
+  check "DEV_BRAIN_BRANCH is never set in the workflow (the fetch step's provenance check reads it and must stay on main; the sweep reads LESSONS_SWEEP_BRANCH, never this name)" \
     '! sets_branch "$W"'
   check "... the pin catches the key bare, double-quoted and single-quoted" \
     'sets_branch "          DEV_BRAIN_BRANCH: main" && sets_branch "          \"DEV_BRAIN_BRANCH\": main" && sets_branch "          '"'"'DEV_BRAIN_BRANCH'"'"': main" && ! sets_branch "          # set DEV_BRAIN_BRANCH: never"'
-  check "the script compares with staging by default" 'grep -qxF "BRANCH=\${DEV_BRAIN_BRANCH:-staging}" "$SCRIPT"'
+  check "the script compares with staging by default" 'grep -qxF "BRANCH=\${LESSONS_SWEEP_BRANCH:-staging}" "$SCRIPT" && ! grep -q "DEV_BRAIN_BRANCH:-" "$SCRIPT"'
 fi
 
 echo "SUMMARY $(basename "$0") pass=$PASS fail=$FAIL"

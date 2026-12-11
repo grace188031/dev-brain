@@ -251,7 +251,7 @@ story or PR that taught it (CLAUDE.md "Lessons That Bind"; user rules 2026-10-13
 - also `plan_sync/LESSONS.md` when it is template-grade (applies to any future app). That file is
   the template-grade lessons file: after this PR merges, Step 11a sends the lines it adds to
   dev-brain (one lesson PR into dev-brain's `staging`, after a shape check, a duplicate check and
-  your one yes; it merges there once dev-brain's checks pass), so do not
+  your one yes; it merges there once dev-brain's checks pass if auto-merge is on for it), so do not
   run `/dev-brain:promote-lesson` by hand for it. A line that holds for this project only does not
   belong there; if one must stay, mark it `<!-- dev-brain:skip project-only -->` so neither
   Step 11a nor the weekly `Lessons Sweep` workflow offers it to dev-brain.
