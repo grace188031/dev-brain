@@ -60,6 +60,9 @@ following release.
 - README, "Which tech stack it fits": a "Security scanning" row listing the built-in checks,
   and a note that an outside scanner or in-app firewall is the app's own choice, connected in
   that service's console.
+- README, "Database design and schema changes": the order of work for a table change, with a
+  diagram, what an app gets (the `DATABASE.md` starter, the generator, the schema rules, the
+  checking agent, the guards) and where it fits.
 
 ## v0.1.10
 
