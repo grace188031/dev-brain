@@ -284,8 +284,10 @@ a release.
   it, and CI does not check it.
 - Lesson PRs now go to dev-brain's `staging`. The agent never merges them and never turns
   auto-merge on; paste the one `! gh pr merge ... --auto ...` line it prints to let the PR merge
-  once the "Lesson gate" check passes. (Since ADR 0009, dev-brain merges a lesson PR itself;
-  on v0.1.10 the line is still printed, and pasting it does nothing new.)
+  once the "Lesson gate" check passes. (Since ADR 0009, dev-brain merges a lesson PR itself.
+  v0.1.10 still prints the line: do not paste it, above all when the PR's "Lesson auto-merge"
+  job is red, where it would merge a stale verdict at once, whatever dev-brain's "Allow
+  auto-merge" setting is.)
 - A new session-start line counts the lessons in `plan_sync/LESSONS.md` that the loaded
   release lacks, already-sent ones included; `/dev-brain:promote-lesson --sweep` says which
   still need sending. The weekly sweep compares with `staging` once the bump reaches your

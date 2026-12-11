@@ -1199,5 +1199,95 @@ class Usage(Gate):
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
 
+# ── the workflow's verdict step over this script's real output ───────────────
+# lesson-gate.yml's last gate step reads the first line of gate.out (the Judge step's
+# stdout and stderr, `> gate.out 2>&1`) and tells the Lesson auto-merge job LESSON-ONLY or
+# OTHER. A reworded pass line here would silently skip every merge if only the step's own
+# test (test-lesson-auto-merge.sh, fixed text) covered it, so these cases run the step's
+# shipped run: text over what this script really prints. LESSON_GATE_WF: another copy of
+# the workflow (to see these cases go red on a broken one).
+WORKFLOW = Path(os.environ.get("LESSON_GATE_WF", PLUGIN / ".github" / "workflows" / "lesson-gate.yml"))
+VERDICT_STEP = "      - name: Verdict for the auto-merge job (fixed words only)"
+
+
+def verdict_run_text() -> str:
+    lines = WORKFLOW.read_text(encoding="utf-8").split("\n")
+    i = lines.index(VERDICT_STEP)
+    while lines[i] != "        run: |":
+        i += 1
+    body = []
+    for line in lines[i + 1:]:
+        if line.strip() and not line.startswith(" " * 10):
+            break
+        body.append(line[10:])
+    return "\n".join(body).rstrip("\n") + "\n"
+
+
+class VerdictStep(Gate):
+    def setUp(self) -> None:
+        super().setUp()
+        self.rt = self.tmp / "rt"
+        self.scan = self.rt / "gate" / "scan"      # where the workflow's gate writes its scan files
+        (self.rt / "gate").mkdir(parents=True)
+
+    def judge(self, head: str) -> None:
+        """The Judge step: the script's stdout and stderr into one gate.out, as the workflow."""
+        args = ["--repo", str(self.repo.path), "--head", head, "--staging", self.staging,
+                "--main", self.main, "--scan-dir", str(self.scan)]
+        with open(self.rt / "gate" / "gate.out", "w", encoding="utf-8") as out:
+            subprocess.run([sys.executable, "-I", str(TOOL), *args], stdout=out, stderr=subprocess.STDOUT,
+                           timeout=120, check=False)
+
+    def verdict(self, head: str) -> tuple[int, dict, str]:
+        self.repo.git("update-ref", "refs/remotes/origin/staging", self.staging)
+        self.repo.git("update-ref", "refs/remotes/origin/main", self.main)
+        out = self.rt / "github_output"
+        out.write_text("", encoding="utf-8")
+        r = subprocess.run(["bash", "-c", verdict_run_text()], cwd=self.repo.path, capture_output=True, text=True,
+                           env={**GIT_ENV, "RUNNER_TEMP": str(self.rt), "GITHUB_OUTPUT": str(out), "HEAD_SHA": head},
+                           timeout=60)
+        got = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines() if "=" in line)
+        return r.returncode, got, r.stdout + r.stderr
+
+    def test_a_real_lesson_only_pass_is_LESSON_ONLY_with_the_three_shas(self) -> None:
+        head = self.lesson_commit(insert_after(BASE, "| C1 ", row("C2", NEW[0]), row("C3", NEW[1])))
+        self.judge(head)
+        rc, got, log = self.verdict(head)
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(got, {"rule": "LESSON-ONLY", "head": head, "staging": self.staging, "main": self.main}, log)
+
+    def test_a_real_sync_pass_is_OTHER(self) -> None:
+        self.main = self.repo.commit([self.main], {"hooks/x.sh": "echo\n"}, "feat: x\n")
+        self.judge(self.main)
+        rc, got, log = self.verdict(self.main)
+        self.assertEqual((rc, got.get("rule")), (0, "OTHER"), log)
+
+    def test_a_real_retract_pass_is_OTHER(self) -> None:
+        cand = insert_after(BASE, "| C1 ", row("C2", NEW[0]), row("C3", NEW[1]))
+        self.staging = self.repo.commit([self.main], {LPATH: cand})
+        head = self.lesson_commit(drop_line(cand, "| C3 "))
+        self.judge(head)
+        self.assertIn("rule RETRACT", (self.rt / "gate" / "gate.out").read_text(encoding="utf-8"))
+        rc, got, log = self.verdict(head)
+        self.assertEqual((rc, got.get("rule")), (0, "OTHER"), log)
+
+    def test_a_real_refusal_is_OTHER(self) -> None:
+        head = self.repo.commit([self.staging], {LPATH: insert_after(BASE, "| C1 ", row("C2", NEW[0])),
+                                                 "README.md": "changed\n"})
+        self.judge(head)
+        self.assertIn("REFUSED", (self.rt / "gate" / "gate.out").read_text(encoding="utf-8"))
+        rc, got, log = self.verdict(head)
+        self.assertEqual((rc, got.get("rule")), (0, "OTHER"), log)
+
+    def test_a_stderr_line_before_a_real_lesson_only_pass_turns_the_step_red(self) -> None:
+        head = self.lesson_commit(insert_after(BASE, "| C1 ", row("C2", NEW[0])))
+        self.judge(head)
+        gate_out = self.rt / "gate" / "gate.out"
+        gate_out.write_text("warning: something on stderr\n" + gate_out.read_text(encoding="utf-8"), encoding="utf-8")
+        rc, got, log = self.verdict(head)
+        self.assertNotEqual(rc, 0, log)
+        self.assertIn("::error::", log)
+
+
 if __name__ == "__main__":
     unittest.main()

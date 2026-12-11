@@ -117,9 +117,29 @@ and `docs/adr/0008-lesson-gate-and-batch-check.md`.
    `docs/adr/0009-dev-brain-merges-lesson-prs-itself.md`). No maintainer action is needed.
    It merges only a PR from a `lesson/...` branch of this repository opened by someone with
    write access, never a fork, and only while `staging` is still the commit the gate read.
-   When it does not merge, its red line on the PR page says why; "staging moved after the gate
-   judged this PR" is handled like the gate's "staging has moved" below. A sync PR and a
-   retract PR are never merged by it: a person merges them.
+   A sync PR and a retract PR are never merged by it: a person merges them. When a lesson PR
+   stays open after its "Lesson gate" check passed, look at the "Lesson auto-merge" job on the
+   PR page:
+   - **Red:** its log's `Not merged: ...` line says why. "staging moved after the gate judged
+     this PR" is handled like the gate's "staging has moved" below. "main moved" means a new
+     gate run is needed: edit the PR's title, or close and reopen it.
+   - **Red on a transient error** ("could not read ...", or GitHub refused with HTTP 5xx), or
+     **cancelled** (grey: GitHub cancels a pending merge job when a third one queues behind it):
+     "Re-run failed jobs" on the run re-runs it. That is safe, because the job re-reads every ref
+     live and merges only the commit the gate judged.
+   - **Skipped** under a green gate: the PR is a draft (mark it ready for review; that runs the
+     gate again), or its branch is not a `lesson/...` branch of this repository (a person merges
+     it, or it is sent again with `/dev-brain:promote-lesson`).
+
+   A red "Lesson auto-merge" job turns the whole workflow run red, and GitHub's failed-run email
+   goes out, while the required check "Lesson gate" stays green. That is expected, not a
+   failure of the gate.
+   A lesson PR that was already open when the auto-merge reached `main` gets no new event by
+   itself: edit its title, or close and reopen it, to run the gate and the job.
+   Apps on v0.1.10 still print a `gh pr merge ... --auto ...` line. Do not type it when "Lesson
+   auto-merge" is red. On a PR the job refused because `staging` moved, the gate's check is
+   still green from the stale verdict, and gh would merge it at once. The repository's "Allow
+   auto-merge" setting does not prevent that: gh merges a PR that is already mergeable directly, even with `--auto` (gh's `pr merge`: auto-merge is used only when the PR is not immediately mergeable).
 
 The Lesson gate (`scripts/lesson_gate.py`; its docstring is the full rule set) refuses a PR
 into `staging` unless it is exactly one commit on the current `staging` tip that either only

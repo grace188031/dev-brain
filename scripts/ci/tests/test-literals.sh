@@ -314,7 +314,7 @@ report "$H" "check 9 reads the arch-docs starters" "check 9 found no arch-docs s
 LG=.github/workflows/lesson-gate.yml
 # lg_job <file> <job id>: that job's lines, from its `  <id>:` line to the next job.
 lg_job() { awk -v j="  $2:" '$0 == j { s = 1; print; next } s && /^  [^[:space:]#]/ { exit } s' "$1"; }
-LG_SHA256=67370eff844e035a7fecee2a73b4e5f3d3ada6b60bb2b8ff58e28b5a001fb955
+LG_SHA256=48234b2ad14f4d0c4d78f420b48ff7e4c48634c92dc88602c96984048aeb8001
 if [ ! -f "$LG" ]; then
   bad "the Lesson gate workflow exists" "missing: $LG"
 else
@@ -550,8 +550,8 @@ report "$H" "ci.yml: --maintainer-edit only under a live label added after this 
 # words, and the merge step) are pinned by their own digests too, so a review sees which one
 # moved. The semantic pins say what each must keep, and each fails on a broken copy below. The
 # blocks' behaviour is tested by scripts/ci/tests/test-lesson-auto-merge.sh.
-AM_VERDICT_SHA256=cb247cf4739897f0913389c4a2b2de81ea8a2f9ae30004663844a5e056c6f1fe
-AM_MERGE_SHA256=d7dfe0954e82191bb4baedb1675740d3d412ee4fa1179eb55efb0c63e8d3c7f8
+AM_VERDICT_SHA256=2c9e4163a2b62458665c6f974270122bd4382dc5996cb9a323ee23f790d2189b
+AM_MERGE_SHA256=380d99cbd2f56d7dc4b77e3afd45c6b74f98c42506743ca8219a6719331fc17d
 AM_SET="set -euo pipe""fail"
 # am_run_block <file> <step name>: that step's `run: |` lines as written.
 am_run_block() {
@@ -579,8 +579,10 @@ automerge_findings() {
   # The job: after the gate, only on its LESSON-ONLY output, a PR from here on a lesson/ branch.
   grep -qxF '    needs: lesson-gate' <<< "$am" || echo "[needs] the auto-merge job does not need the gate job"
   [ "$(grep -cE '^[[:space:]]*if:' "$f")" -eq 1 ] || echo "[needs] not exactly one if: in the file (the auto-merge job's)"
-  grep -qxF "    if: needs.lesson-gate.outputs.rule == 'LESSON-ONLY' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'lesson/')" <<< "$am" \
-    || echo "[needs] the auto-merge job's if: is not the pinned LESSON-ONLY, same-repository, lesson/ condition"
+  grep -qxF "    if: needs.lesson-gate.outputs.rule == 'LESSON-ONLY' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'lesson/') && !github.event.pull_request.draft" <<< "$am" \
+    || echo "[needs] the auto-merge job's if: is not the pinned LESSON-ONLY, same-repository, lesson/, not-draft condition"
+  grep -qxF '    types: [opened, synchronize, reopened, edited, ready_for_review]' "$f" \
+    || echo "[needs] the trigger's types are not exactly opened, synchronize, reopened, edited, ready_for_review (edited re-judges a title or base change, ready_for_review a draft made ready)"
   { [ "$(grep -E '^[[:space:]]*runs-on:' <<< "$am")" = '    runs-on: ubuntu-latest' ] && grep -qxF '    timeout-minutes: 5' <<< "$am"; } \
     || echo "[runner] the auto-merge job is not ubuntu-latest with timeout-minutes: 5"
   n=$(awk '/^    permissions:$/ { p = 1; next } p && /^      [a-z-]+: / { print; next } p { p = 0 }' <<< "$am")
@@ -588,8 +590,10 @@ automerge_findings() {
     || echo "[permissions] the auto-merge job's permissions are not exactly contents: write, pull-requests: read: $n"
   [ "$(grep -cE '^[[:space:]]*permissions:' "$f")" -eq 3 ] || echo "[permissions] not exactly three permissions: keys (the workflow's {} and one per job)"
   grep -qxF 'permissions: {}' "$f" || echo "[permissions] workflow-level permissions is not {}"
-  n=$(grep -nE 'write-all|read-all|secrets\.|uses:|with:|[^a-z]token:|container:|services:|continue-on-error|working-directory|shell:|defaults:' <<< "$am" || true)
-  [ -z "$n" ] || echo "[checkout] the auto-merge job uses an action, a secret, a container or another key it must not: $n"
+  n=$(grep -nE 'write-all|read-all|secrets\.|uses:|with:|[^a-z]token:|container:|services:|continue-on-error|working-directory|shell:|defaults:|environment:|^    env:|^    outputs:|^    strategy:' <<< "$am" || true)
+  [ -z "$n" ] || echo "[checkout] the auto-merge job uses an action, a secret, a container, an environment, a job-level env or another key it must not: $n"
+  n=$(grep -nE 'continue-on-error' "$f" || true)
+  [ -z "$n" ] || echo "[checkout] a continue-on-error in the file (the Judge step or any other could pass a failure): $n"
   # The run text: no checkout, no script, no git, no interpreter beyond bash, jq and gh.
   code=$(grep -vE '^[[:space:]]*#' <<< "$mb" || true)
   [ "$(grep -cE '^        run: \|$' <<< "$am")" -eq 1 ] && [ "$(grep -cE '^[[:space:]]*(- )?run:' <<< "$am")" -eq 1 ] \
@@ -601,12 +605,13 @@ automerge_findings() {
   n=$(printf '%s\n%s\n' "$vb" "$mb" | grep -nE '(^|[;&|[:space:]])set[[:space:]]+\+|shopt[[:space:]]+-u|trap[[:space:]]' || true)
   [ -z "$n" ] || echo "[set] a step turns a strict-mode option off or sets a trap: $n"
   # Every value through env:, the token in the merge step only.
-  want='GH_TOKEN REPO REPO_ID EVENT_NAME PR_NUMBER PR_TITLE BASE_REF BASE_REPO HEAD_REF HEAD_REPO HEAD_REPO_ID HEAD_SHA RULE JUDGED_HEAD JUDGED_STAGING '
+  want='GH_TOKEN REPO REPO_ID EVENT_NAME PR_NUMBER PR_TITLE BASE_REF BASE_REPO HEAD_REF HEAD_REPO HEAD_REPO_ID HEAD_SHA RULE JUDGED_HEAD JUDGED_STAGING JUDGED_MAIN '
   got=$(awk -v n="      - name: $AM_MERGE_STEP" '$0 == n { s = 1; next } s && /^        env:$/ { e = 1; next }
     e && /^          [A-Z_]+: / { k = $1; sub(/:$/, "", k); printf "%s ", k; next } e { exit }' "$f")
   [ "$got" = "$want" ] || echo "[env] the merge step's env keys are not exactly: $want(got: $got)"
   for v in 'GH_TOKEN: ${{ github.token }}' 'RULE: ${{ needs.lesson-gate.outputs.rule }}' 'JUDGED_HEAD: ${{ needs.lesson-gate.outputs.head }}' \
-           'JUDGED_STAGING: ${{ needs.lesson-gate.outputs.staging }}' 'HEAD_SHA: ${{ github.event.pull_request.head.sha }}' \
+           'JUDGED_STAGING: ${{ needs.lesson-gate.outputs.staging }}' 'JUDGED_MAIN: ${{ needs.lesson-gate.outputs.main }}' \
+           'HEAD_SHA: ${{ github.event.pull_request.head.sha }}' 'HEAD_REF: ${{ github.event.pull_request.head.ref }}' \
            'HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}' 'HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}' \
            'REPO_ID: ${{ github.repository_id }}' 'PR_TITLE: ${{ github.event.pull_request.title }}'; do
     grep -qxF "          $v" <<< "$am" || echo "[env] missing the env line: $v"
@@ -616,8 +621,8 @@ automerge_findings() {
   [ "$(grep -E '^      - name: ' <<< "$gate" | tail -n 1)" = "      - name: $AM_VERDICT_STEP" ] \
     || echo "[verdict] the verdict step is not the gate job's last step"
   [ "$(awk '/^    outputs:$/ { o = 1; next } o && /^      [a-z]+: / { print; next } o { o = 0 }' <<< "$gate")" \
-    = "$(printf '      rule: ${{ steps.verdict.outputs.rule }}\n      head: ${{ steps.verdict.outputs.head }}\n      staging: ${{ steps.verdict.outputs.staging }}')" ] \
-    || echo "[verdict] the gate job's outputs are not exactly rule, head and staging from steps.verdict"
+    = "$(printf '      rule: ${{ steps.verdict.outputs.rule }}\n      head: ${{ steps.verdict.outputs.head }}\n      staging: ${{ steps.verdict.outputs.staging }}\n      main: ${{ steps.verdict.outputs.main }}')" ] \
+    || echo "[verdict] the gate job's outputs are not exactly rule, head, staging and main from steps.verdict"
   grep -qxF '        id: verdict' <<< "$gate" || echo "[verdict] no step id: verdict"
   [ "$(grep -cE '^        id:' "$f")" -eq 1 ] || echo "[verdict] not exactly one step id in the file"
   n=$(grep -nE 'GH_TOKEN|token|python|scripts/|gh ' <<< "$vb" || true)
@@ -627,6 +632,12 @@ automerge_findings() {
   grep -qxF '          if [[ "$FIRST" =~ $RE ]] && [ "$N" = 1 ] && [ -f "$D/scan/row-01.txt" ]; then' <<< "$vb" \
     || echo "[verdict] LESSON-ONLY is not given only for the first line, one verdict line and the scanned rows"
   [ "$(grep -c 'RULE=LESSON-ONLY' <<< "$vb")" -eq 1 ] || echo "[verdict] RULE=LESSON-ONLY is set other than once"
+  # Rows scanned (only a LESSON-ONLY pass writes them) but no verdict recognised: red, never a silent skip.
+  { grep -qxF '          if [ "$RULE" != LESSON-ONLY ] && [ -f "$D/scan/row-01.txt" ]; then' <<< "$vb" \
+    && [ "$(grep -A2 -xF '          if [ "$RULE" != LESSON-ONLY ] && [ -f "$D/scan/row-01.txt" ]; then' <<< "$vb" | sed -n 3p)" = '            exit 1' ]; } \
+    || echo "[verdict] scanned rows without a recognised LESSON-ONLY line do not fail the step"
+  grep -qxF "          MAIN=\$(\"\${G[@]}\" rev-parse --verify 'refs/remotes/origin/main^{commit}') || MAIN=\"\"" <<< "$vb" \
+    || echo "[verdict] main is not the rev-parsed refs/remotes/origin/main the judge read"
   # The conditions of invariant 2, each a line that ends the step.
   for v in '[ "$RULE" = LESSON-ONLY ] || no ' '[ "$JUDGED_HEAD" = "$HEAD_SHA" ] || no ' '[ "$EVENT_NAME" = pull_request_target ] || no ' \
            '[ "$BASE_REF" = staging ] || no ' '[ "$BASE_REPO" = "$REPO" ] || no ' '[ "$HEAD_REPO" = "$REPO" ] || no ' \
@@ -637,17 +648,45 @@ automerge_findings() {
            "pr '.head.sha == \$v' \"\$HEAD_SHA\" || no " "pr '.title == \$v' \"\$PR_TITLE\" || no " \
            "pr '.base.ref == \"staging\" and .base.repo.full_name == \$v' \"\$REPO\" || no " \
            "jq -e '.permission == \"admin\" or .permission == \"write\"' \"\$D/permission.json\" > /dev/null || no " \
-           "jq -e --arg s \"\$JUDGED_STAGING\" '.ref == \"refs/heads/staging\" and .object.type == \"commit\" and .object.sha == \$s' \"\$D/staging.json\" > /dev/null \\"; do
+           "jq -e --arg s \"\$JUDGED_STAGING\" '.ref == \"refs/heads/staging\" and .object.type == \"commit\" and .object.sha == \$s' \"\$D/staging.json\" > /dev/null \\" \
+           "jq -e --arg s \"\$JUDGED_MAIN\" '.ref == \"refs/heads/main\" and .object.type == \"commit\" and .object.sha == \$s' \"\$D/main.json\" > /dev/null \\" \
+           'gh api "repos/$REPO/git/ref/heads/main" > "$D/main.json" || no ' \
+           "pr '.head.ref == \$v' \"\$HEAD_REF\" || no " \
+           "pr '.state == \"open\" and .merged == false and .draft == false' \"\" || no " \
+           "pr '.base.ref == \"staging\" and .base.repo.full_name == \$v' \"\$REPO\" || no \"the PR was retargeted.\"" \
+           "jq -e 'type == \"object\"' \"\$D/pr.json\" > /dev/null || no " \
+           '[ "${#HEAD_REF}" -le 200 ] || no ' \
+           '[[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || no ' '[[ "$JUDGED_STAGING" =~ ^[0-9a-f]{40}$ ]] || no ' \
+           '[[ "$JUDGED_MAIN" =~ ^[0-9a-f]{40}$ ]] || no ' '[[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]] || no ' \
+           '[[ "$REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || no ' '[[ "$REPO_ID" =~ ^[1-9][0-9]*$ ]] || no ' \
+           "AUTHOR=\$(jq -r '.user.login // \"\"' \"\$D/pr.json\")" \
+           '[[ "$AUTHOR" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || no ' \
+           'gh api "repos/$REPO/collaborators/$AUTHOR/permission" > "$D/permission.json" || no ' \
+           "jq -e '.merged == true and (.sha | type == \"string\" and test(\"^[0-9a-f]{40}\$\"))' \"\$D/merge.json\" > /dev/null || no "; do
     grep -qF -- "          $v" <<< "$mb" || echo "[conditions] the check is missing or changed: $v"
   done
+  # The two PR reads before the merge: the first, and once more right before it.
+  [ "$(grep -cxF '          gh api "repos/$REPO/pulls/$PR_NUMBER" > "$D/pr.json" || no "could not read the PR again."' <<< "$mb")" -eq 1 ] \
+    || echo "[conditions] the PR is not read once more right before the merge"
+  [ "$(grep -c 'collaborators/' <<< "$code")" -eq 1 ] || echo "[conditions] the permission is read other than once, for \$AUTHOR"
   grep -qxF '          no() { echo "::error::Not merged: $1"; exit 1; }' <<< "$mb" || echo "[conditions] no() does not end the step with exit 1"
   # The merge: one REST call, merge method, bound to the judged head; no other merge form.
   [ "$(grep -c -- '-X PUT' <<< "$code")" -eq 1 ] \
-    && grep -qxF '          gh api -X PUT "repos/$REPO/pulls/$PR_NUMBER/merge" -f merge_method=merge -f sha="$HEAD_SHA" \' <<< "$code" \
-    || echo "[merge] the merge is not the one pinned PUT pulls/<n>/merge line (merge method, sha bound)"
-  n=$(grep -niE 'squash|rebase|--auto|gh[[:space:]]+(.*[[:space:]])?pr[[:space:]]|merge-async|/merges|graphql|mutation|-X[[:space:]]+(POST|PATCH|DELETE)|--method' <<< "$code" || true)
+    && grep -qxF '          if ! gh api -X PUT "repos/$REPO/pulls/$PR_NUMBER/merge" -f merge_method=merge -f sha="$HEAD_SHA" \' <<< "$code" \
+    && grep -qxF '            -f commit_title="Merge pull request #$PR_NUMBER from ${REPO%%/*}/$HEAD_REF" -f commit_message="$PR_TITLE" > "$D/merge.json" 2> "$D/merge.err"; then' <<< "$code" \
+    || echo "[merge] the merge is not the one pinned PUT pulls/<n>/merge call (merge method, sha bound, -f fields, its stderr kept out of the log)"
+  n=$(grep -nE -- '(^|[[:space:]])(-F|--field|--input|--raw-field)([[:space:]=]|$)' <<< "$code" || true)
+  [ -z "$n" ] || echo "[merge] a -F, --field, --input or --raw-field (a value could be read as @file): $n"
+  # A refusal: the PR re-read (merged at the judged head: nothing to do), only the HTTP code printed.
+  { grep -qxF '            if pr '"'"'.merged == true and .head.sha == $v'"'"' "$HEAD_SHA"; then' <<< "$code" \
+    && grep -qxF '            ERR=$(cat "$D/merge.err")' <<< "$code" \
+    && grep -qxF '            if [[ "$ERR" =~ \(HTTP\ ([0-9]{3})\) ]]; then CODE=${BASH_REMATCH[1]}; fi' <<< "$code"; } \
+    || echo "[merge] a refused merge is not re-read, or its code not taken from gh's (HTTP nnn)"
+  n=$(grep -nE '(echo|printf|cat)[^|]*(\$ERR|\$\{ERR|merge\.err)' <<< "$code" | grep -vxF '[0-9]*:            ERR=$(cat "$D/merge.err")' | grep -vE '^[0-9]+:            ERR=\$\(cat "\$D/merge\.err"\)$' || true)
+  [ -z "$n" ] || echo "[merge] gh's error text is printed (it may echo text the PR controls): $n"
+  n=$(grep -nE '[Ss]quash|[Rr]ebase|--auto|gh[[:space:]]+pr[[:space:]]|gh[[:space:]]+(.*[[:space:]])?pr[[:space:]]+merge|merge-async|/merges|[Gg]raph[Qq][Ll]|mutation|-X[[:space:]]+(POST|PATCH|DELETE)|--method' <<< "$code" || true)
   [ -z "$n" ] || echo "[merge] another merge form or write call: $n"
-  [ "$(grep -cE '(^|[^[:alnum:]_-])gh[[:space:]]+api' <<< "$code")" -eq 5 ] || echo "[merge] not exactly five gh api calls (the PR, the permission, staging, the merge, the merge commit)"
+  [ "$(grep -cE '(^|[^[:alnum:]_-])gh[[:space:]]+api' <<< "$code")" -eq 8 ] || echo "[merge] not exactly eight gh api calls (the PR, the permission, staging, main, the PR again, the merge, the PR after a refusal, the merge commit)"
   grep -qF "'[.parents[].sha] == [\$s, \$h]'" <<< "$code" || echo "[merge] the merge commit's parents are not checked against the judged staging and head"
   # One merge at a time, and nothing else may cancel the gate.
   { grep -qxF '    concurrency:' <<< "$am" && grep -qxF '      group: lesson-auto-merge' <<< "$am" && grep -qxF '      cancel-in-progress: false' <<< "$am"; } \
@@ -675,11 +714,13 @@ if [ -f "$LG" ]; then
     grep -qF "[$1]" <<< "$got" || H="${H}$1: no finding for: $2 '$3' -> '$4' (got: $got)"$'\n'
   }
   # shellcheck disable=SC2016  # literal workflow text
-  AM_IF="    if: needs.lesson-gate.outputs.rule == 'LESSON-ONLY' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'lesson/')"
+  AM_IF="    if: needs.lesson-gate.outputs.rule == 'LESSON-ONLY' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'lesson/') && !github.event.pull_request.draft"
   # shellcheck disable=SC2016  # literal workflow text
   AM_D='          D="$RUNNER_TEMP/automerge"'
   # shellcheck disable=SC2016  # literal workflow text
-  AM_PUT='          gh api -X PUT "repos/$REPO/pulls/$PR_NUMBER/merge" -f merge_method=merge -f sha="$HEAD_SHA" \'
+  AM_PUT='          if ! gh api -X PUT "repos/$REPO/pulls/$PR_NUMBER/merge" -f merge_method=merge -f sha="$HEAD_SHA" \'
+  # shellcheck disable=SC2016  # literal workflow text
+  AM_PUT2='            -f commit_title="Merge pull request #$PR_NUMBER from ${REPO%%/*}/$HEAD_REF" -f commit_message="$PR_TITLE" > "$D/merge.json" 2> "$D/merge.err"; then'
   acase digest after "$AM_D" '          true'
   # shellcheck disable=SC2016  # literal workflow text
   acase digest replace '          RULE=OTHER' '          RULE=LESSON-ONLY'
@@ -722,7 +763,11 @@ if [ -f "$LG" ]; then
   acase conditions replace '          no() { echo "::error::Not merged: $1"; exit 1; }' '          no() { echo "::error::Not merged: $1"; }'
   acase merge replace "$AM_PUT" "${AM_PUT/merge_method=merge/merge_method=squash}"
   # shellcheck disable=SC2016  # literal workflow text
-  acase merge replace "$AM_PUT" '          gh api -X PUT "repos/$REPO/pulls/$PR_NUMBER/merge" -f merge_method=merge \'
+  acase merge replace "$AM_PUT" '          if ! gh api -X PUT "repos/$REPO/pulls/$PR_NUMBER/merge" -f merge_method=merge \'
+  acase merge replace "$AM_PUT2" "${AM_PUT2/-f commit_message=/-F commit_message=}"
+  acase merge replace "$AM_PUT2" "${AM_PUT2/ 2> \"\$D\/merge.err\"/}"
+  acase merge replace '            ERR=$(cat "$D/merge.err")' $'            ERR=$(cat "$D/merge.err")\n            echo "$ERR"'
+  acase merge replace "            if pr '.merged == true and .head.sha == \$v' \"\$HEAD_SHA\"; then" '            if false; then'
   # shellcheck disable=SC2016  # literal workflow text
   acase merge after "$AM_D" '          gh pr merge "$PR_NUMBER" --auto --merge'
   acase merge after "$AM_D" '          gh api graphql -f query=x'
@@ -731,8 +776,30 @@ if [ -f "$LG" ]; then
   # shellcheck disable=SC2016  # literal workflow text
   acase concurrency replace '      group: lesson-auto-merge' '      group: ${{ github.run_id }}'
   acase concurrency replace '      cancel-in-progress: false' '      cancel-in-progress: true'
+  acase needs replace '    types: [opened, synchronize, reopened, edited, ready_for_review]' '    types: [opened, synchronize, reopened, ready_for_review]'
+  acase needs replace "$AM_IF" "${AM_IF% && !github.event.pull_request.draft}"
+  acase checkout replace '    name: Lesson auto-merge' $'    name: Lesson auto-merge\n    environment: x'
+  acase checkout replace '    needs: lesson-gate' $'    needs: lesson-gate\n    env:\n      X: y'
+  acase checkout replace '      - name: Judge' $'      - name: Judge\n        continue-on-error: true'
+  acase env replace '          JUDGED_MAIN: ${{ needs.lesson-gate.outputs.main }}' '          JUDGED_MAIN: x'
+  acase verdict replace '      main: ${{ steps.verdict.outputs.main }}' '      main: x'
+  acase verdict replace '          if [ "$RULE" != LESSON-ONLY ] && [ -f "$D/scan/row-01.txt" ]; then' '          if false; then'
+  for w in "          [[ \"\$JUDGED_MAIN\" =~ ^[0-9a-f]{40}\$ ]] || no \"the main commit the gate read is not 40 hex characters.\"" \
+           "          jq -e 'type == \"object\"' \"\$D/pr.json\" > /dev/null || no \"the PR read is not a JSON object.\"" \
+           "          pr '.head.ref == \$v' \"\$HEAD_REF\" || no \"the PR's head branch is not the one the gate judged.\"" \
+           "          [[ \"\$AUTHOR\" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}\$ ]] || no \"the PR's author is not a user login.\"" \
+           "          [ \"\${#HEAD_REF}\" -le 200 ] || no \"the head branch name is over 200 characters.\"" \
+           "          [[ \"\$PR_NUMBER\" =~ ^[1-9][0-9]{0,9}\$ ]] || no \"the PR number is not a number.\"" \
+           "          gh api \"repos/\$REPO/git/ref/heads/main\" > \"\$D/main.json\" || no \"could not read main.\"" \
+           "          pr '.base.ref == \"staging\" and .base.repo.full_name == \$v' \"\$REPO\" || no \"the PR was retargeted.\"" \
+           "          jq -e '.merged == true and (.sha | type == \"string\" and test(\"^[0-9a-f]{40}\$\"))' \"\$D/merge.json\" > /dev/null || no \"the merge answer does not say merged.\""; do
+    acase conditions replace "$w" '          :'
+  done
+  acase conditions replace "          AUTHOR=\$(jq -r '.user.login // \"\"' \"\$D/pr.json\")" "          AUTHOR=\$(jq -r '.user.login' \"\$D/pr.json\")"
+  acase conditions replace '          gh api "repos/$REPO/collaborators/$AUTHOR/permission" > "$D/permission.json" || no "could not read the author'"'"'s permission."' \
+    '          gh api "repos/$REPO/collaborators/${REPO%%/*}/permission" > "$D/permission.json" || no "could not read the author'"'"'s permission."'
   rm -rf "$AT"
-  report "$H" "lesson-gate.yml: every section-11e check fails on a broken copy (digests, jobs, needs/if, runner, permissions, actions and keys, run text, set line, env, verdict, conditions, merge call, concurrency)" "lesson-gate.yml: a section-11e check passed a broken copy"
+  report "$H" "lesson-gate.yml: every section-11e check fails on a broken copy (digests, jobs, needs/if/types, runner, permissions, actions and forbidden keys, run text, set line, env, verdict, conditions, merge call and its refusal, concurrency)" "lesson-gate.yml: a section-11e check passed a broken copy"
 fi
 
 # 12. The lesson batch notice (.github/workflows/lesson-batch-notice.yml): a daily run with a
@@ -1073,6 +1140,23 @@ grep -qF 'manifest --write <S>/manifest.json <S>/rows/* <S>/kept/*.txt <S>/commi
   || H="${H}the manifest does not cover every file the scan read"$'\n'
 # shellcheck disable=SC2016  # literal command text
 grep -qF 'A non-zero `rc` stops the run before the push: print the gate' "$PL" || H="${H}a local gate refusal no longer stops the run before the push"$'\n'
+# The branch is one dev-brain's auto-merge job merges: step 6 states the job's exact pattern,
+# and the scan call, which writes the manifest the push needs, refuses any other name first.
+LRE=$(sed -n "s/^          LESSON_RE='\(.*\)'\$/\1/p" .github/workflows/lesson-gate.yml)
+if [ -z "$LRE" ]; then
+  H="${H}lesson-gate.yml has no LESSON_RE line to compare with"$'\n'
+else
+  grep -qF -- "\`$LRE\`" "$PL" || H="${H}step 6 does not state the auto-merge job's branch pattern exactly: $LRE"$'\n'
+  # shellcheck disable=SC2016  # literal command text
+  grep -qF -- "   git -C <D> branch --show-current > <S>/branch.txt && grep -qxE '$LRE' <S>/branch.txt && [ \"\$(wc -c < <S>/branch.txt)\" -le 201 ] && python3 \${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan " "$PL" \
+    || H="${H}the scan call does not first hold <S>/branch.txt to the job's pattern and 200 characters"$'\n'
+  for b in lesson/app-2026-12-09-quote-globs lesson/my-app-2-2026-12-10-pin-every-sha-and-2-more-9; do
+    grep -qxE -- "$LRE" <<< "$b" || H="${H}the pattern refuses a name step 6 gives: $b"$'\n'
+  done
+  for b in lesson/my-app-2-2026-12-10-a--b lesson/app-2026-12-10-pin- lesson/-app-2026-12-10-x lesson/app-2026-12-10; do
+    ! grep -qxE -- "$LRE" <<< "$b" || H="${H}the pattern takes a name step 6 rules out: $b"$'\n'
+  done
+fi
 c=$(grep -nF 'git -C <D> commit -q -F <S>/commit.txt' "$PL" | head -1 | cut -d: -f1)
 gt=$(grep -nF 'scripts/lesson_gate.py --repo <D> --head <head sha>' "$PL" | head -1 | cut -d: -f1)
 pu=$(grep -nF -- '--same <S>/row.diff <S>/commit.diff && git -C <D> push -u origin HEAD' "$PL" | head -1 | cut -d: -f1)
