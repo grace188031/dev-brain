@@ -236,7 +236,15 @@ Docs:
     row (`row-<id>.txt`, `row-<id>.origin.txt`, `row-<id>.prevents.txt`, all in the manifest),
     refuses a row without exactly the 4 cells `append` writes, and `same-text --row LESSON
     ORIGIN PREVENTS ROW` compares all three with the files shown (`--pair` is gone).
-    `/dev-brain:promote-lesson` step 9 and its pins follow.
+    `/dev-brain:promote-lesson` step 9 and its pins follow. In the verifier's round:
+    `--write-rows` reads every cell from the staged diff's own added line, and exits 2 with
+    nothing written when the clone's file holds another line at that number (a working-tree
+    edit after `git add` could otherwise put text the user never saw into the commit), and
+    `same-text --rows-dir <S>/rows` fails unless every staged row is compared exactly once (one
+    `--row` for two staged rows used to pass). When the final scan refuses `<S>/body.md` or
+    `<S>/commit.txt` for a class no lesson file shows (an attribution line or link in the
+    body), the command rewrites that file from its template and scans once more; only a second
+    refusal stops the run.
   - **The final scan reads the commit message and the PR title as the Lesson gate does.** It
     refused the `Co-Authored-By: <name> <noreply@anthropic.com>` trailer the gate allows, which
     stopped the whole run at step 9. A `--gate-message` or `--gate-title` file is now shape- and
@@ -263,7 +271,13 @@ Known limits, planned for v0.1.11 (found by this release's batch review or earli
 not fixed):
 
 - The plugin helpers' output paths (`lesson-text --out`, `manifest --write`, `sweep --json`)
-  can name any path, and the Bash guard passes them.
+  can name any path, the guard's own configuration file `.claude/guard.conf` included, and the
+  Bash guard passes them.
+- A bullet line with a `|` directly after a table row, with no blank line between, is a lesson
+  for `lesson-text` and unparsed for the sweep (older than this release).
+- The second reading roughly doubles `sweep --count`'s time, so a 1 MiB project lessons file of
+  very short lines can make the session-start line go silent (the 5-second watchdog still holds:
+  the session starts, the line is just missing).
 - The lesson commit's author name and email are not shown in the publish confirmation or
   scanned (the gate does not judge them either).
 - `dedupe` prints the nearest `staging` rows' text, which no maintainer has reviewed yet, into

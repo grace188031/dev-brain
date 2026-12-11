@@ -106,20 +106,23 @@ could get wrong, so none of them depends on the model noticing:
           /dev-brain:save Step 11a on the merged PR's diff. Exit 2 when F is
           not a diff. --expect N: exit 2 unless exactly N lines are added.
           --write-rows DIR (needs --file; exit 2 without it): each row's cells,
-          as the row holds them, to DIR/row-<id>.txt (lesson),
-          DIR/row-<id>.origin.txt and DIR/row-<id>.prevents.txt (DIR new, or
-          holding only row files, which are replaced), after the Lesson gate's
-          R1, R2 and R10 on each whole row (exit 1, `REFUSED <id>: ...`, no file
-          written). A row without exactly the 4 cells append writes is exit 2.
+          read from the diff's own + line (the staged text), to DIR/row-<id>.txt
+          (lesson), DIR/row-<id>.origin.txt and DIR/row-<id>.prevents.txt (DIR
+          new, or holding only row files, which are replaced), after the Lesson
+          gate's R1, R2 and R10 on each whole row (exit 1, `REFUSED <id>: ...`,
+          no file written). Exit 2, nothing written, when the file's line at
+          that number is not the diff's line (the working tree changed after
+          `git add`) or a row has other than the 4 cells append writes.
   lesson-text --file F --line N --out OUT
           The lesson that starts on line N of F, as parse_file reads it (a
           Lesson cell, or a bullet with its continuation lines joined by one
           space), to OUT. Exit 2 when no lesson starts there.
-  same-text --row LESSON ORIGIN PREVENTS ROW [--row ...]
+  same-text --rows-dir DIR --row LESSON ORIGIN PREVENTS ROW [--row ...]
           Each shown file (the lesson line, the origin string, the preventing
           rule), escaped as append writes it (every `|` as `\\|`), equals its
           staged cell (ROW = DIR/row-<id>.txt of --write-rows, and its .origin
-          and .prevents files). Exit 0 all equal, 1 a difference.
+          and .prevents files), and every row of DIR is given exactly once.
+          Exit 0 all equal, 1 a difference or a row not compared once.
   manifest --write M FILE... | --verify M [--same A B]... [--same-dir A B]...
           The sha256 of every file that leaves, written after the final scan;
           --verify proves none changed since (the user's yes covers exactly
@@ -1501,7 +1504,8 @@ def added_lines(diff: str, only: str | None, merged: Path | None = None) -> list
                 flush()
                 got = row_lesson(line)
                 if got and got[1].strip() and not SKIP_MARK.search(line):
-                    out.append({"path": path, "line": no, "id": got[0], "text": got[1]})
+                    # "raw": the diff's own + line, for --write-rows (cmd_added drops it from the output)
+                    out.append({"path": path, "line": no, "id": got[0], "text": got[1], "raw": line})
                 continue
             bm = re.match(r"^[-*] +(.*)$", line)
             if bm:
@@ -1524,6 +1528,7 @@ def cmd_added(args: argparse.Namespace) -> int:
     if not diff.strip() and not args.allow_empty:
         raise ParseError(f"{args.diff_file}: empty diff (a failed git diff?); pass --allow-empty when empty is expected")
     got = added_lines(diff, args.path)
+    staged = {g["line"]: g.pop("raw") for g in got if "raw" in g}   # line number -> the diff's + line
     if args.file:
         # The lesson text comes from the merged file, read with its table headers;
         # the diff only says which lines are new.
@@ -1545,11 +1550,19 @@ def cmd_added(args: argparse.Namespace) -> int:
         if out.exists() and (not out.is_dir() or any(not re.fullmatch(r"row-.+\.txt", p.name) for p in out.iterdir())):
             raise ParseError(f"{out}: exists and holds something other than row files")
         file_lines = read_text(Path(args.file)).split("\n")
-        # Every cell of every row, as append_row writes it: id, lesson, origin, preventing rule.
-        # A row with any other cell count is refused: a cell the user was not shown would leave.
-        cells = {}
+        # Every cell of every row is read from the staged diff's own + line, the text the commit
+        # will carry; the file (read for its table headers) must hold that same line at that
+        # number, or the working tree changed after `git add` and the rows are refused (batch
+        # review v0.1.10, N1). As append_row writes it: id, lesson, origin, preventing rule; any
+        # other cell count is refused: a cell the user was not shown would leave.
+        cells, rows = {}, {}
         for g in got:
-            c = split_cells(file_lines[g["line"] - 1])
+            raw = staged.get(g["line"])
+            if raw is None or g["line"] > len(file_lines) or file_lines[g["line"] - 1] != raw:
+                raise ParseError(f"{g['id']}: line {g['line']} of {args.file} is not the staged row (the working "
+                                 "tree changed after git add): stage the file again, or start over")
+            rows[g["id"]] = raw
+            c = split_cells(raw)
             if len(c) != 4 or c[0] != g["id"]:
                 raise ParseError(f"{g['id']}: the staged row does not have the 4 cells append writes "
                                  "(id, lesson, origin, preventing rule)")
@@ -1558,7 +1571,7 @@ def cmd_added(args: argparse.Namespace) -> int:
         # cap counts every cell), before the question: a refusal names the row's id.
         content_findings = _gate().content_findings
         refused = [f"REFUSED {g['id']}: gate R1/R2/R10: {why}" for g in got
-                   for why in content_findings(file_lines[g["line"] - 1])]
+                   for why in content_findings(rows[g["id"]])]
         if refused:
             for line in refused:
                 print(line)
@@ -1643,12 +1656,26 @@ def cmd_same_text(args: argparse.Namespace) -> int:
     """Each --row LESSON ORIGIN PREVENTS ROW: every cell of the staged row that
     added-lines --write-rows wrote (ROW = DIR/row-<id>.txt, with row-<id>.origin.txt and
     row-<id>.prevents.txt beside it) equals the file the user was shown, escaped as
-    append_row writes it: the lesson line, the origin string and the preventing rule."""
+    append_row writes it: the lesson line, the origin string and the preventing rule.
+    --rows-dir DIR (the --write-rows directory): every row of DIR is compared exactly once, so
+    a staged row with no --row, or one given twice, fails (batch review v0.1.10, N2)."""
     bad = []
+    rows_dir = Path(args.rows_dir).resolve()
+    want = sorted(p.name for p in rows_dir.iterdir()
+                  if re.fullmatch(r"row-.+\.txt", p.name) and not p.name.endswith((".origin.txt", ".prevents.txt"))) \
+        if rows_dir.is_dir() else []
+    given = [Path(r[3]).name for r in args.row]
+    if not want:
+        bad.append(f"EMPTY {args.rows_dir}: no staged row to compare")
+    for name in want:
+        if given.count(name) != 1:
+            bad.append(f"NOT COMPARED ONCE {rows_dir / name}: given {given.count(name)} time(s), want exactly 1")
     for lesson, origin, prevents, row in args.row:
         rp = Path(row)
         if not re.fullmatch(r"row-.+\.txt", rp.name) or rp.name.endswith((".origin.txt", ".prevents.txt")):
             raise ParseError(f"{row}: not a row-<id>.txt file of added-lines --write-rows")
+        if rp.resolve().parent != rows_dir:
+            raise ParseError(f"{row}: not in --rows-dir {args.rows_dir}")
         stem = rp.name[:-len(".txt")]
         for what, shown, staged in (("lesson", lesson, rp), ("origin", origin, rp.with_name(f"{stem}.origin.txt")),
                                     ("prevents", prevents, rp.with_name(f"{stem}.prevents.txt"))):
@@ -1875,6 +1902,7 @@ def main(argv: list[str] | None = None) -> int:
     lt.add_argument("--line", type=int, required=True)
     lt.add_argument("--out", required=True)
     t = sub.add_parser("same-text")
+    t.add_argument("--rows-dir", required=True, help="the --write-rows directory: each of its rows compared exactly once")
     t.add_argument("--row", nargs=4, action="append", required=True, metavar=("LESSON", "ORIGIN", "PREVENTS", "ROW"))
     m = sub.add_parser("manifest")
     g = m.add_mutually_exclusive_group(required=True)

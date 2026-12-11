@@ -1526,14 +1526,16 @@ class HelperCommandTests(Tmp):
         lesson = self.write("lesson-1.txt", "Use `a|b` in the pattern.\n")
         origin = self.write("origin-1.txt", "app, 2026-12-03\n")
         prevents = self.write("prevents-1.txt", "doctrine\n")
+        rows = str(self.dir / "rows")
         row = self.write("rows/row-C1.txt", "Use `a\\|b` in the pattern.")
-        other = self.write("rows/row-C2.txt", "Use `a|b` in the patterns.")
-        for r_id in ("C1", "C2"):
-            self.write(f"rows/row-{r_id}.origin.txt", "app, 2026-12-03")
-            self.write(f"rows/row-{r_id}.prevents.txt", "doctrine")
+        self.write("rows/row-C1.origin.txt", "app, 2026-12-03")
+        self.write("rows/row-C1.prevents.txt", "doctrine")
         cells = (str(lesson), str(origin), str(prevents))
-        self.assertEqual(run("same-text", "--row", *cells, str(row)).returncode, 0)
-        r = run("same-text", "--row", *cells, str(row), "--row", *cells, str(other))
+        self.assertEqual(run("same-text", "--rows-dir", rows, "--row", *cells, str(row)).returncode, 0)
+        other = self.write("rows/row-C2.txt", "Use `a|b` in the patterns.")
+        self.write("rows/row-C2.origin.txt", "app, 2026-12-03")
+        self.write("rows/row-C2.prevents.txt", "doctrine")
+        r = run("same-text", "--rows-dir", rows, "--row", *cells, str(row), "--row", *cells, str(other))
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("row-C2.txt", r.stdout)
 
@@ -1960,14 +1962,14 @@ class BatchReviewV0110Tests(Tmp):
         origin = self.write("kept/origin-1.txt", "app, 2026-12-10\n")
         prevents = self.write("kept/prevents-1.txt", "`wait-green.sh`\n")
         row = str(out / "row-P9.txt")
-        r = run("same-text", "--row", str(lesson), str(origin), str(prevents), row)
+        r = run("same-text", "--rows-dir", str(out), "--row", str(lesson), str(origin), str(prevents), row)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         for shown, what in ((self.write("kept/origin-2.txt", "orchid, 2026-12-10\n"), "origin"),
                             (self.write("kept/prevents-2.txt", "doctrine\n"), "prevents")):
             with self.subTest(what=what):
                 args = [str(lesson), str(shown if what == "origin" else origin),
                         str(shown if what == "prevents" else prevents), row]
-                r = run("same-text", "--row", *args)
+                r = run("same-text", "--rows-dir", str(out), "--row", *args)
                 self.assertEqual(r.returncode, 1, r.stdout)
                 self.assertIn(what, r.stdout)
         # the lesson-only form is gone: a call can no longer leave two cells unchecked
@@ -2013,6 +2015,57 @@ class BatchReviewV0110Tests(Tmp):
         r = run("sweep", *args)
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("already in dev-brain: 1", r.stdout)
+
+    # N1. the row files are the staged diff's text, never a working-tree edit made after `git add`
+    def test_write_rows_refuses_a_worktree_that_differs_from_the_staged_row(self) -> None:
+        repo = self.dir / "clone"
+        repo.mkdir()
+        g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True)  # noqa: E731
+        g("init", "-q")
+        g("config", "user.email", "t@example.invalid")
+        g("config", "user.name", "t")
+        lessons = repo / "LESSONS.md"
+        lessons.write_text(CORPUS, encoding="utf-8")
+        g("add", "LESSONS.md")
+        g("-c", "commit.gpgsign=false", "commit", "-qm", "init")
+        lesson = "Quote every glob in zsh scripts and iterate with while read."
+        lc.append_row(lessons, "P", lesson, "wrong-origin, 2026-12-10", "wrong rule")
+        g("add", "LESSONS.md")
+        g("restore", "--worktree", "--source=HEAD", "LESSONS.md")
+        lc.append_row(lessons, "P", lesson, "app, 2026-12-10", "doctrine")     # never staged
+        diff = self.write("row.diff", g("diff", "--cached", "-U0", "--no-color").stdout)
+        out = self.dir / "rows"
+        r = run("added-lines", "--diff-file", str(diff), "--path", "LESSONS.md", "--file", str(lessons),
+                "--expect", "1", "--write-rows", str(out))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("staged", r.stderr)
+        self.assertFalse(out.exists())
+        g("add", "LESSONS.md")                       # staged and working tree agree again: passes
+        diff = self.write("row.diff", g("diff", "--cached", "-U0", "--no-color").stdout)
+        r = run("added-lines", "--diff-file", str(diff), "--path", "LESSONS.md", "--file", str(lessons),
+                "--expect", "1", "--write-rows", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((out / "row-P3.origin.txt").read_text(encoding="utf-8"), "app, 2026-12-10")
+
+    # N2. same-text compares every row set --write-rows wrote, each exactly once
+    def test_same_text_needs_every_staged_row(self) -> None:
+        out = self.dir / "rows"
+        for rid, text in (("P9", "Use globs."), ("P10", "Quote paths.")):
+            self.write(f"rows/row-{rid}.txt", text)
+            self.write(f"rows/row-{rid}.origin.txt", "app")
+            self.write(f"rows/row-{rid}.prevents.txt", "doctrine")
+        k1 = [str(self.write("kept/lesson-1.txt", "Use globs.\n")), str(self.write("kept/origin-1.txt", "app\n")),
+              str(self.write("kept/prevents-1.txt", "doctrine\n"))]
+        k2 = [str(self.write("kept/lesson-2.txt", "Quote paths.\n")), k1[1], k1[2]]
+        one = ["--row", *k1, str(out / "row-P9.txt")]
+        two = ["--row", *k2, str(out / "row-P10.txt")]
+        r = run("same-text", "--rows-dir", str(out), *one)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("row-P10.txt", r.stdout)
+        self.assertEqual(run("same-text", "--rows-dir", str(out), *one, *one, *two).returncode, 1)
+        r = run("same-text", "--rows-dir", str(out), *one, *two)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(run("same-text", *one, *two).returncode, 2)      # --rows-dir is required
 
     # F. --write-rows without the merged file skipped the gate's row rules
     def test_write_rows_needs_the_file(self) -> None:

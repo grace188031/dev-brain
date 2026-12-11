@@ -365,19 +365,22 @@ confirmation`.
    ```
    Then everything that leaves passes the scan at this last moment, or the call exits 1 and the
    flow does not go on (nothing is committed). The rows as staged are read back from the staged
-   diff, every cell of each (exactly one row per kept lesson, each with the 4 cells `append`
-   writes): `<S>/rows/row-<id k>.txt` (the lesson), `row-<id k>.origin.txt` and
-   `row-<id k>.prevents.txt`. Each cell must be the file the user will be shown, as `append`
-   escapes it (every `|` as `\|`):
+   diff, every cell of each from the diff's own added line (exactly one row per kept lesson,
+   each with the 4 cells `append` writes): `<S>/rows/row-<id k>.txt` (the lesson),
+   `row-<id k>.origin.txt` and `row-<id k>.prevents.txt`. `added-lines` exits 2 and writes
+   nothing when the clone's file no longer holds that line at that number (the working tree
+   changed after the `git add`): stop the run. Each cell must be the file the user will be
+   shown, as `append` escapes it (every `|` as `\|`):
    ```bash
    git -C <D> diff --cached -U0 --no-color > <S>/row.diff && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py added-lines --diff-file <S>/row.diff --path skills/lessons/LESSONS.md --file <D>/skills/lessons/LESSONS.md --expect <number of kept lessons> --write-rows <S>/rows
-   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py same-text --row <S>/kept/lesson-<k>.txt <S>/kept/origin-<k>.txt <S>/kept/prevents-<k>.txt <S>/rows/row-<id k>.txt
+   python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py same-text --rows-dir <S>/rows --row <S>/kept/lesson-<k>.txt <S>/kept/origin-<k>.txt <S>/kept/prevents-<k>.txt <S>/rows/row-<id k>.txt
    ```
    `added-lines` also runs the Lesson gate's row rules on each WHOLE staged row (the 1,500
    character cap counts every cell): exit 1 prints `REFUSED <id>: gate ...`, writes no row file,
    and drops the lesson of that id (as below). (`same-text` takes one `--row` per kept lesson in
-   one call; exit 1 stops the run: a staged cell, the lesson, the origin or the preventing rule,
-   is not the text shown.) Then one call over every file that leaves (shape on each,
+   one call, and `--rows-dir` makes it fail unless every staged row is compared exactly once;
+   exit 1 stops the run: a staged cell, the lesson, the origin or the preventing rule, is not
+   the text shown, or a row was not compared.) Then one call over every file that leaves (shape on each,
    gitleaks on each when it is installed, the gate's row rules on each row and its message rules
    on the commit message and the title), which on a pass writes the manifest that binds the
    user's yes to exactly these bytes. The branch name is written from git itself, so the name
@@ -398,7 +401,10 @@ confirmation`.
    append of step 6 for the rest, and rewrite everything of steps 7 and 8 from the remaining
    lessons (the draft headers' ids, the commit message, the body, the title, and the branch
    name's `-and-<m>-more` count, renaming the branch with `git -C <D> branch -m <new name>` and
-   the same `-2` to `-9` rule) before this scan and the question. Any other refusal stops the
+   the same `-2` to `-9` rule) before this scan and the question. A refusal of `<S>/body.md` or
+   `<S>/commit.txt` for any other class (an attribution line or link added to the body, for
+   example `url`): rewrite that file exactly from its step 8 template and run this call once
+   more; only a second refusal stops the run. Any other refusal stops the
    run: report `not promoted: scan refused <file>: <class>` and clean up. The two `--forbid`
    options are `<FORBID>` of step 2 (given only when a nickname is set; most hits were already
    dropped lesson by lesson in steps 3 and 6).
