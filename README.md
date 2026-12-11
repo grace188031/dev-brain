@@ -107,6 +107,49 @@ A few rules I hold every app to:
 The steps are in `/dev-brain:save` (Step 12) and `/dev-brain:release-review`; the version
 rules are in `scripts/release/release_bump.py`.
 
+## Database design and schema changes
+
+A database mistake is the expensive kind, so every app gets the same design document and the
+same order of work for a table change.
+
+```mermaid
+flowchart LR
+    OWNER["1. Change the schema in the one tool that owns it"] --> MIG["2. Generate the migration with that tool (the agent asks first)"]
+    MIG --> MIRROR["3. Update the mirror model in the backend (locked: needs my approval)"]
+    MIRROR --> CHECK{"4. Owner and mirror match?"}
+    CHECK -- "no" --> MIRROR
+    CHECK -- "yes" --> DOC["5. Regenerate DATABASE.md and commit it"]
+```
+
+What an app gets:
+
+| Piece | What it does |
+|---|---|
+| A design document starter | `plan_sync/DATABASE.md`, with the entity-relationship diagram and the enum tables. The starter is `skills/arch-docs/DATABASE_TEMPLATE.md`. |
+| A generator that keeps the diagram true | `scripts/docs/prisma_to_mermaid.py` rewrites the diagram from the schema file, and CI fails when the document is out of date. |
+| The schema rules | The order above, loaded whenever a schema, model or migration file is edited (`skills/schema/SKILL.md`). |
+| A checking agent | `dev-brain:schema-guard` compares the schema owner with the mirror models. It only reads. |
+| Guards | The schema file and the mirror models are locked files: an edit needs my approval, and the pull request needs the security review label. |
+| A check before each story | `/dev-brain:start` reads the story against `DATABASE.md` when it touches models. |
+
+Two rules I do not bend:
+
+- **One tool owns every table.** There is never a second migration tool next to it.
+- **The agent never runs a migration without asking.**
+
+Where it fits and where it does not:
+
+- The document, the order of work, the locked files and the story check work for any app.
+- The diagram generator reads one schema language (for example a Prisma schema). An app with
+  another tool leaves the generator off and keeps the diagram by hand.
+- The rules assume one owner and one mirror (for example Prisma owns, SQLAlchemy mirrors). An
+  app where a single tool does both skips the mirror steps.
+- Comparing against the live database is set up per app, with the app's own read-only
+  database connection. The plugin's agent reads files only.
+
+The same starter set covers the other design documents: architecture, flowchart, API
+contract, security and logging contract (`skills/arch-docs/`).
+
 ## Which tech stack it fits
 
 I built dev-brain for the kind of web app I keep building, so that is where it is strongest.
@@ -186,6 +229,7 @@ Two limits are on purpose:
 | Start a new app | [New consumer bootstrap](#new-consumer-bootstrap) |
 | Add dev-brain to an existing app | [Consuming the plugin](#consuming-the-plugin) |
 | Release an app, or fix a bug in production | [How an app releases](#how-an-app-releases-patch-minor-and-major) |
+| Change a database table | [Database design and schema changes](#database-design-and-schema-changes) |
 | Move an app to a newer release | [Bumping the pin](#bumping-the-pin) |
 | See every part of the plugin | [What a consumer gets](#what-a-consumer-gets) |
 | Send a lesson, or release a batch of them | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
