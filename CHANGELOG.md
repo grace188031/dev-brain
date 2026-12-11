@@ -50,6 +50,10 @@ following release.
 - README: the page now opens with a diagram of the whole loop (release, pin, guarded work,
   lesson, `staging`, batch review, release), a short summary, the tech stack it fits, what the lessons file can take in and a table of
   where to read next. The reference sections below it are unchanged.
+- README, "Which tech stack it fits": the hosting and database provider are the app's
+  choice (vendor names in the rules and lessons are examples); the synced CI workflows are
+  written for `pnpm`, `uv`, `ruff`, `mypy`, Dependabot and Semgrep; `preview-smoke.yml` only
+  acts on a Vercel preview; the doc generators are optional.
 
 ## v0.1.10
 
