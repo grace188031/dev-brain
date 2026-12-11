@@ -1,6 +1,6 @@
 # 0007. Lessons land on public staging after automatic checks, and reach main only in a batch the maintainer reviews
 
-**Status**: Accepted
+**Status**: Accepted, amended by 0009 (who merges a lesson PR)
 **Date**: 2026-12-09
 **Decided**: the maintainer
 **Replaces**: 0004

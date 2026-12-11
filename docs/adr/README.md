@@ -10,7 +10,7 @@ One file per decision: `docs/adr/NNNN-short-title.md`, numbered from 0001, never
 
 Each record starts with four header lines:
 
-- **Status**: Accepted, or Superseded by NNNN.
+- **Status**: Accepted; Accepted, amended by NNNN; or Superseded by NNNN.
 - **Date**: the date the decision was made, YYYY-MM-DD.
 - **Decided**: who made it.
 - **Replaces**: the record it supersedes, or none.
@@ -30,6 +30,9 @@ sentences.
 - An accepted ADR's Decision is never rewritten. A changed decision gets a new ADR that names
   the one it replaces in **Replaces**. The old record's Status becomes "Superseded by NNNN", and
   its body is left as it was.
+- A decision that changes one part of an accepted record gets a new ADR that names that part in
+  **Replaces**. The old record's Status becomes "Accepted, amended by NNNN" (naming the part),
+  and its body is left as it was; the rest of it stays in force.
 - Typos and broken links may be fixed in place.
 - Write one for a choice that is expensive to reverse, or that a later reader would otherwise
   question.
@@ -44,5 +47,6 @@ sentences.
 | [0004](0004-lesson-publishing-needs-confirmation.md) | A lesson is published only after its author's confirmation, and reaches consumers only through a reviewed release | Superseded by 0007 | 2026-12-03 |
 | [0005](0005-one-planning-workflow.md) | One planning workflow: epics and stories with a linted index | Accepted | 2026-12-05 |
 | [0006](0006-one-supported-stack.md) | One supported kind of stack | Accepted | 2026-12-06 |
-| [0007](0007-lessons-land-on-staging-and-release-in-reviewed-batches.md) | Lessons land on public staging after automatic checks, and reach main only in a batch the maintainer reviews | Accepted | 2026-12-09 |
-| [0008](0008-lesson-gate-and-batch-check.md) | The Lesson gate, the batch check and the batch notice | Accepted | 2026-12-09 |
+| [0007](0007-lessons-land-on-staging-and-release-in-reviewed-batches.md) | Lessons land on public staging after automatic checks, and reach main only in a batch the maintainer reviews | Accepted, amended by 0009 | 2026-12-09 |
+| [0008](0008-lesson-gate-and-batch-check.md) | The Lesson gate, the batch check and the batch notice | Accepted, amended by 0009 | 2026-12-09 |
+| [0009](0009-dev-brain-merges-lesson-prs-itself.md) | dev-brain merges a lesson PR itself once the Lesson gate passes | Accepted | 2026-12-10 |

@@ -311,8 +311,8 @@ check "DEV_BRAIN_BRANCH (plan-lint-ci.sh's provenance branch) does not move the 
 run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED" LESSONS_SWEEP_BRANCH=main
 check "LESSONS_SWEEP_BRANCH=main (tests only) compares with the clone's main: the same lesson is missed" \
   '[ "$RC" -eq 0 ] && grep -q "^gh issue create" <<< "$LOG" && grep -qF "$STAGED_LINE" "$ST/last-body.md"' "$OUT $LOG"
-check "... the issue says the lesson PR merges into staging once the Lesson gate passes if auto-merge is on (not 'the dev-brain owner's')" \
-  'grep -qF "merges once its Lesson gate passes if auto-merge is on for it" "$ST/last-body.md" && ! grep -qF "owner'"'"'s" "$ST/last-body.md"' "$(cat "$ST/last-body.md")"
+check "... the issue says the lesson PR merges into staging once its Lesson gate passes, merged by dev-brain itself (not 'the dev-brain owner's')" \
+  'grep -qF "which dev-brain merges itself once its Lesson gate passes" "$ST/last-body.md" && ! grep -qF "owner'"'"'s" "$ST/last-body.md"' "$(cat "$ST/last-body.md")"
 REMOTE=$REMOTE_NONE run DEV_BRAIN_ROOT="$P" LESSONS_FILES="$STAGED"
 check "staging cannot be fetched: the sweep falls back to main, exit 0, and the lesson only on staging is listed" \
   '[ "$RC" -eq 0 ] && grep -q "^gh issue create" <<< "$LOG" && grep -qF "$STAGED_LINE" "$ST/last-body.md"' "$OUT $LOG"

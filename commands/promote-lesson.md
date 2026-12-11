@@ -1,14 +1,14 @@
 ---
-description: Promote lesson lines from this repo to dev-brain's shared LESSONS.md in one PR into dev-brain's public staging branch (one commit, one confirmation for all of them), after a shape, secret and Lesson-gate text check, a duplicate check and a local run of the Lesson gate; the PR merges once dev-brain's checks pass when auto-merge is on for it (the agent never merges; the user's one printed line turns it on). `--all` sends every lesson not yet in dev-brain, `--sweep` lists them.
+description: Promote lesson lines from this repo to dev-brain's shared LESSONS.md in one PR into dev-brain's public staging branch (one commit, one confirmation for all of them), after a shape, secret and Lesson-gate text check, a duplicate check and a local run of the Lesson gate; dev-brain merges the PR itself once its Lesson gate passes (the agent never merges and never turns auto-merge on). `--all` sends every lesson not yet in dev-brain, `--sweep` lists them.
 argument-hint: "<the lesson line> | <path:line>... | --from-pr <n> <path:line>... | --all | --sweep"
 allowed-tools: Bash, Read, Grep, Write
 ---
 
 Promote lessons to the shared knowledge base. You judge nothing about a lesson's merit: the
 maintainer's batch review does. The lesson PR goes to dev-brain's public `staging` branch and
-merges there once dev-brain's checks pass (its required `Lesson gate` check) when auto-merge is
-on for it; this command never merges and never turns auto-merge on (step 10 prints the one line
-the user may type for that). The maintainer reviews the lessons on `staging` in a batch before releasing `staging` into `main`.
+merges there by itself once dev-brain's required `Lesson gate` check passes: dev-brain's own
+workflow merges it, server-side; this command never merges and never turns auto-merge on, and
+the user types nothing for it. The maintainer reviews the lessons on `staging` in a batch before releasing `staging` into `main`.
 The consumer keeps its own line until that release and its own pin bump.
 
 Project configuration: the dev-brain repository is the marketplace this repo declares in
@@ -141,7 +141,9 @@ confirmation`.
      Drop `--guard-conf` when the first call printed a non-zero `rc` (no committed guard.conf:
      no nickname), `--path` without a reference and `--pr` outside the `--from-pr` form. Exit 2
      stops the run with the script's message (a malformed `GUARD_PROJECT_NICKNAME`, or one that
-     names or contains the repository's name: choose a nickname that does not, in a normal PR).
+     names or contains the repository's name: choose a nickname that does not, in a normal PR;
+     or, with no nickname, a repository name with no letter or digit, which gives no branch
+     slug: set one).
      From any kept `<S>/kept/origin-<k>.json`: `source` (`<source>` below) names this project in
      the commit message, `short` (`<short>`) in the PR title, `slug` (`<source slug>`) in the
      branch name (all three are the same for every lesson), `origin` (`<origin k>`) is lesson
@@ -244,8 +246,13 @@ confirmation`.
    ```
    A refusal drops the lesson whose file it names (all its files, as above) and the call runs
    again over the rest. Then choose the branch name: `lesson/<source slug>-<date>-<slug>`, where
-   `<slug>` is three to five lowercase words of the first kept lesson, `[a-z0-9-]` only, followed
-   by `-and-<m>-more` when `<m>` more lessons go with it. It must be new on dev-brain:
+   `<slug>` is three to five lowercase words of the first kept lesson, each word `[a-z0-9]` only,
+   joined by single hyphens (no empty word, no leading or trailing hyphen), followed by
+   `-and-<m>-more` when `<m>` more lessons go with it. The whole name, with any `-2` to `-9`
+   suffix below, is at most 200 characters and matches exactly
+   `^lesson/[a-z0-9]+(-[a-z0-9]+)*-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[a-z0-9]+)+$`, the only shape
+   dev-brain's "Lesson auto-merge" job merges; step 8's scan call refuses any other name. It
+   must be new on dev-brain:
    ```bash
    git -C <D> ls-remote --heads origin refs/heads/<branch>
    ```
@@ -384,9 +391,11 @@ confirmation`.
    gitleaks on each when it is installed, the gate's row rules on each row and its message rules
    on the commit message and the title), which on a pass writes the manifest that binds the
    user's yes to exactly these bytes. The branch name is written from git itself, so the name
-   scanned is the one the push will carry:
+   scanned is the one the push will carry, and it must have step 6's shape (else the call stops
+   before the scan and no manifest is written: report `not promoted: the branch name <S>/branch.txt
+   is not one dev-brain merges` and clean up):
    ```bash
-   git -C <D> branch --show-current > <S>/branch.txt && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/rows/* <S>/kept/*.txt <S>/commit.txt <S>/body.md <S>/branch.txt <S>/title.txt <S>/row.diff <S>/drafts/* <S>/check-commit.txt <S>/check-title.txt <S>/check-body.md --gate-row <S>/rows/* --gate-message <S>/commit.txt --gate-title <S>/title.txt --forbid '<source repo>' --forbid '<repo name>' && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --write <S>/manifest.json <S>/rows/* <S>/kept/*.txt <S>/commit.txt <S>/body.md <S>/branch.txt <S>/title.txt <S>/row.diff <S>/drafts/* <S>/check-commit.txt <S>/check-title.txt <S>/check-body.md
+   git -C <D> branch --show-current > <S>/branch.txt && grep -qxE '^lesson/[a-z0-9]+(-[a-z0-9]+)*-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[a-z0-9]+)+$' <S>/branch.txt && [ "$(wc -c < <S>/branch.txt)" -le 201 ] && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan --text-file <S>/rows/* <S>/kept/*.txt <S>/commit.txt <S>/body.md <S>/branch.txt <S>/title.txt <S>/row.diff <S>/drafts/* <S>/check-commit.txt <S>/check-title.txt <S>/check-body.md --gate-row <S>/rows/* --gate-message <S>/commit.txt --gate-title <S>/title.txt --forbid '<source repo>' --forbid '<repo name>' && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py manifest --write <S>/manifest.json <S>/rows/* <S>/kept/*.txt <S>/commit.txt <S>/body.md <S>/branch.txt <S>/title.txt <S>/row.diff <S>/drafts/* <S>/check-commit.txt <S>/check-title.txt <S>/check-body.md
    ```
    `<S>/drafts/*`, `<S>/check-commit.txt`, `<S>/check-title.txt` and `<S>/check-body.md` (in
    both lists) only when step 7 wrote a draft. A refusal of a draft or a `check-` file drops
@@ -412,7 +421,7 @@ confirmation`.
    The lesson PR is public the moment it opens, and `shape` is a pattern filter, not a
    guarantee, so a person reads what leaves first. Only after the scan call exited 0, show the
    user everything that leaves, verbatim and in this order: the target (`<owner>/<repo>`,
-   public, base `staging`, merged once dev-brain's checks pass if auto-merge is on for it), the branch name
+   public, base `staging`, merged by dev-brain itself once its Lesson gate passes), the branch name
    (`<S>/branch.txt`) and the PR title (`<S>/title.txt`); for each kept lesson, its lesson line
    (`<S>/kept/lesson-<k>.txt`), its origin string (`<S>/kept/origin-<k>.txt`) and its
    preventing rule (`<S>/kept/prevents-<k>.txt`), each beside its staged cell
@@ -483,8 +492,8 @@ confirmation`.
    (a later run never reuses that branch name; step 6).
    **Merging is not this command's.** The agent never runs a merge or auto-merge command, for
    this PR or any other, in any form: no `gh pr merge`, no GraphQL mutation, no API call. The PR
-   merges into `staging` by itself once dev-brain's checks pass only if auto-merge is on for it;
-   step 10 hands the user the one line that turns it on, for the user to type.
+   merges into `staging` by itself: once its Lesson gate passes with the lesson-only rule, the
+   gate's second job, "Lesson auto-merge", merges exactly the judged commit on dev-brain's side.
    **The draft PR, when step 7 wrote one** (still inside the clone, and only when the lesson PR
    opened: without it the draft PR is not attempted, and the report says so). Its branch name
    follows step 6's rule: `git -C <D> ls-remote --heads origin refs/heads/lesson-check/<...>`
@@ -516,24 +525,22 @@ confirmation`.
     `PROMOTE-LESSON: <path:line or k> already in this project's open lesson PR #<n>` or
     `PROMOTE-LESSON: <path:line or k> not promoted: <reason>` per dropped lesson (or one
     `PROMOTE-LESSON: not promoted: <reason>` when the whole run stopped). After an opened PR,
-    in this order: the PR URL; that it merges into dev-brain's public `staging` by itself once
-    dev-brain's checks pass IF auto-merge is on for it; and this one line, printed as text for
-    the user to type at the prompt themselves (the agent never runs it, never puts it in a Bash
-    call, and never runs any other merge command):
-
-    ! gh pr merge <pr> --repo <owner>/<repo> --auto --merge --match-head-commit <head sha>
-
-    with the note: "if the PR page already shows auto-merge enabled (a later dev-brain release
-    may turn it on by itself), do nothing; without auto-merge the PR waits for a manual merge".
-    Turning auto-merge on is safe here although lesson C1 says not to merge that way: C1 is about
-    branches without required checks, and dev-brain's `staging` is protected with the required
-    Lesson gate, which decides whether this PR merges.
-    The automatic form records the same result line and this hint. Also tell the user: the
+    in this order: the PR URL; and that dev-brain merges it into its public `staging` by itself
+    once its Lesson gate passes (the gate's "Lesson auto-merge" job, on dev-brain's side), so
+    nobody types a merge command. When the PR is still open after its checks finished, the
+    "Lesson auto-merge" job on the PR page says what happened. Red: its `Not merged: ...` line
+    says why (most often `staging` moved, below). Cancelled, or red on a transient error such as
+    "could not read ...": "Re-run failed jobs" on that run is safe (the job re-reads every ref
+    live). Skipped under a green gate: the PR is a draft, or not on a `lesson/...` branch of
+    dev-brain. Otherwise the PR waits for the maintainer. The user never types a merge line
+    for it, even one an older dev-brain release printed.
+    The automatic form records the same result line. Also tell the user: the
     maintainer reviews the lessons in a batch before a release into `main`; the consumer keeps its own lines until that release and its own pin bump in
     `.claude/settings.json` (a PR in this repo, like any dependency bump); record the PR link in
     the story or bug doc's Progress where a lesson came from. When dev-brain's Lesson gate
     refuses the PR because `staging` moved (another lesson PR merged first; "staging has moved:
-    rebase this branch onto staging"), the contributor closes that PR on GitHub and runs this
+    rebase this branch onto staging"), or its "Lesson auto-merge" job says "Not merged: staging
+    moved after the gate judged this PR", the contributor closes that PR on GitHub and runs this
     command again: the lines are still not in dev-brain, and the new run sits on the new tip.
     Any other refused or conflicted lesson PR is closed the same way, by a person, before its
     lessons can be sent again.
