@@ -118,6 +118,7 @@ I built dev-brain for the kind of web app I keep building, so that is where it i
 | Database | One tool owns the schema and the other runtime mirrors it, for example Prisma owns and SQLAlchemy mirrors |
 | Monitoring | An error tracker SDK such as Sentry |
 | CI and hosting of code | GitHub, GitHub Actions and pull requests |
+| Security scanning | Built in, no account needed: Semgrep for the code, gitleaks and secretlint for secrets, `pnpm audit`, `npm audit` and `pip-audit` for dependencies, Dependabot for updates, and the `security-reviewer` agent on every change |
 | Hosting and database provider | Your choice. Vercel, Railway, Neon and Sentry appear in the rules and lessons as examples of a role, not as requirements |
 | AI features | LLM pipelines inside the app |
 
@@ -141,6 +142,10 @@ Not everything is tied to that stack:
 - **Tied to one host: the preview smoke test.** `preview-smoke.yml` only acts on a Vercel
   preview deployment. On any other host it never runs, or ends green with a "not configured"
   warning. It is not a required check. There is no switch to turn it off yet.
+- **Your choice: an outside scanner or firewall.** A security platform or an in-app firewall
+  (for example Aikido) is connected in that service's own console, per app. I keep it out of
+  dev-brain on purpose: it needs an account, and dev-brain stores no token. The always-loaded
+  console rules cover it as "the scanner".
 - **Optional and tool-specific: the doc generators.** One reads a Prisma schema and one reads
   a FastAPI app. An app without them leaves the `generators` settings empty and writes those
   docs by hand.

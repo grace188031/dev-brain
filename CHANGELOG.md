@@ -57,6 +57,9 @@ following release.
 - README, "How an app releases: patch, minor and major": the release flow every app gets,
   with a diagram, the three version levels and the rule for a bug in production (roll back,
   then a patch release through `staging`).
+- README, "Which tech stack it fits": a "Security scanning" row listing the built-in checks,
+  and a note that an outside scanner or in-app firewall is the app's own choice, connected in
+  that service's console.
 
 ## v0.1.10
 
