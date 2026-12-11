@@ -54,6 +54,9 @@ following release.
   choice (vendor names in the rules and lessons are examples); the synced CI workflows are
   written for `pnpm`, `uv`, `ruff`, `mypy`, Dependabot and Semgrep; `preview-smoke.yml` only
   acts on a Vercel preview; the doc generators are optional.
+- README, "How an app releases: patch, minor and major": the release flow every app gets,
+  with a diagram, the three version levels and the rule for a bug in production (roll back,
+  then a patch release through `staging`).
 
 ## v0.1.10
 

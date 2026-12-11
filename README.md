@@ -67,6 +67,46 @@ release them into `main`. An app gets them with a later release and its own pin 
 **No stored credentials, anywhere.** This repository is public and holds no token, no secret
 and no project data. Apps fetch it without a token.
 
+## How an app releases: patch, minor and major
+
+Every app that loads dev-brain gets the same release flow. Daily work lands on the app's
+`staging` branch. A release is one pull request from `staging` into `main`, and the version
+number is worked out from what that release contains, not picked by hand.
+
+```mermaid
+flowchart LR
+    WORK["Feature and fix PRs land on staging"] --> RPR["Release PR: staging into main"]
+    RPR --> RR["/dev-brain:release-review reads the whole release"]
+    RR --> BUMP["Version and changelog are written from the merged PRs"]
+    BUMP --> YES{"I say merge"}
+    YES --> TAG["Tag on main, one per app: app-vX.Y.Z"]
+    TAG --> LIVE["Deploy is verified"]
+    LIVE -- "bug found in production" --> BACK["Roll back to the previous tag in the hosting console"]
+    BACK --> FIX["A fix PR lands on staging"]
+    FIX --> RPR
+```
+
+| Release | Example | When |
+|---|---|---|
+| Patch | 1.4.2 to 1.4.3 | Only fixes, chores, docs, refactors or dependency updates. This is the bug-fix release. |
+| Minor | 1.4.3 to 1.5.0 | At least one feature (a `feat/` branch). |
+| Major | 1.5.0 to 2.0.0 | A breaking change, marked with `!` in the PR title, for example `feat(api)!: ...`. |
+
+A few rules I hold every app to:
+
+- **The highest level wins.** One feature among ten fixes makes the release a minor.
+- **Before 1.0.0, a breaking change bumps the minor** (0.2.3 to 0.3.0), as SemVer allows.
+- **Each deployable part has its own version and tag.** A release that only touches the
+  frontend tags only the frontend; the backend keeps its version.
+- **A bug in production is rolled back first, then fixed forward.** I redeploy the previous
+  tag in the hosting console, the fix goes through `staging` like any other change, and it
+  ships as a patch release. A hotfix straight into `main` is never allowed, and the guards
+  deny it.
+- **A tag is never moved.** A wrong release is answered by the next patch release.
+
+The steps are in `/dev-brain:save` (Step 12) and `/dev-brain:release-review`; the version
+rules are in `scripts/release/release_bump.py`.
+
 ## Which tech stack it fits
 
 I built dev-brain for the kind of web app I keep building, so that is where it is strongest.
@@ -140,6 +180,7 @@ Two limits are on purpose:
 | Check whether my stack fits | [Which tech stack it fits](#which-tech-stack-it-fits) |
 | Start a new app | [New consumer bootstrap](#new-consumer-bootstrap) |
 | Add dev-brain to an existing app | [Consuming the plugin](#consuming-the-plugin) |
+| Release an app, or fix a bug in production | [How an app releases](#how-an-app-releases-patch-minor-and-major) |
 | Move an app to a newer release | [Bumping the pin](#bumping-the-pin) |
 | See every part of the plugin | [What a consumer gets](#what-a-consumer-gets) |
 | Send a lesson, or release a batch of them | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
