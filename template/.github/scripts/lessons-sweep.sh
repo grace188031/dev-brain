@@ -384,7 +384,7 @@ esac
   echo
   cat "$T/report.md"
   echo
-  echo "Promote a line with \`/dev-brain:promote-lesson <path:line>\` in a Claude Code session in this repository (it checks shape and duplicates first and opens the dev-brain lesson PR into dev-brain's staging, which merges once its Lesson gate passes if auto-merge is on for it), or mark a project-only line with \`<!-- dev-brain:skip project-only -->\` in a PR here."
+  echo "Promote a line with \`/dev-brain:promote-lesson <path:line>\` in a Claude Code session in this repository (it checks shape and duplicates first and opens the dev-brain lesson PR into dev-brain's staging, which dev-brain merges itself once its Lesson gate passes), or mark a project-only line with \`<!-- dev-brain:skip project-only -->\` in a PR here."
 } > "$T/body.md"
 if [ "$ISSUE" != none ]; then
   gh issue edit "$ISSUE" --body-file "$T/body.md" > /dev/null || fail "could not update issue #$ISSUE"

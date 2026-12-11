@@ -110,10 +110,16 @@ and `docs/adr/0008-lesson-gate-and-batch-check.md`.
    `skills/lessons/LESSONS.md`, from the contributor's own `gh` session (this needs write
    access to this repository). A draft check, when one was written, goes in a separate PR into
    `main` for the maintainer's review.
-4. The agent never merges and never turns on auto-merge. It prints one line for the user to
-   type, `! gh pr merge <n> --repo <owner>/<repo> --auto --merge --match-head-commit <sha>`.
-   With auto-merge on, the PR merges into `staging` as soon as the required check "Lesson gate"
-   passes. No maintainer action is needed.
+4. The agent never merges and never turns on auto-merge, and nobody types a merge command.
+   When the required check "Lesson gate" passes with the lesson-only rule, the workflow's
+   second job, "Lesson auto-merge", merges the PR into `staging` itself, with a merge commit of
+   exactly the commit the gate judged (ADR 0009,
+   `docs/adr/0009-dev-brain-merges-lesson-prs-itself.md`). No maintainer action is needed.
+   It merges only a PR from a `lesson/...` branch of this repository opened by someone with
+   write access, never a fork, and only while `staging` is still the commit the gate read.
+   When it does not merge, its red line on the PR page says why; "staging moved after the gate
+   judged this PR" is handled like the gate's "staging has moved" below. A sync PR and a
+   retract PR are never merged by it: a person merges them.
 
 The Lesson gate (`scripts/lesson_gate.py`; its docstring is the full rule set) refuses a PR
 into `staging` unless it is exactly one commit on the current `staging` tip that either only
@@ -148,7 +154,9 @@ dev-brain's own.
    with the batch summary. It closes the issue when nothing is due any more, and with "Batch
    released." once `staging` holds nothing of its own. An issue you close by hand is not
    reopened for the same `staging` commit; the next lesson that lands opens a new one. You may
-   also release a batch before the issue asks.
+   also release a batch before the issue asks. The notice is a scheduled run: lessons merged
+   by the "Lesson auto-merge" job count the same as any other, from the date of the merge
+   commit GitHub wrote.
 2. **If the issue says the comparison is irregular** ("Staging changes the lessons file in a
    way that is not only new rows ... This needs a person now"), do not release yet. The notice
    compares `staging` with the commit where it forked from `main`, not with `main` itself. The
@@ -168,7 +176,8 @@ dev-brain's own.
    requires branches to be up to date, so a release PR from a `staging` that lacks `main`'s
    commits cannot merge. Open a PR whose head is `main` itself:
    `gh pr create --repo <owner>/dev-brain --base staging --head main --title "Sync main into staging" --body "Sync."`.
-   The Lesson gate passes it (rule SYNC). Merge it with a merge commit, never squash or rebase,
+   The Lesson gate passes it (rule SYNC); the "Lesson auto-merge" job never merges a sync. Merge
+   it yourself with a merge commit, never squash or rebase,
    and never by a local merge pushed by hand: GitHub's merge commit keeps `staging` as its first
    parent, and the notice dates each row from that first-parent history. When the sync
    conflicts because `main` gave a candidate's id to another row, retract the candidate
@@ -182,7 +191,18 @@ dev-brain's own.
    Never enable auto-merge on a release PR.
 5. **Read the summary, and note which `staging` commit it is for.** The release PR's head is
    the live `staging` branch: any lesson PR that merges into `staging` while the release PR is
-   open joins the batch, and CI runs again and writes a new summary. So before reading, note the
+   open joins the batch, and CI runs again and writes a new summary. **A lesson merged by the
+   "Lesson auto-merge" job does not start that run by itself:** the job merges with the
+   built-in token, and GitHub starts no workflow run for an event that token caused, except
+   that a pull request update it caused creates runs that wait for approval. So the release
+   PR's checks for its new head either wait ("Approve workflows to run" in the PR's merge box:
+   approve them, as a person with write access) or are missing. If no run for the new head
+   appears, close the release PR and reopen it (`gh pr close <n> --repo <owner>/dev-brain`, then
+   `gh pr reopen <n> --repo <owner>/dev-brain`): your `reopened` event starts CI on the current
+   head. Re-running an earlier run does not help, because a re-run uses the commit of its
+   original event. Until a run on the new head passes, the release PR cannot merge (its
+   required checks are missing), and step 7 merges only the commit you read, so nothing is
+   released unread. So before reading, note the
    `staging` commit the run judged:
    `gh run view <run id> --repo <owner>/dev-brain --json headSha --jq .headSha` (the run id is in
    the run's URL), and check that it equals `gh pr view <n> --repo <owner>/dev-brain --json headRefOid --jq .headRefOid`
@@ -201,7 +221,10 @@ dev-brain's own.
      `skills/lessons/LESSONS.md` and changes nothing else, then a PR into `staging`. The commit
      message and the PR title must pass the gate's MESSAGE rule (not empty, printable ASCII and
      `§` only, no email address except Claude Code's `Co-Authored-By` trailer, nothing the
-     shape check finds). The gate passes it (rule RETRACT) and it merges like a lesson PR. The release PR's head is
+     shape check finds). The gate passes it (rule RETRACT); the "Lesson auto-merge" job never
+     merges a retract, so merge it yourself with a merge commit once the gate is green
+     (`gh pr merge <n> --repo <owner>/dev-brain --merge --match-head-commit <its head sha>`). Your
+     merge starts the release PR's CI as usual. The release PR's head is
      `staging`, so it picks up the change and CI writes a new summary: note its `staging` commit
      and read it again. When the removed row held the highest id of its prefix, the next lesson
      PR takes that id again (the gate counts the ids on `staging` and `main`); otherwise the id

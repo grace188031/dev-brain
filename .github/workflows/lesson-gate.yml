@@ -1,11 +1,12 @@
 name: Lesson gate
 
-# The Lesson gate: a lesson PR into `staging` is meant to merge automatically
-# (GitHub auto-merge) when the job below, the required status check "Lesson
-# gate", passes. The rules are the docstring of scripts/lesson_gate.py. This is
-# the first step of the staging lesson loop; its decision record is written as
-# Accepted when the loop ships. scripts/ci/tests/test-literals.sh section 11
-# pins this whole file by its sha256 and explains each property below.
+# The Lesson gate: a lesson PR into `staging` merges by itself when the first
+# job below, the required status check "Lesson gate", passes with the
+# LESSON-ONLY rule: the second job, "Lesson auto-merge", then merges exactly the
+# judged commit (ADR 0009). The rules are the docstring of
+# scripts/lesson_gate.py; the decision records are ADR 0008 and ADR 0009.
+# scripts/ci/tests/test-literals.sh section 11 pins this whole file by its
+# sha256 and explains each property below; section 11e pins the second job.
 #
 # What the gate does and does not protect (the threat model, honestly):
 # - The judge's code always comes from main. pull_request_target runs the
@@ -53,22 +54,34 @@ name: Lesson gate
 #   refs by full ref name (no tags, no submodules) and read only by main's
 #   script through git plumbing; the fetched head must equal the event's head
 #   SHA (else the PR moved, and the newer commit has its own run).
-# - The token is read-only (contents, pull requests) and no secret is used, so
-#   even a flaw in the judge cannot write anything (ADR 0002: no stored
+# - The judge's token is read-only (contents, pull requests) and no secret is
+#   used, so even a flaw in the judge cannot write anything (ADR 0002: no stored
 #   credential, no bot). The one API read is the list of open PRs into staging.
+# - Only the second job holds a write token (contents: write, the built-in
+#   token, for the REST merge call). It checks out nothing, runs no Python and
+#   no file of any branch: only bash, jq and gh with the text of its own run:
+#   block. It acts only on the judge's LESSON-ONLY verdict (a fixed-format
+#   output of the last step of the first job, which only reads gate.out), on a
+#   PR from a lesson/... branch of THIS repository (never a fork) opened by
+#   someone with write access, re-read live, and only while staging is still
+#   the commit the judge read; the merge call names the judged head SHA, so
+#   GitHub refuses it if the PR moved. It never merges a SYNC or a RETRACT PR.
 # - Every event value reaches a shell through env:, never through ${{ }} inside
 #   run: text (a branch name or title could otherwise become shell code).
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] the judge must be main's code: no PR code is checked out or run, the token is read-only, no secret is used, the PR is fetched as git objects only
+  pull_request_target: # zizmor: ignore[dangerous-triggers] the judge must be main's code: no PR code is checked out or run, the judge's token is read-only, the merge job checks out and runs nothing, no secret is used, the PR is fetched as git objects only
     branches: [staging]
     # edited: the base branch or the title can be changed after opening; re-judge then.
     types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions: {}
 
-# No concurrency group: a PR's own workflow (pull_request runs the PR's files)
-# could name the same group and cancel this run, as the live experiment showed.
-# Without one, runs of one PR can overlap. After a push, an older run fails
+# No concurrency group on the gate: a PR's own workflow (pull_request runs the
+# PR's files) could name the same group and cancel this run, as the live
+# experiment showed. The auto-merge job does have one (one merge at a time, so
+# two lesson PRs judged on the same staging tip cannot both merge); a PR's
+# workflow that joins it can only cancel a pending merge: not merged.
+# Without one, gate runs of one PR can overlap. After a push, an older run fails
 # on its own (the fetched head no longer equals its event's head SHA). After
 # an `edited` event the head SHA is unchanged, so an older run does NOT fail
 # on its own: each run judges the title from its own event's payload, and
@@ -82,6 +95,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+    # For the auto-merge job: two fixed words and two SHAs, set by the last step.
+    outputs:
+      rule: ${{ steps.verdict.outputs.rule }}
+      head: ${{ steps.verdict.outputs.head }}
+      staging: ${{ steps.verdict.outputs.staging }}
     steps:
       # For the trust-boundary experiment: which workflow file and which commit
       # this run uses. Expected: event pull_request_target, GITHUB_REF and
@@ -235,3 +253,144 @@ jobs:
             exit 1
           fi
           { echo; echo "Secret scan: shape OK, gitleaks clean"; } >> "$GITHUB_STEP_SUMMARY"
+
+      # The verdict for the auto-merge job, from the judge's own first line (the
+      # script prints the verdict first; every later line it prints starts with
+      # "- ", four spaces or "note: "). LESSON-ONLY only when that line is the
+      # lesson-only pass, it is the only line starting "Lesson gate:", and the
+      # gate wrote the rows it scanned; anything else is OTHER (a SYNC or a
+      # RETRACT is never auto-merged). The outputs are fixed words and validated
+      # SHAs, never text from the PR. This step reads gate.out and one git ref,
+      # holds no token, runs no script, and does not fail on a verdict.
+      - name: Verdict for the auto-merge job (fixed words only)
+        id: verdict
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/gate"
+          G=(git -c core.fsmonitor=false -c protocol.file.allow=never)
+          RULE=OTHER
+          FIRST=$(head -n 1 "$D/gate.out")
+          N=$(grep -c '^Lesson gate:' "$D/gate.out") || N=0
+          STAGING=$("${G[@]}" rev-parse --verify 'refs/remotes/origin/staging^{commit}') || STAGING=""
+          RE='^Lesson gate: PASS \(rule LESSON-ONLY\): [1-9][0-9]* row\(s\) appended: '
+          if [[ "$FIRST" =~ $RE ]] && [ "$N" = 1 ] && [ -f "$D/scan/row-01.txt" ]; then
+            RULE=LESSON-ONLY
+          fi
+          if ! [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || ! [[ "$STAGING" =~ ^[0-9a-f]{40}$ ]]; then
+            RULE=OTHER; HEAD_SHA=""; STAGING=""
+          fi
+          echo "verdict for the auto-merge job: rule=$RULE head=$HEAD_SHA staging=$STAGING"
+          { echo "rule=$RULE"; echo "head=$HEAD_SHA"; echo "staging=$STAGING"; } >> "$GITHUB_OUTPUT"
+
+  # Lesson auto-merge (ADR 0009): merges a PR the gate passed with the
+  # LESSON-ONLY rule, server-side, so no agent and no user command is involved.
+  # It grants nothing new: the PR must come from a lesson/... branch of this
+  # repository (pushing one needs write access) and be opened by someone with
+  # write access, who could merge it by hand once the gate passed. Every
+  # condition is checked again in the step, live where it can change, and any
+  # doubt ends the job red with nothing merged. The write token is the built-in
+  # one, in this job only: nothing is checked out, no file of any branch runs,
+  # every event value arrives through env:. A merge by the built-in token starts
+  # no push or pull_request workflow run of its own (CONTRIBUTING, "Releasing a
+  # lesson batch", says what that means for an open release PR).
+  lesson-auto-merge:
+    name: Lesson auto-merge
+    needs: lesson-gate
+    # Skipped (not red) for any other verdict, a fork or another branch name;
+    # the step checks each again.
+    if: needs.lesson-gate.outputs.rule == 'LESSON-ONLY' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'lesson/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    # One merge at a time: the second of two PRs judged on the same staging tip
+    # finds staging moved and is not merged. A pending job that GitHub cancels
+    # (a third one arrived, or another workflow joined the group) is not merged.
+    concurrency:
+      group: lesson-auto-merge
+      cancel-in-progress: false
+    steps:
+      - name: Merge the judged commit (merge commit, bound to the head SHA)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RULE: ${{ needs.lesson-gate.outputs.rule }}
+          JUDGED_HEAD: ${{ needs.lesson-gate.outputs.head }}
+          JUDGED_STAGING: ${{ needs.lesson-gate.outputs.staging }}
+        run: |
+          # shellcheck disable=SC2016  # $v, $s and $h in single quotes are jq's variables
+          set -euo pipefail
+          no() { echo "::error::Not merged: $1"; exit 1; }
+          # 1. This run's verdict: the gate passed this head with the lesson-only rule.
+          [ "$EVENT_NAME" = pull_request_target ] || no "not a pull_request_target run."
+          [ "$RULE" = LESSON-ONLY ] || no "the gate's verdict is not the lesson-only rule (a sync or a retract is merged by a person)."
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || no "the head sha is not 40 hex characters."
+          [ "$JUDGED_HEAD" = "$HEAD_SHA" ] || no "the gate judged another head commit."
+          [[ "$JUDGED_STAGING" =~ ^[0-9a-f]{40}$ ]] || no "the staging commit the gate read is not 40 hex characters."
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]] || no "the PR number is not a number."
+          [[ "$REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || no "the repository name is malformed."
+          [[ "$REPO_ID" =~ ^[1-9][0-9]*$ ]] || no "the repository id is not a number."
+          # 2. The event: into staging of this repository, from a lesson/ branch of this repository.
+          [ "$BASE_REF" = staging ] || no "the PR is not into staging."
+          [ "$BASE_REPO" = "$REPO" ] || no "the PR's base is not this repository."
+          [ "$HEAD_REPO" = "$REPO" ] || no "the PR comes from another repository (a fork is never merged here)."
+          [ "$HEAD_REPO_ID" = "$REPO_ID" ] || no "the PR's head repository is not this repository's id."
+          LESSON_RE='^lesson/[a-z0-9]+(-[a-z0-9]+)*-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[a-z0-9]+)+$'
+          [[ "$HEAD_REF" =~ $LESSON_RE ]] || no "the head branch is not lesson/<source>-<date>-<slug>[-2 to -9]."
+          [ "${#HEAD_REF}" -le 200 ] || no "the head branch name is over 200 characters."
+          # 3. The PR as it is now (a re-run reuses the event's payload, so the event is not enough).
+          D="$RUNNER_TEMP/automerge"
+          mkdir -p "$D"
+          gh api "repos/$REPO/pulls/$PR_NUMBER" > "$D/pr.json" || no "could not read the PR."
+          jq -e 'type == "object"' "$D/pr.json" > /dev/null || no "the PR read is not a JSON object."
+          pr() { jq -e --arg v "$2" "$1" "$D/pr.json" > /dev/null; }
+          if pr '.merged == true and .head.sha == $v' "$HEAD_SHA"; then
+            echo "Already merged at the judged head commit; nothing to do."
+            exit 0
+          fi
+          pr '.state == "open" and .merged == false' "" || no "the PR is not open."
+          pr '.draft == false' "" || no "the PR is a draft."
+          pr '.base.ref == "staging" and .base.repo.full_name == $v' "$REPO" || no "the PR is no longer into staging of this repository."
+          pr '.head.repo.full_name == $v' "$REPO" || no "the PR's head repository is not this repository."
+          pr '(.head.repo.id | tostring) == $v' "$REPO_ID" || no "the PR's head repository id is not this repository's."
+          pr '.head.ref == $v' "$HEAD_REF" || no "the PR's head branch is not the one the gate judged."
+          pr '.head.sha == $v' "$HEAD_SHA" || no "the PR moved after the gate judged it; the newer commit has its own run."
+          pr '.title == $v' "$PR_TITLE" || no "the PR title changed after the gate judged it; the newer run decides."
+          AUTHOR=$(jq -r '.user.login' "$D/pr.json")
+          [[ "$AUTHOR" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]] || no "the PR's author is not a user login."
+          # 4. Its author has write access (so this job merges nothing its author could not).
+          gh api "repos/$REPO/collaborators/$AUTHOR/permission" > "$D/permission.json" || no "could not read the author's permission."
+          jq -e '.permission == "admin" or .permission == "write"' "$D/permission.json" > /dev/null || no "the PR's author has no write access."
+          # 5. staging is still the commit the gate read (its ONE-COMMIT rule), else the verdict is stale.
+          gh api "repos/$REPO/git/ref/heads/staging" > "$D/staging.json" || no "could not read staging."
+          jq -e --arg s "$JUDGED_STAGING" '.ref == "refs/heads/staging" and .object.type == "commit" and .object.sha == $s' "$D/staging.json" > /dev/null \
+            || no "staging moved after the gate judged this PR (another PR merged first): close it and send the lesson again."
+          # 6. The merge: a merge commit (the notice dates rows by first-parent merge commits),
+          # only while the head is the judged SHA (GitHub answers 409 otherwise), with the
+          # judged title as its message.
+          gh api -X PUT "repos/$REPO/pulls/$PR_NUMBER/merge" -f merge_method=merge -f sha="$HEAD_SHA" \
+            -f commit_title="Merge pull request #$PR_NUMBER from ${REPO%%/*}/$HEAD_REF" -f commit_message="$PR_TITLE" > "$D/merge.json" \
+            || no "GitHub refused the merge (its answer is above)."
+          jq -e '.merged == true and (.sha | type == "string" and test("^[0-9a-f]{40}$"))' "$D/merge.json" > /dev/null || no "the merge answer does not say merged."
+          MERGED=$(jq -r '.sha' "$D/merge.json")
+          # 7. What landed: the merge commit's parents must be the judged staging and head commits.
+          gh api "repos/$REPO/git/commits/$MERGED" > "$D/commit.json" \
+            || { echo "::error::Merged as $MERGED, but it could not be read back: check its parents on staging."; exit 1; }
+          if ! jq -e --arg s "$JUDGED_STAGING" --arg h "$HEAD_SHA" '[.parents[].sha] == [$s, $h]' "$D/commit.json" > /dev/null; then
+            echo "::error::Merged as $MERGED, but its parents are not the judged staging and head commits: staging moved in between. Check staging; retract a row that should not stay."
+            exit 1
+          fi
+          echo "Merged #$PR_NUMBER at $HEAD_SHA into staging as $MERGED (parents: $JUDGED_STAGING, $HEAD_SHA)."

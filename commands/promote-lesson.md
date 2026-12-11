@@ -1,14 +1,14 @@
 ---
-description: Promote lesson lines from this repo to dev-brain's shared LESSONS.md in one PR into dev-brain's public staging branch (one commit, one confirmation for all of them), after a shape, secret and Lesson-gate text check, a duplicate check and a local run of the Lesson gate; the PR merges once dev-brain's checks pass when auto-merge is on for it (the agent never merges; the user's one printed line turns it on). `--all` sends every lesson not yet in dev-brain, `--sweep` lists them.
+description: Promote lesson lines from this repo to dev-brain's shared LESSONS.md in one PR into dev-brain's public staging branch (one commit, one confirmation for all of them), after a shape, secret and Lesson-gate text check, a duplicate check and a local run of the Lesson gate; dev-brain merges the PR itself once its Lesson gate passes (the agent never merges and never turns auto-merge on). `--all` sends every lesson not yet in dev-brain, `--sweep` lists them.
 argument-hint: "<the lesson line> | <path:line>... | --from-pr <n> <path:line>... | --all | --sweep"
 allowed-tools: Bash, Read, Grep, Write
 ---
 
 Promote lessons to the shared knowledge base. You judge nothing about a lesson's merit: the
 maintainer's batch review does. The lesson PR goes to dev-brain's public `staging` branch and
-merges there once dev-brain's checks pass (its required `Lesson gate` check) when auto-merge is
-on for it; this command never merges and never turns auto-merge on (step 10 prints the one line
-the user may type for that). The maintainer reviews the lessons on `staging` in a batch before releasing `staging` into `main`.
+merges there by itself once dev-brain's required `Lesson gate` check passes: dev-brain's own
+workflow merges it, server-side; this command never merges and never turns auto-merge on, and
+the user types nothing for it. The maintainer reviews the lessons on `staging` in a batch before releasing `staging` into `main`.
 The consumer keeps its own line until that release and its own pin bump.
 
 Project configuration: the dev-brain repository is the marketplace this repo declares in
@@ -412,7 +412,7 @@ confirmation`.
    The lesson PR is public the moment it opens, and `shape` is a pattern filter, not a
    guarantee, so a person reads what leaves first. Only after the scan call exited 0, show the
    user everything that leaves, verbatim and in this order: the target (`<owner>/<repo>`,
-   public, base `staging`, merged once dev-brain's checks pass if auto-merge is on for it), the branch name
+   public, base `staging`, merged by dev-brain itself once its Lesson gate passes), the branch name
    (`<S>/branch.txt`) and the PR title (`<S>/title.txt`); for each kept lesson, its lesson line
    (`<S>/kept/lesson-<k>.txt`), its origin string (`<S>/kept/origin-<k>.txt`) and its
    preventing rule (`<S>/kept/prevents-<k>.txt`), each beside its staged cell
@@ -483,8 +483,8 @@ confirmation`.
    (a later run never reuses that branch name; step 6).
    **Merging is not this command's.** The agent never runs a merge or auto-merge command, for
    this PR or any other, in any form: no `gh pr merge`, no GraphQL mutation, no API call. The PR
-   merges into `staging` by itself once dev-brain's checks pass only if auto-merge is on for it;
-   step 10 hands the user the one line that turns it on, for the user to type.
+   merges into `staging` by itself: once its Lesson gate passes with the lesson-only rule, the
+   gate's second job, "Lesson auto-merge", merges exactly the judged commit on dev-brain's side.
    **The draft PR, when step 7 wrote one** (still inside the clone, and only when the lesson PR
    opened: without it the draft PR is not attempted, and the report says so). Its branch name
    follows step 6's rule: `git -C <D> ls-remote --heads origin refs/heads/lesson-check/<...>`
@@ -516,24 +516,18 @@ confirmation`.
     `PROMOTE-LESSON: <path:line or k> already in this project's open lesson PR #<n>` or
     `PROMOTE-LESSON: <path:line or k> not promoted: <reason>` per dropped lesson (or one
     `PROMOTE-LESSON: not promoted: <reason>` when the whole run stopped). After an opened PR,
-    in this order: the PR URL; that it merges into dev-brain's public `staging` by itself once
-    dev-brain's checks pass IF auto-merge is on for it; and this one line, printed as text for
-    the user to type at the prompt themselves (the agent never runs it, never puts it in a Bash
-    call, and never runs any other merge command):
-
-    ! gh pr merge <pr> --repo <owner>/<repo> --auto --merge --match-head-commit <head sha>
-
-    with the note: "if the PR page already shows auto-merge enabled (a later dev-brain release
-    may turn it on by itself), do nothing; without auto-merge the PR waits for a manual merge".
-    Turning auto-merge on is safe here although lesson C1 says not to merge that way: C1 is about
-    branches without required checks, and dev-brain's `staging` is protected with the required
-    Lesson gate, which decides whether this PR merges.
-    The automatic form records the same result line and this hint. Also tell the user: the
+    in this order: the PR URL; and that dev-brain merges it into its public `staging` by itself
+    once its Lesson gate passes (the gate's "Lesson auto-merge" job, on dev-brain's side), so
+    nobody types a merge command. When the PR is still open after its checks finished, the red
+    "Lesson auto-merge" job on the PR page says why it did not merge (most often `staging`
+    moved, below); otherwise the PR waits for the maintainer.
+    The automatic form records the same result line. Also tell the user: the
     maintainer reviews the lessons in a batch before a release into `main`; the consumer keeps its own lines until that release and its own pin bump in
     `.claude/settings.json` (a PR in this repo, like any dependency bump); record the PR link in
     the story or bug doc's Progress where a lesson came from. When dev-brain's Lesson gate
     refuses the PR because `staging` moved (another lesson PR merged first; "staging has moved:
-    rebase this branch onto staging"), the contributor closes that PR on GitHub and runs this
+    rebase this branch onto staging"), or its "Lesson auto-merge" job says "Not merged: staging
+    moved after the gate judged this PR", the contributor closes that PR on GitHub and runs this
     command again: the lines are still not in dev-brain, and the new run sits on the new tip.
     Any other refused or conflicted lesson PR is closed the same way, by a person, before its
     lessons can be sent again.

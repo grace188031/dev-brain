@@ -4,6 +4,38 @@ Consumers pin a release: the full SHA of the commit a `v<version>` tag points at
 consumer's CI checks this). Each entry names the merge commit it was tagged on, added in the
 following release.
 
+## Unreleased
+
+- **dev-brain merges a lesson PR itself (ADR 0009).** `.github/workflows/lesson-gate.yml` has a
+  second job, "Lesson auto-merge", that runs after the "Lesson gate" job and merges the PR into
+  `staging` with a merge commit of exactly the judged head SHA, using the built-in token
+  (`contents: write`, in that job only; it checks out nothing and runs no file of any branch).
+  It acts only on the gate's LESSON-ONLY verdict (never a sync or a retract), only for a PR from
+  a `lesson/...` branch of this repository (never a fork) opened by someone with write access,
+  re-read live (open, not a draft, same head, same title), and only while `staging` is still the
+  commit the gate read; one merge at a time. The gate job keeps its read-only token and its
+  steps; one step is appended that turns the judge's first line into fixed-word outputs.
+  `/dev-brain:promote-lesson` no longer prints a merge line; the agent still never merges and
+  never turns auto-merge on. `test-literals.sh` sections 11 and 11e pin the new job (the file's
+  sha256, both run blocks' own sha256, semantic pins with broken-copy cases), 11b allows no
+  other workflow to merge or use `workflow_run`, and `scripts/ci/tests/test-lesson-auto-merge.sh`
+  runs both run blocks against a stub `gh`, one case per condition.
+- **Takes effect when this is merged into `main`.** `pull_request_target` runs the workflow file
+  of the default branch (`main`), not of the PR's base branch (GitHub, since 2025-12-08); a sync
+  of `main` into `staging` is not needed for it.
+- **Releasing a lesson batch:** a lesson merged by the job moves `staging` with the built-in
+  token, which starts no ordinary run on an open release PR: approve the waiting runs on the
+  release PR, or close and reopen it (CONTRIBUTING.md, "Releasing a lesson batch", step 5).
+  Retract and sync PRs are merged by the maintainer as before.
+
+### Upgrading
+
+- The synced weekly sweep's issue text (`lessons-sweep.sh`) now says dev-brain merges the
+  lesson PR itself; it arrives with the next pin bump's sync, nothing to hand-edit.
+- Nothing else to do in an app. An app on v0.1.10 still prints the
+  `! gh pr merge ... --auto ...` line after opening a lesson PR; it is harmless (the PR is
+  usually merged already), and the next release drops it.
+
 ## v0.1.10
 
 2026-12-10. The staging lesson loop: lesson PRs from the apps land on dev-brain's `staging`
