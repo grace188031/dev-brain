@@ -67,10 +67,62 @@ release them into `main`. An app gets them with a later release and its own pin 
 **No stored credentials, anywhere.** This repository is public and holds no token, no secret
 and no project data. Apps fetch it without a token.
 
+## Which tech stack it fits
+
+I built dev-brain for the kind of web app I keep building, so that is where it is strongest.
+
+| Part of the app | What dev-brain knows best |
+|---|---|
+| Backend | A Python API service, with `uv`, `ruff`, `pytest` and `mypy` |
+| Frontend | A Next.js-style app in TypeScript with server-side (BFF) routes, with `pnpm`, ESLint and Playwright |
+| Database | One tool owns the schema and the other runtime mirrors it, for example Prisma owns and SQLAlchemy mirrors |
+| Monitoring | An error tracker SDK such as Sentry |
+| CI and hosting of code | GitHub, GitHub Actions and pull requests |
+| AI features | LLM pipelines inside the app |
+
+Not everything is tied to that stack:
+
+- **Works with any stack.** The guards, the workflow commands, the plan tools and the release
+  scripts read their commands and paths from the app's own `.claude/guard.conf` and config
+  files. The lint, test and type-check commands are whatever the app sets. The app does need
+  git, GitHub and Claude Code.
+- **Tied to the stack above.** The coding rules in `skills/` load by file type (`*.py`,
+  `*.ts`, `prisma/`, and so on) and speak about Python, Next.js and Prisma. On another stack
+  they simply do not load, or do not apply.
+
+I have only run it on apps of this kind. On a different stack, expect the guards to work and
+the coding rules to be thin.
+
+## What it can learn
+
+The shared lessons file has eight sections, and a lesson from any app can go into one of them:
+
+1. Process: how we work with Claude Code
+2. CI and release
+3. Data and schema
+4. Observability
+5. Security
+6. Frontend
+7. Backend
+8. LLM pipelines
+
+Sections 1, 2 and 5 are mostly independent of the stack, so an app in any language can add
+to them and benefit from them. Sections 3, 4, 6, 7 and 8 are where stack-specific lessons
+go, and today they are written from the stack above.
+
+Two limits are on purpose:
+
+- **A lesson about one app's own business rules stays in that app.** It belongs in that
+  app's `plan_sync/LESSONS.md`, not here.
+- **A new area needs me.** The automatic path only adds rows to the sections that exist. A
+  new section, for example for a mobile app or another backend language, is a normal pull
+  request into `main` that I review.
+
 ## Where to go next
 
 | I want to | Read |
 |---|---|
+| Check whether my stack fits | [Which tech stack it fits](#which-tech-stack-it-fits) |
 | Start a new app | [New consumer bootstrap](#new-consumer-bootstrap) |
 | Add dev-brain to an existing app | [Consuming the plugin](#consuming-the-plugin) |
 | Move an app to a newer release | [Bumping the pin](#bumping-the-pin) |
