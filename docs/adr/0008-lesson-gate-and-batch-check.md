@@ -1,6 +1,6 @@
 # 0008. The Lesson gate, the batch check and the batch notice
 
-**Status**: Accepted
+**Status**: Accepted, amended by 0009 (the paragraph "Auto-merge is the user's line, not the agent's")
 **Date**: 2026-12-09
 **Decided**: the maintainer
 **Replaces**: none

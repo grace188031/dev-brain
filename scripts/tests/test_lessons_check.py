@@ -1286,6 +1286,18 @@ class OriginTests(Tmp):
         self.assertEqual(run("origin", "--repo", "a/b", "--date", "2026-12-03",
                              "--guard-conf", str(self.dir / "missing.conf")).returncode, 2)
 
+    def test_a_repository_name_with_no_slug_stops_without_a_nickname(self) -> None:
+        """The slug names the lesson branch, which dev-brain's auto-merge job only merges as
+        lesson/<slug>-<date>-<words>; a name made only of `.`, `_` and `-` gives an empty slug."""
+        for repo in ("acme/_-_", "acme/-.-", "acme/___"):
+            with self.subTest(repo=repo):
+                r = run("origin", "--repo", repo, "--date", "2026-12-03")
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("GUARD_PROJECT_NICKNAME", r.stdout + r.stderr)
+        r = run("origin", "--repo", "acme/_-_", "--date", "2026-12-03",
+                "--guard-conf", str(self.write("guard.conf", "GUARD_PROJECT_NICKNAME=tutor\n")))
+        self.assertEqual((r.returncode, json.loads(r.stdout)["slug"]), (0, "tutor"), r.stdout + r.stderr)
+
     def test_a_nickname_that_names_the_repository_stops(self) -> None:
         """A nickname equal to the repository's name (or owner/name), normalised as the slug is,
         hides nothing: refused here, before any work, not only by the final --forbid scan."""

@@ -92,7 +92,8 @@ could get wrong, so none of them depends on the model noticing:
           to set a nickname. Exit 2 on a malformed nickname, repo or date, and
           on a nickname that names the repository (equal, after the slug's
           normalisation, to the bare name or to owner/name, or containing the
-          bare name).
+          bare name), and, without a nickname, on a repository name that gives
+          an empty slug (no letter or digit: no lesson branch name).
   append  --lessons LESSONS.md --prefix P --lesson T|--lesson-file F --origin O --prevents R|--prevents-file F
           Append one row to the section whose ids carry prefix P, with the next
           id never used in the file (an id named anywhere in it, prose
@@ -1433,6 +1434,11 @@ def lesson_origin(repo: str, date: str, nickname: str, path: str | None, pr: int
         origin = f"{nickname}, {date}" + (f", {item.group(0)}" if item else "")
         return {"nickname": nickname, "source": nickname, "short": nickname, "slug": _slug(nickname),
                 "origin": origin, "note": ""}
+    if not _slug(repo.split("/", 1)[1]):
+        # The slug names the lesson branch, lesson/<slug>-<date>-<words>, the only shape
+        # dev-brain's Lesson auto-merge job merges (ADR 0009).
+        raise ParseError("the repository name gives no branch slug (it holds no letter or digit): set "
+                         "GUARD_PROJECT_NICKNAME in .claude/guard.conf (a normal PR)")
     parts = [repo, date] + ([path] if path else []) + ([f"PR #{pr}"] if pr else [])
     return {"nickname": None, "source": repo, "short": repo.split("/", 1)[1], "slug": _slug(repo.split("/", 1)[1]),
             "origin": ", ".join(parts),
