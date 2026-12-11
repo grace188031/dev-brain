@@ -78,20 +78,35 @@ I built dev-brain for the kind of web app I keep building, so that is where it i
 | Database | One tool owns the schema and the other runtime mirrors it, for example Prisma owns and SQLAlchemy mirrors |
 | Monitoring | An error tracker SDK such as Sentry |
 | CI and hosting of code | GitHub, GitHub Actions and pull requests |
+| Hosting and database provider | Your choice. Vercel, Railway, Neon and Sentry appear in the rules and lessons as examples of a role, not as requirements |
 | AI features | LLM pipelines inside the app |
 
 Not everything is tied to that stack:
 
 - **Works with any stack.** The guards, the workflow commands, the plan tools and the release
   scripts read their commands and paths from the app's own `.claude/guard.conf` and config
-  files. The lint, test and type-check commands are whatever the app sets. The app does need
-  git, GitHub and Claude Code.
-- **Tied to the stack above.** The coding rules in `skills/` load by file type (`*.py`,
-  `*.ts`, `prisma/`, and so on) and speak about Python, Next.js and Prisma. On another stack
-  they simply do not load, or do not apply.
+  files. The lint, test and type-check commands the guards run are whatever the app sets. The
+  app does need git, GitHub and Claude Code.
+- **Tied to the stack above: the coding rules.** The rules in `skills/` load by file type
+  (`*.py`, `*.ts`, `prisma/`, and so on) and speak about Python, Next.js and Prisma. On
+  another stack they simply do not load, or do not apply.
+- **Tied to the stack above: the CI workflows.** The workflows copied into every app are
+  written for these tools, and only the directories, lockfile paths and a few commands are
+  the app's to edit:
+  - `ci.yml` installs and runs the frontend with `pnpm` and Node;
+  - `backend-ci.yml` uses `uv`, `ruff`, `mypy` and `pytest`;
+  - the secrets scan expects a `package.json` at the repository root;
+  - dependency updates come from Dependabot (`uv` and `npm`), and static analysis from
+    Semgrep.
+- **Tied to one host: the preview smoke test.** `preview-smoke.yml` only acts on a Vercel
+  preview deployment. On any other host it never runs, or ends green with a "not configured"
+  warning. It is not a required check. There is no switch to turn it off yet.
+- **Optional and tool-specific: the doc generators.** One reads a Prisma schema and one reads
+  a FastAPI app. An app without them leaves the `generators` settings empty and writes those
+  docs by hand.
 
-I have only run it on apps of this kind. On a different stack, expect the guards to work and
-the coding rules to be thin.
+I have only run it on apps of this kind. On a different stack, expect the guards to work, the
+coding rules to be thin, and the CI workflows to need replacing.
 
 ## What it can learn
 
