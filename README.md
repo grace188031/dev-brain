@@ -1,12 +1,141 @@
 # dev-brain
 
-One shared toolkit and knowledge base for every project, packaged as a Claude Code plugin and
-loaded, not copied: fix a hook, a command or a lesson once here, bump the pin in each consumer,
-and every project has it. This repository is also its own marketplace
-(`.claude-plugin/marketplace.json` points at `./`).
+I build more than one app with Claude Code, and I got tired of fixing the same mistake twice.
+A guard I wrote in one project was missing in the next. A lesson one app paid for was
+forgotten by the time I started another.
 
-It is the "second brain" of story-53-4: what one project learned becomes the next project's
-guard, command and lesson, enforced by hooks and CI rather than remembered.
+dev-brain is my answer: one shared toolkit and memory, packaged as a Claude Code plugin.
+Every app loads it at a pinned release instead of copying it. I fix a guard, a command or a
+lesson once here, release it, and every app has it after its next pin bump.
+
+## How it works
+
+```mermaid
+flowchart TD
+    subgraph BRAIN["dev-brain (this repository)"]
+        REL["Release: a v-tag on main"]
+        STG["staging branch: lessons wait here"]
+        GATE{"Lesson gate: only new lesson rows, no secrets, no duplicates?"}
+        REVIEW["Maintainer reads the batch and releases it into main"]
+    end
+
+    subgraph APP["Your app"]
+        PIN["Pin the release by its full commit SHA"]
+        SESSION["A Claude Code session loads the hooks, commands, agents and skills"]
+        WORK["Work on a story with /dev-brain:start, autoloop or autopilot"]
+        GUARD{"Guards and CI: protected branch, locked files, tests, coverage"}
+        MERGE["Pull request merged after CI is green"]
+        LESSON["A lesson is written in plan_sync/LESSONS.md"]
+        SEND["/dev-brain:save or /dev-brain:promote-lesson asks you once, then opens one lesson PR"]
+    end
+
+    REL --> PIN --> SESSION --> WORK --> GUARD
+    GUARD -- "blocked: fix it" --> WORK
+    GUARD -- "pass" --> MERGE --> LESSON --> SEND --> GATE
+    GATE -- "pass: dev-brain merges it" --> STG
+    GATE -- "fail: stays open for the maintainer" --> REVIEW
+    STG --> REVIEW --> REL
+```
+
+## Why I built it this way
+
+**Rules that are enforced, not remembered.** I do not trust a reminder in a prompt, so the
+rules are hooks. They run before a shell command, before a file edit and at the end of a
+turn. They stop a push to a protected branch, a merge before CI is green, an edit to a locked
+file, a deleted test and a lowered coverage floor. If the plugin is not loaded at all, a
+small script in the app blocks merges, so a session never runs unguarded without me noticing.
+
+**Nothing changes under an app's feet.** An app names one exact dev-brain commit: the full
+SHA a `v<version>` tag points at. It stays on that commit until someone bumps the pin in a
+pull request, and the app's own CI checks that the pin is a real release.
+
+**The daily work is a handful of commands.** `/dev-brain:start` picks up a story,
+`/dev-brain:autoloop` and `/dev-brain:autopilot` carry it through, `/dev-brain:save` closes
+it after the merge, and `/dev-brain:release-review` prepares a release.
+
+**What one app learns, every app gets.** This is the part I care about most. When an app
+learns something the hard way, it writes one line in its `plan_sync/LESSONS.md`.
+`/dev-brain:save` or `/dev-brain:promote-lesson` asks me once, then sends up to 10 lessons
+here in one public pull request into the `staging` branch.
+
+**A lesson is checked by a machine, then read by me.** A lesson is an instruction to every
+agent in every app, so it does not go straight in. The "Lesson gate" check passes only a pull
+request that adds new lesson rows and nothing else, with no secret and no duplicate, and
+dev-brain then merges it into `staging` by itself. I read the waiting lessons as a batch and
+release them into `main`. An app gets them with a later release and its own pin bump.
+
+**No stored credentials, anywhere.** This repository is public and holds no token, no secret
+and no project data. Apps fetch it without a token.
+
+## Which tech stack it fits
+
+I built dev-brain for the kind of web app I keep building, so that is where it is strongest.
+
+| Part of the app | What dev-brain knows best |
+|---|---|
+| Backend | A Python API service, with `uv`, `ruff`, `pytest` and `mypy` |
+| Frontend | A Next.js-style app in TypeScript with server-side (BFF) routes, with `pnpm`, ESLint and Playwright |
+| Database | One tool owns the schema and the other runtime mirrors it, for example Prisma owns and SQLAlchemy mirrors |
+| Monitoring | An error tracker SDK such as Sentry |
+| CI and hosting of code | GitHub, GitHub Actions and pull requests |
+| AI features | LLM pipelines inside the app |
+
+Not everything is tied to that stack:
+
+- **Works with any stack.** The guards, the workflow commands, the plan tools and the release
+  scripts read their commands and paths from the app's own `.claude/guard.conf` and config
+  files. The lint, test and type-check commands are whatever the app sets. The app does need
+  git, GitHub and Claude Code.
+- **Tied to the stack above.** The coding rules in `skills/` load by file type (`*.py`,
+  `*.ts`, `prisma/`, and so on) and speak about Python, Next.js and Prisma. On another stack
+  they simply do not load, or do not apply.
+
+I have only run it on apps of this kind. On a different stack, expect the guards to work and
+the coding rules to be thin.
+
+## What it can learn
+
+The shared lessons file has eight sections, and a lesson from any app can go into one of them:
+
+1. Process: how we work with Claude Code
+2. CI and release
+3. Data and schema
+4. Observability
+5. Security
+6. Frontend
+7. Backend
+8. LLM pipelines
+
+Sections 1, 2 and 5 are mostly independent of the stack, so an app in any language can add
+to them and benefit from them. Sections 3, 4, 6, 7 and 8 are where stack-specific lessons
+go, and today they are written from the stack above.
+
+Two limits are on purpose:
+
+- **A lesson about one app's own business rules stays in that app.** It belongs in that
+  app's `plan_sync/LESSONS.md`, not here.
+- **A new area needs me.** The automatic path only adds rows to the sections that exist. A
+  new section, for example for a mobile app or another backend language, is a normal pull
+  request into `main` that I review.
+
+## Where to go next
+
+| I want to | Read |
+|---|---|
+| Check whether my stack fits | [Which tech stack it fits](#which-tech-stack-it-fits) |
+| Start a new app | [New consumer bootstrap](#new-consumer-bootstrap) |
+| Add dev-brain to an existing app | [Consuming the plugin](#consuming-the-plugin) |
+| Move an app to a newer release | [Bumping the pin](#bumping-the-pin) |
+| See every part of the plugin | [What a consumer gets](#what-a-consumer-gets) |
+| Send a lesson, or release a batch of them | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| Change dev-brain itself | [Developing](#developing) and [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| See why it is built this way | [`docs/adr/README.md`](docs/adr/README.md) |
+| See what changed in each release | [`CHANGELOG.md`](CHANGELOG.md) |
+
+The rest of this page is the reference. This repository is also its own marketplace
+(`.claude-plugin/marketplace.json` points at `./`). It is the "second brain" of story-53-4:
+what one project learned becomes the next project's guard, command and lesson, enforced by
+hooks and CI rather than remembered.
 
 ## What a consumer gets
 

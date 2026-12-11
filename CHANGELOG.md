@@ -47,6 +47,9 @@ following release.
   job is red because `staging` moved, the gate's check is still green from the stale verdict
   and gh would merge it at once. Turning dev-brain's "Allow auto-merge" setting off does not
   prevent that: gh merges a PR that is already mergeable directly, even with `--auto` (gh's `pr merge`: auto-merge is used only when the PR is not immediately mergeable).
+- README: the page now opens with a diagram of the whole loop (release, pin, guarded work,
+  lesson, `staging`, batch review, release), a short summary, the tech stack it fits, what the lessons file can take in and a table of
+  where to read next. The reference sections below it are unchanged.
 
 ## v0.1.10
 
