@@ -46,10 +46,11 @@
 # (summary and issue body); an error from the checker is reported as its exit code
 # and a file and line number, never its message (which may quote either file).
 # Environment: DEV_BRAIN_ROOT; DEV_BRAIN_URL (default the public repository, the
-# same default as plan-lint-ci.sh); DEV_BRAIN_BRANCH (staging; for the self-test
-# only, not a consumer setting: plan-lint-ci.sh reads the same name for its
-# provenance check, which must stay on main, so the shipped workflow never sets it
-# and its self-test fails when it does); DEV_BRAIN_API
+# same default as plan-lint-ci.sh); LESSONS_SWEEP_BRANCH (staging; for the
+# self-test only, not a consumer setting). This script never reads
+# DEV_BRAIN_BRANCH: that is plan-lint-ci.sh's name for its provenance check,
+# which must stay on main, so setting it can never move the comparison and the
+# comparison's name can never move the provenance check; DEV_BRAIN_API
 # (https://api.github.com); LESSONS_FILES (space-separated paths);
 # GITHUB_STEP_SUMMARY (stdout without it); GH_TOKEN for gh.
 # Self-test: .github/scripts/tests/test-lessons-sweep.sh (stub gh and curl, no network).
@@ -62,7 +63,7 @@ MARKER='<!-- dev-brain:lessons-sweep -->'
 LABEL=dev-brain-lessons
 AUTHOR=app/github-actions
 URL=${DEV_BRAIN_URL:-https://github.com/grace188031/dev-brain}
-BRANCH=${DEV_BRAIN_BRANCH:-staging}
+BRANCH=${LESSONS_SWEEP_BRANCH:-staging}
 API=${DEV_BRAIN_API:-https://api.github.com}
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/stdout}
 read -r -a FILES <<< "${LESSONS_FILES:-plan_sync/LESSONS.md}"
@@ -108,7 +109,7 @@ SLUG=$(printf '%s' "$URL" | sed -nE 's#^https://github\.com/([^/[:space:]]+/[^/[
 PLUGIN=${DEV_BRAIN_ROOT:-}
 { [ -n "$PLUGIN" ] && [ -f "$PLUGIN/scripts/lessons_check.py" ]; } \
   || cannot "the pinned dev-brain plugin was not fetched (the fetch step failed, or the pin predates lessons_check.py)"
-[[ $BRANCH =~ ^[A-Za-z0-9._/-]+$ ]] || cannot "DEV_BRAIN_BRANCH is not a branch name"
+[[ $BRANCH =~ ^[A-Za-z0-9._/-]+$ ]] || cannot "LESSONS_SWEEP_BRANCH is not a branch name"
 # dev-brain's LESSONS.md on BRANCH (staging: lesson PRs land there first and reach main only
 # with a release). main is read from the fetch step's clone (refs/remotes/upstream/main, fetched
 # there for the provenance check). Any other branch is fetched afresh on every run, with no
@@ -383,7 +384,7 @@ esac
   echo
   cat "$T/report.md"
   echo
-  echo "Promote a line with \`/dev-brain:promote-lesson <path:line>\` in a Claude Code session in this repository (it checks shape and duplicates first and opens the dev-brain lesson PR; merging it is the dev-brain owner's), or mark a project-only line with \`<!-- dev-brain:skip project-only -->\` in a PR here."
+  echo "Promote a line with \`/dev-brain:promote-lesson <path:line>\` in a Claude Code session in this repository (it checks shape and duplicates first and opens the dev-brain lesson PR into dev-brain's staging, which merges once its Lesson gate passes if auto-merge is on for it), or mark a project-only line with \`<!-- dev-brain:skip project-only -->\` in a PR here."
 } > "$T/body.md"
 if [ "$ISSUE" != none ]; then
   gh issue edit "$ISSUE" --body-file "$T/body.md" > /dev/null || fail "could not update issue #$ISSUE"

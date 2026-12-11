@@ -658,7 +658,7 @@ absent_in '--title "docs(lessons): promote <id> from <short>"' "$PROMOTE"
 present 'git -C <D> branch --show-current > <S>/branch.txt && python3 ${CLAUDE_PLUGIN_ROOT}/scripts/lessons_check.py scan' "$PROMOTE"
 present '<S>/branch.txt <S>/title.txt' "$PROMOTE"
 present "--forbid '<source repo>' --forbid '<repo name>'" "$PROMOTE"
-present 'its staged row'"'"'s lesson cell (`<S>/rows/row-<id k>.txt`; `same-text`' "$PROMOTE"
+present '(`<S>/rows/row-<id k>.txt`, `.origin.txt`, `.prevents.txt`; `same-text` proved each pair is' "$PROMOTE"
 # the last scan call comes before the confirmation (review C11 d)
 scan9=$(grep -nF 'lessons_check.py scan --text-file <S>/rows/*' "$PROMOTE" | head -1 | cut -d: -f1)
 conf9=$(grep -n 'Publish confirmation (every form)' "$PROMOTE" | head -1 | cut -d: -f1)
